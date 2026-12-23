@@ -17,7 +17,6 @@ use std::path::PathBuf;
 // Local Imports
 use super::*;
 use kastalia_engine::sync::Sealer;
-use kastalia_engine::sync::sealed::keys_from_store;
 use kastalia_protocol::sync::v1::{self as sync_pb, PushRequest, sync_service_client::SyncServiceClient};
 use kastalia_storage::relay::Relay;
 use kastalia_storage::{Log, Store};
@@ -26,9 +25,10 @@ use kastalia_storage::{Log, Store};
 
 struct Site {
     running: Running,
-    address: ServerAddress,
-    owner: ServerAddress,
-    account: String,
+
+    /// Who owns the graph, and whom the devices under test sign in as.
+    owner: User,
+    user: User,
 
     /// The server's sealed log of the graph.
     db: PathBuf,
@@ -40,58 +40,26 @@ struct Site {
 impl Site {
     async fn new(root: &Path, id: NodeId) -> Self {
         let (running, code) = start(root).await;
-        let owner = redeem(&running.url, &code, "Owner").await;
-        let address = ServerAddress {
-            url: running.url.clone(),
-            token: owner.token,
-        };
-        let created = accounts(&address.url, &address.token)
-            .create_graph(pb::CreateGraphRequest {
-                name: "Bridge".into(),
-                id: id.to_string(),
-            })
-            .await
-            .unwrap()
-            .into_inner()
-            .graph
-            .unwrap();
-        assert_eq!(created.id, id.to_string());
-        let db = Config::local(root).library.join(created.id).join("relay.db");
+        let (owner, _) = sign_up(&running.url, &code, "Owner").await;
+        owner.publish(id, "Bridge").await;
+        let db = Config::local(root).library.join(id.to_string()).join("relay.db");
         Self {
             running,
-            owner: address.clone(),
-            address,
-            account: owner.account.unwrap().id,
+            user: owner.clone(),
+            owner,
             db,
             id,
         }
     }
 
-    async fn grant(&self, id: NodeId, role: &str, token: &str) -> Option<pb::SignedIn> {
-        let code = accounts(&self.address.url, &self.address.token)
-            .create_share_code(pb::CreateShareCodeRequest {
-                graph: id.to_string(),
-                role: role.into(),
-                uses: 1,
-                days: 0,
-                sealed_keys: Vec::new(),
-            })
-            .await
-            .unwrap()
-            .into_inner()
-            .code
-            .unwrap()
-            .code;
-        accounts(&self.address.url, token)
-            .redeem_code(pb::RedeemCodeRequest {
-                code,
-                device_name: "Relay".into(),
-                name: "Sam".into(),
-            })
-            .await
-            .unwrap()
-            .into_inner()
-            .signed_in
+    fn url(&self) -> &str {
+        &self.owner.server.url
+    }
+
+    /// A sealer with the keys this server's graph has, signing as the owner's device.
+    async fn sealer(&self) -> Sealer {
+        let shared = sharing::read(&self.owner.server, &self.owner.identity, &self.id.to_string(), None, &[]).await.unwrap();
+        Sealer::new(self.id, shared.keys.clone(), shared.list.epoch(), &self.owner.identity.device_key).unwrap()
     }
 }
 
@@ -119,22 +87,21 @@ impl Bridge {
 
     async fn connect(&mut self, sites: &[&Site]) -> Vec<i64> {
         self.links.clear();
-        let entries: Vec<_> = sites.iter().map(|s| (s.address.url.clone(), s.account.clone())).collect();
+        let entries: Vec<_> = sites.iter().map(|s| (s.url().to_owned(), s.user.account.id.clone())).collect();
         let ids = on(&self.host, move |g| {
             let entries: Vec<_> = entries.iter().map(|(url, account)| (url.as_str(), account.as_str())).collect();
             g.workspace_mut().unwrap().store_mut().reconcile_links(&entries).unwrap()
         })
         .await;
         for (&link, site) in ids.iter().zip(sites) {
-            let identity = identity(&site.address.url, &site.address.token).await;
             let options = ReplicaOptions {
                 check_interval: Some(Duration::from_secs(1)),
                 graph: self.id,
                 link,
-                server: site.address.clone(),
+                server: site.user.server.clone(),
                 database: self.db.clone(),
-                sources: sites.iter().filter(|s| s.address.url != site.address.url).map(|s| s.address.clone()).collect(),
-                identity,
+                sources: sites.iter().filter(|s| s.url() != site.url()).map(|s| s.user.server.clone()).collect(),
+                identity: Some(Arc::clone(&site.user.identity)),
             };
             self.links.push((link, Replica::start(self.host.clone(), options, "test")));
         }
@@ -166,12 +133,6 @@ fn generation(site: &Site) -> String {
     Relay::open(&site.db, &site.id.to_string()).unwrap().generation().unwrap()
 }
 
-/// A sealer for `bridge`'s graph with the keys it holds, signing as a device of its own.
-fn sealer(bridge: &Bridge) -> Sealer {
-    let keys = keys_from_store(Store::open_read_only(&bridge.db).unwrap().graph_keys().unwrap());
-    Sealer::new(bridge.id, keys, &Identity::generate().unwrap().device).unwrap()
-}
-
 /// Wait for all receipt streams (including echoes), wake each sender again, then
 /// compare the persisted projection, ledger and exact set of original operations.
 async fn settled(sites: &[&Site], devices: &[&Bridge], expected: i64) {
@@ -186,7 +147,7 @@ async fn settled(sites: &[&Site], devices: &[&Bridge], expected: i64) {
     // Explicitly retry a complete acknowledged page as if its reply had been lost.
     // The authenticated uploader may differ from the original writer.
     for site in sites {
-        let (transport, origin) = server_transport(&site.owner).unwrap();
+        let (transport, origin) = server_transport(&site.owner.server).unwrap();
         let mut client = SyncServiceClient::with_origin(transport, origin);
         let page = Relay::open(&site.db, &site.id.to_string()).unwrap().after(0, 1000).unwrap();
         let ops: Vec<_> = page
@@ -305,12 +266,13 @@ async fn offline_restart() {
     bridge.connect(&[&a, &b]).await;
     bridge.page("Before").await;
     settled(&[&a, &b], &[&bridge], count(&bridge.db)).await;
+    let address = a.url().strip_prefix("http://").unwrap().to_owned();
     a.running.stop().await;
     bridge.page("During").await;
     let total = count(&bridge.db);
     eventually("the healthy server to progress", || async { head(&b.db, b.id) == total }).await;
     assert!(head(&a.db, a.id) < total);
-    let listener = TcpListener::bind(a.address.url.strip_prefix("http://").unwrap()).await.unwrap();
+    let listener = TcpListener::bind(&address).await.unwrap();
     a.running = listen(Config::local(path), listener).await.0;
     settled(&[&a, &b], &[&bridge], total).await;
     bridge.close().await;
@@ -337,6 +299,7 @@ async fn restored_host_and_replaced_file() {
 
     // Restore an older receipt log under the same generation. The other link
     // stays connected while this one is down, without restarting the bridge.
+    let addr = a.url().strip_prefix("http://").unwrap().to_owned();
     a.running.stop().await;
     std::fs::copy(backup, &a.db).unwrap();
     rusqlite::Connection::open(&a.db).unwrap().execute("DELETE FROM meta WHERE key='file'", []).unwrap();
@@ -347,7 +310,6 @@ async fn restored_host_and_replaced_file() {
     })
     .await;
     assert!(head(&a.db, a.id) < total);
-    let addr = a.address.url.strip_prefix("http://").unwrap().to_owned();
     a.running = listen(Config::local(&path), TcpListener::bind(&addr).await.unwrap()).await.0;
     settled(&[&a, &b], &[&bridge], total).await;
     assert_eq!(generation(&a), original);
@@ -386,10 +348,7 @@ async fn viewer_and_refusal() {
     let b = Site::new(&root.path().join("b"), id).await;
     let mut writer = Bridge::open(&root.path().join("writer"), id).await;
     writer.connect(&[&a]).await;
-    let viewer = a.grant(id, "viewer", "").await.unwrap();
-    let owner = a.address.token.clone();
-    a.account = viewer.account.unwrap().id;
-    a.address.token = viewer.token;
+    a.user = sign_up_from(a.url(), &a.owner.share(id, Role::Viewer, Some(1)).await, "Sam").await.unwrap();
     let mut bridge = Bridge::open(&root.path().join("bridge"), id).await;
     bridge.connect(&[&a, &b]).await;
     writer.page("From A").await;
@@ -409,22 +368,16 @@ async fn viewer_and_refusal() {
     eventually("the writable server to accept changes", || async { head(&b.db, b.id) == next }).await;
     assert_eq!(head(&a.db, a.id), total);
     assert!(matches!(*bridge.links[0].1.status().borrow(), Status::Online { role: Role::Viewer, .. }));
-    accounts(&a.address.url, &owner)
-        .remove_member(pb::RemoveMemberRequest {
-            graph: id.to_string(),
-            account: a.account.clone(),
-            keys: Vec::new(),
-        })
-        .await
-        .unwrap();
+    let sam = a.user.account.id.clone();
+    a.owner.change(id, Change { remove: vec![sam], ..Change::default() }).await.unwrap();
     let mut state = bridge.links[0].1.status();
     state.wait_for(|s| matches!(s,Status::Refused{reason} if !reason.is_empty())).await.unwrap();
     bridge.page("Still writable").await;
     let last = count(&bridge.db);
     eventually("the second server during refusal", || async { head(&b.db, b.id) == last }).await;
-    let token = std::mem::replace(&mut a.address.token, owner);
-    a.grant(id, "editor", &token).await;
-    a.address.token = token;
+    let link = a.owner.share(id, Role::Editor, Some(1)).await;
+    let invitation = Invitation::read(&a.user.server, link).await.unwrap();
+    invitation.accept(&a.user.server, &a.user.identity, "Sam").await.unwrap();
     settled(&[&a, &b], &[&bridge, &writer], last).await;
     bridge.close().await;
     writer.close().await;
@@ -444,10 +397,11 @@ async fn slow_files_leave_the_same_link_writable_in_both_directions() {
     on(&writer.host, move |g| g.attach(page, "in.wav", b"inbound").unwrap()).await;
     settled(&[&site], &[&writer], count(&writer.db)).await;
     writer.links.clear();
+    let url = site.url().to_owned();
     site.running.stop().await;
 
     // Stall the real server's blob requests while allowing control and log traffic.
-    let listener = TcpListener::bind(site.address.url.strip_prefix("http://").unwrap()).await.unwrap();
+    let listener = TcpListener::bind(url.strip_prefix("http://").unwrap()).await.unwrap();
     let server = tokio::task::spawn_blocking(move || Server::open(Config::local(path)).unwrap()).await.unwrap();
     let (release, gate) = tokio::sync::watch::channel(false);
     let (arrivals, mut waiting) = tokio::sync::mpsc::unbounded_channel();
@@ -472,11 +426,7 @@ async fn slow_files_leave_the_same_link_writable_in_both_directions() {
             .unwrap();
         tokio::task::spawn_blocking(move || server.close(Duration::from_secs(10))).await.unwrap();
     });
-    site.running = Running {
-        url: site.address.url.clone(),
-        stop: Some(stop),
-        task: Some(task),
-    };
+    site.running = Running { url, stop: Some(stop), task: Some(task) };
     writer.connect(&[&site]).await;
     let mut bridge = Bridge::open(&root.path().join("bridge"), id).await;
     let page = bridge.page("Outgoing").await;
@@ -540,8 +490,8 @@ async fn publish_after_local_purge() {
     publisher.connect(&[&site]).await;
     settled(&[&site], &[&publisher, &live], total).await;
     eventually("the historical references to settle", || async { synced(&publisher) && synced(&live) }).await;
-    let keys = identity(&site.address.url, &site.address.token).await;
-    let joined = join_server(&site.address, id, &root.path().join("joined"), keys).await.unwrap();
+    let owner = &site.owner;
+    let joined = join_server(&owner.server, id, &root.path().join("joined"), Some(Arc::clone(&owner.identity))).await.unwrap();
     let reader = Store::open_read_only(&joined.database).unwrap();
     let server = Store::open_read_only(&live.db).unwrap();
     assert_eq!(reader.cursor(joined.link).unwrap(), total);
@@ -583,7 +533,7 @@ async fn the_relay_keeps_only_sealed_signed_operations_it_cannot_read() {
     assert!(std::fs::read_dir(&sealed).unwrap().all(|entry| entry.unwrap().file_name().to_string_lossy() != hash), "files hide their hash");
 
     // Plain, Unsigned, Tampered or Conflicting Operations Are Refused and Store Nothing.
-    let (transport, origin) = server_transport(&site.address).unwrap();
+    let (transport, origin) = server_transport(&site.owner.server).unwrap();
     let mut client = SyncServiceClient::with_origin(transport, origin);
     let request = |ops| PushRequest { graph: id.to_string(), ops };
     let rows: Vec<kastalia_storage::Envelope> =
@@ -591,7 +541,7 @@ async fn the_relay_keeps_only_sealed_signed_operations_it_cannot_read() {
     let plain = kastalia_engine::sync::convert::envelope_to_pb(&rows[0]);
     let refused = client.push(request(vec![plain])).await.unwrap_err();
     assert_eq!(refused.code(), tonic::Code::InvalidArgument);
-    let sealer = sealer(&source);
+    let sealer = site.sealer().await;
     let mut fresh = rows[0].clone();
     fresh.counter = 10_000;
     let mut tampered = sealer.seal(&fresh).unwrap();
@@ -649,14 +599,14 @@ async fn expired_sign_in() {
     let mut a = Site::new(&root.path().join("a"), id).await;
     let b = Site::new(&root.path().join("b"), id).await;
     let mut bridge = Bridge::open(&root.path().join("bridge"), id).await;
-    a.address.token = "expired".into();
+    a.user.server.token = "expired".into();
     let links = bridge.connect(&[&a, &b]).await;
     bridge.links[0].1.status().wait_for(|s| matches!(s, Status::SignIn)).await.unwrap();
     bridge.page("Signed out on A").await;
     let total = count(&bridge.db);
     eventually("the valid session to sync", || async { head(&b.db, b.id) == total }).await;
     assert_eq!(head(&a.db, a.id), 0);
-    a.address = a.owner.clone();
+    a.user = a.owner.clone();
     assert_eq!(bridge.connect(&[&a, &b]).await, links);
     settled(&[&a, &b], &[&bridge], total).await;
     bridge.close().await;
@@ -672,27 +622,27 @@ async fn wrong_account_and_conflicting_original_are_isolated() {
     let b = Site::new(&root.path().join("b"), id).await;
     let mut bridge = Bridge::open(&root.path().join("bridge"), id).await;
     bridge.page("Local").await;
-    // B Gives the Bridge Its Graph Key; Then A Is Seeded With the Bridge's First Identity at Another Clock.
+    // A Is Seeded With the Bridge's First Operation at Another Clock.
     bridge.connect(&[&b]).await;
     settled(&[&b], &[&bridge], count(&bridge.db)).await;
     let first: kastalia_storage::Envelope = Store::open_read_only(&bridge.db).unwrap().changes_since(0).unwrap().remove(0).into();
     let mut conflict = first.clone();
     conflict.hlc -= 1;
-    let (transport, origin) = server_transport(&a.owner).unwrap();
+    let (transport, origin) = server_transport(&a.owner.server).unwrap();
     SyncServiceClient::with_origin(transport, origin)
         .push(PushRequest {
             graph: id.to_string(),
-            ops: vec![sealer(&bridge).seal(&conflict).unwrap()],
+            ops: vec![a.sealer().await.seal(&conflict).unwrap()],
         })
         .await
         .unwrap();
-    let account = std::mem::replace(&mut a.account, "different".into());
+    let account = std::mem::replace(&mut a.user.account.id, "different".into());
     bridge.connect(&[&a, &b]).await;
     eventually("refusal of a mismatched account", || async {
         matches!(&*bridge.links[0].1.status().borrow(),Status::Refused{reason} if reason.contains("account"))
     })
     .await;
-    a.account = account;
+    a.user.account.id = account;
     bridge.connect(&[&a, &b]).await;
     eventually("refusal of a conflicting operation", || async {
         matches!(&*bridge.links[0].1.status().borrow(),Status::Refused{reason} if reason.contains("identity conflict"))

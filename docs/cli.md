@@ -9,6 +9,7 @@ kastalia serve notes                       # serve a graph to scripts and SDKs
 kastalia mcp notes                         # serve a graph to an AI agent
 kastalia export notes notes.pdf            # export a graph as PDF or Markdown
 kastalia export team out.pdf --delete-copy # export a graph from a server, keeping no copy
+kastalia auth login                        # log a machine without the app in to a server
 kastalia import ~/vault notes --create     # import Logseq or Markdown into a graph
 kastalia graphs                            # list the graphs the app knows
 ```
@@ -27,8 +28,10 @@ A graph that does not exist is an error, so a mistyped command never leaves an e
 ## Graphs on a Server
 
 `export` and `serve` also take the name or id of a graph on a [server](server.md) this device is
-signed in to. They use the sign-in the app keeps in the system keychain, so on a machine where the
-app is signed in, the same person's commands and scheduled tasks need no setup.
+logged in to. They use the login the app keeps in the system keychain, so on a machine where the
+app is logged in, the same person's commands and scheduled tasks need no setup.
+
+A machine without the app's window logs in with [`kastalia auth login`](#logging-in).
 
 The graph is downloaded still encrypted and opened on this device, with this device's own keys; no
 key is ever sent to a server. The copy goes to the Graph Library and into the app's list, as Sync Here
@@ -41,6 +44,34 @@ copy as it is. `--no-sync` reaches no server at all, and `export --server SERVER
 its name or address, when several graphs share a name. The organization's [policy](policy.md) applies
 as in the app.
 
+## Logging In
+
+`kastalia auth` works like `gh auth` and `glab auth`. It shares its logins with the app, so it is only
+needed on a machine without the app's window.
+
+- **`auth login --hostname SERVER`** prints a one-time code. Type it in the app on a device that is logged
+  in, under Settings > Server > Add a Device; that device hands over the account's key, sealed for the
+  new one. The machine is then one of your devices and is listed and signed out there like the others.
+  `--name` says what it is called there. Without `--hostname` it asks for the server. A login this
+  machine had there before ends, so restart the app if it is open.
+- **`auth login --phrase`** asks for the account's Recovery Phrase instead, when no other device is at
+  hand.
+- **`auth login --new`** makes an account: it asks for a setup code or an invite and for your name, and
+  prints the Recovery Phrase once. Write it down.
+- **`auth status`** checks every login with its server and says where it is kept. It exits with 1 when
+  one needs attention.
+- **`auth logout`** signs this device out, on the server too when it can be reached, and forgets the
+  account's keys. Graphs already here stay. With several logins, `--hostname` and `--user` choose one.
+
+Where nobody types, the answers are read from standard input, one a line.
+
+Logins and keys go to the system keychain. A machine without one, as most Linux servers, keeps them in
+`secrets.toml` in the settings folder, which `login` says before it shows the code. `--insecure-storage`
+chooses that file even where there is a keychain. Logging in again without it moves the login back and
+deletes the file once it is empty. Whoever can read the file can open every graph of the account, so
+treat it like an SSH key. Only a finished `auth login` makes it: until then the app on such a machine
+keeps secrets for the session only.
+
 ## Commands
 
 - **`serve [GRAPH]`** runs the graph service for a graph the app does not have open, prints its
@@ -52,6 +83,8 @@ as in the app.
   Markdown otherwise; `--format pdf`, `pdf-a` or `markdown` says so. Several pages as Markdown make
   OUTPUT a folder. Files already there are replaced. A graph the app has open is exported by the
   app. See [Graphs on a Server](#graphs-on-a-server) for one that syncs.
+- **`auth login`**, **`auth logout`** and **`auth status`** log this device in to servers and out of
+  them. See [Logging In](#logging-in).
 - **`import SOURCE GRAPH`** reads a Logseq DB graph, a folder of Markdown files (a Logseq file graph
   or an Obsidian vault) or one Markdown file. It works out which; `--from logseq`, `markdown` or
   `outline` says so. An outline folder, with text in Kastalia's own markup, always needs

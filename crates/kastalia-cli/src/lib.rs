@@ -19,6 +19,7 @@
 
 /* === Modules === */
 
+mod auth;
 mod export;
 mod forward;
 mod graphs;
@@ -50,7 +51,7 @@ use clap::{Args, Parser, Subcommand};
 /* === Constants === */
 
 const GRAPHS: &str = "GRAPH is a graph's name in the app, its folder, or its graph.db. Left out, it is the default graph.
-`export` and `serve` also take the name of a graph on a server this device is signed in to.
+`export` and `serve` also take the name of a graph on a server this device is logged in to.
 Write ./name for a folder that shares its name with a command.";
 
 /* === Structs === */
@@ -92,6 +93,10 @@ enum Command {
     #[command(long_about = export::ABOUT)]
     Export(export::Arguments),
 
+    /// Log in to servers, without the app
+    #[command(long_about = auth::ABOUT)]
+    Auth(auth::Arguments),
+
     /// Import a Logseq graph or a folder of Markdown files
     Import(import::Arguments),
 
@@ -122,6 +127,7 @@ pub fn dispatch() -> Result<Option<Target>, ExitCode> {
         Command::Serve(arguments) => serve::run(arguments),
         Command::Mcp(arguments) => mcp::run(arguments),
         Command::Export(arguments) => export::run(arguments),
+        Command::Auth(arguments) => auth::run(arguments),
         Command::Import(arguments) => import::run(arguments),
         Command::Graphs => graphs::run(),
         #[cfg(windows)]
@@ -191,6 +197,22 @@ mod tests {
         ] {
             assert!(parse(arguments).is_err(), "{arguments:?}");
         }
+    }
+
+    #[test]
+    fn auth_reads_like_gh_and_glab() {
+        for arguments in [
+            &["auth", "login", "--hostname", "sync.example.com"][..],
+            &["auth", "login", "--insecure-storage", "--name", "Build Machine"],
+            &["auth", "login", "--hostname", "sync.example.com", "--new"],
+            &["auth", "login", "--hostname", "sync.example.com", "--phrase"],
+            &["auth", "status"],
+            &["auth", "logout", "--hostname", "sync.example.com", "--user", "ana"],
+        ] {
+            assert!(parse(arguments).is_ok(), "{arguments:?}");
+        }
+        assert!(parse(&["auth"]).is_err(), "it needs a command");
+        assert!(parse(&["auth", "login", "--new", "--phrase"]).is_err(), "an account is new or it is not");
     }
 
     #[test]

@@ -23,7 +23,9 @@ use std::sync::Arc;
 // Local Imports
 use crate::target::Target;
 use kastalia_domain::NodeId;
-use kastalia_engine::sync::{Destination, Identity, ServerAddress, graphs_on, join_server};
+use kastalia_engine::Error;
+use kastalia_engine::sync::account::{self, SignedIn};
+use kastalia_engine::sync::{Destination, Identity, ServerAddress, graphs_on, join_server, reason};
 use kastalia_registry::{
     Auth, FILE, Graph, Keychain, Registry, Remote, Saved, Secrets, Server, config_dir, identity_key, library_dir, policy,
 };
@@ -44,6 +46,15 @@ pub struct Distant {
     pub server: Server,
     id: NodeId,
     address: ServerAddress,
+    identity: Arc<Identity>,
+}
+
+/// A login as its server sees it.
+#[derive(Clone, Debug)]
+pub struct Session {
+    /// The name the server lists this device under.
+    pub device: String,
+    pub saved: Saved,
 }
 
 /* === Enums === */
@@ -61,7 +72,11 @@ pub enum Found {
 impl Servers {
     /// The app's servers, for the person running this command.
     pub fn of_this_device() -> Self {
-        Self::at(&config_dir(), library_dir(), Box::new(Keychain::default()))
+        Self::with(Keychain::default())
+    }
+
+    pub fn with(keychain: Keychain) -> Self {
+        Self::at(&config_dir(), library_dir(), Box::new(keychain))
     }
 
     fn at(config: &Path, library: PathBuf, secrets: Box<dyn Secrets>) -> Self {
@@ -72,13 +87,85 @@ impl Servers {
         }
     }
 
+    /// Keeps a sign-in to the server `title` at `url` where the app looks for it, and ends the one this
+    /// device had there before. A sign-in that cannot be kept is ended on the server too, so that none
+    /// is left that nobody uses.
+    pub async fn sign_in(&self, url: &str, title: &str, signed_in: &SignedIn) -> Result<Server, String> {
+        let server = Server {
+            url: url.to_owned(),
+            account: signed_in.identity.id.clone(),
+            name: signed_in.identity.profile(&signed_in.account).name,
+            title: title.to_owned(),
+            ..Server::default()
+        };
+        let earlier = self.secrets.get(&server.secret_key()).filter(|earlier| *earlier != signed_in.token);
+        let recorded = self.record(&server, &signed_in.token, &signed_in.identity.to_text());
+        let unused = if recorded.is_ok() { earlier } else { Some(signed_in.token.clone()) };
+        if let Some(token) = unused
+            && let Err(error) = end(&ServerAddress { url: url.to_owned(), token }).await
+        {
+            eprintln!("kastalia: the server still lists a login this device does not use; sign it out in the app: {}", reason(error));
+        }
+        recorded.map(|()| server)
+    }
+
+    /// The server accounts this device is signed in to, on the server called `host` and for the account
+    /// `user` when those are given.
+    pub fn logins(&self, host: Option<&str>, user: Option<&str>) -> Result<Vec<Server>, String> {
+        let mut servers = self.registry()?.servers;
+        servers.retain(|server| {
+            let is_user = |user: &str| server.name.eq_ignore_ascii_case(user) || server.account == user;
+            host.is_none_or(|host| is_called(server, host)) && user.is_none_or(is_user)
+        });
+        Ok(servers)
+    }
+
+    /// Asks `server` whether this device's sign-in still holds.
+    pub async fn session(&self, server: &Server) -> Result<Session, String> {
+        if server.logged_out {
+            return Err("logged out in the app; log in again".to_owned());
+        }
+        let (address, identity) = self.current(server).await?;
+        let devices = account::devices(&address, &identity).await.map_err(reason)?;
+        let device = devices.into_iter().find(|device| device.current);
+        Ok(Session {
+            device: device.map_or_else(|| "unnamed".to_owned(), |device| device.name),
+            saved: self.secrets.place(&server.secret_key()).unwrap_or(Saved::Session),
+        })
+    }
+
+    /// Signs this device out of `server`, there and here, and forgets the account's keys. Returns why
+    /// the server may still take the login when it could not be told.
+    pub async fn sign_out(&self, server: &Server) -> Result<Option<String>, String> {
+        let text = |error: kastalia_registry::Error| error.to_string();
+        let key = identity_key(&server.url, &server.account);
+        if self.identity(&server.url, &server.account).is_some_and(|identity| identity.keys.phrase.is_none()) {
+            return Err("this account has no Recovery Phrase, so its keys on this device may be the only way into it; use \
+                        Remove Server in the app if you no longer need it"
+                .to_owned());
+        }
+        let there = match self.address(server) {
+            Ok(address) => end(&address).await.err().map(reason),
+            Err(missing) => Some(missing),
+        };
+        let mut registry = self.registry()?;
+        for secret in [server.secret_key(), key] {
+            self.secrets.delete(&secret).map_err(text)?;
+        }
+        registry.sign_out(&server.url, &server.account);
+        registry.save(&self.list).map_err(text)?;
+        Ok(there)
+    }
+
     /// The graph `named` by name or id on the signed-in servers, or only on the one whose name or
     /// address is `on`. `None` when this device is signed in to no server, or none has it.
     pub async fn find(&self, named: &str, on: Option<&str>) -> Result<Option<Found>, String> {
         let registry = self.registry()?;
-        let servers: Vec<&Server> = registry.servers.iter().filter(|server| on.is_none_or(|on| is_called(server, on))).collect();
+        let servers: Vec<&Server> = registry.signed_in().filter(|server| on.is_none_or(|on| is_called(server, on))).collect();
         if let (Some(on), true) = (on, servers.is_empty()) {
-            return Err(format!("this device is not signed in to a server called {on}; add it in the app with File > Add Server"));
+            return Err(format!(
+                "this device is not logged in to a server called {on}; add it in the app with File > Add Server, or run `kastalia auth login`"
+            ));
         }
         let (mut found, mut problems) = (Vec::new(), Vec::new());
         for server in servers {
@@ -110,8 +197,8 @@ impl Servers {
 
     /// Downloads `graph` into `folder`, which must not exist yet, and returns its database.
     pub async fn download(&self, graph: &Distant, folder: &Path) -> Result<PathBuf, String> {
-        let identity = self.identity(&graph.server.url, &graph.server.account);
-        let joined = join_server(&graph.address, graph.id, folder, identity).await.map_err(|error| error.to_string())?;
+        let identity = Some(Arc::clone(&graph.identity));
+        let joined = join_server(&graph.address, graph.id, folder, identity).await.map_err(reason)?;
         Ok(joined.database)
     }
 
@@ -133,51 +220,94 @@ impl Servers {
         };
         registry.add(&name, &database).map_err(text)?;
         registry.set_stopped(&remote.url, &remote.account, &remote.graph, false);
-        registry.set_remote(&name, Some(remote.clone())).map_err(text)?;
-        if !matches!(self.secrets.set(&remote.secret_key(&name), &graph.address.token), Ok(Saved::Keychain)) {
-            tracing::debug!("the graph uses its server account's sign-in");
-        }
+        registry.set_remote(&name, Some(remote)).map_err(text)?;
         registry.save(&self.list).map_err(text)?;
         registry.get(&name).cloned().map(Target::from).ok_or_else(|| "the graph list lost the graph".to_owned())
     }
 
     /// The server accounts `graph` syncs with, as this device is signed in to them, without those the
     /// organization does not allow.
-    pub fn destinations(&self, graph: &Graph) -> Result<Vec<Destination>, String> {
+    pub async fn destinations(&self, graph: &Graph) -> Result<Vec<Destination>, String> {
         let registry = self.registry()?;
-        let destination = |remote: &Remote| {
+        let mut destinations = Vec::new();
+        for remote in graph.remotes.iter().filter(|remote| remote.is_server()) {
             let known = registry.server(&remote.url, &remote.account);
-            let allowed = policy::check_server(&remote.url).is_ok();
-            let token = known.and_then(|server| self.secrets.get(&server.secret_key()));
-            Destination {
+            let address = match known.filter(|server| !server.logged_out).map(|server| (server, self.address(server))) {
+                Some((server, Ok(address))) => {
+                    // The Keys May Have Changed Since. What Is Wrong Otherwise, the Sync Says.
+                    if let Err(error) = self.current(server).await {
+                        tracing::debug!(error, "cannot check the account before syncing");
+                    }
+                    Some(address)
+                }
+                _ => None,
+            };
+            destinations.push(Destination {
                 url: remote.url.clone(),
                 account: remote.account.clone(),
-                token: token.or_else(|| self.secrets.get(&remote.secret_key(&graph.name))).filter(|_| allowed),
+                token: address.map(|address| address.token),
                 identity: self.identity(&remote.url, &remote.account),
                 name: known.map_or_else(|| remote.host().to_owned(), |server| server.label().to_owned()),
-            }
-        };
-        Ok(graph.remotes.iter().filter(|remote| remote.is_server()).map(destination).collect())
+            });
+        }
+        Ok(destinations)
     }
 
     /// The graphs of the account signed in to `server`.
     async fn graphs(&self, server: &Server) -> Result<Vec<Distant>, String> {
-        policy::check_server(&server.url)?;
-        let token = self
-            .secrets
-            .get(&server.secret_key())
-            .ok_or("this device's sign-in is not in the keychain; add the server again in the app with File > Add Server")?;
-        let address = ServerAddress { url: server.url.clone(), token };
-        let listed = graphs_on(&address).await.map_err(|error| error.to_string())?;
+        let (address, identity) = self.current(server).await?;
+        let listed = graphs_on(&address, &identity).await.map_err(reason)?;
         let distant = |graph: kastalia_engine::sync::ServerGraph| {
             Some(Distant {
                 id: NodeId::parse(&graph.id)?,
                 name: graph.name,
                 server: server.clone(),
                 address: address.clone(),
+                identity: Arc::clone(&identity),
             })
         };
         Ok(listed.into_iter().filter_map(distant).collect())
+    }
+
+    /// How to reach `server` and this device's keys there, brought up to date when another device
+    /// changed them.
+    async fn current(&self, server: &Server) -> Result<(ServerAddress, Arc<Identity>), String> {
+        let address = self.address(server)?;
+        let held = self.identity(&server.url, &server.account);
+        let held = held.ok_or("this device has no keys for the account; run `kastalia auth login`")?;
+        let newer = match account::refresh(&address, &held).await {
+            Ok((_, newer)) => newer,
+            Err(Error::SignIn) => return Err("the server logged this device out; log in again".to_owned()),
+            Err(error) => return Err(reason(error)),
+        };
+        let Some(newer) = newer else { return Ok((address, held)) };
+        let key = identity_key(&server.url, &server.account);
+        self.secrets.set(&key, &newer.to_text()).map_err(|error| error.to_string())?;
+        Ok((address, Arc::new(newer)))
+    }
+
+    /// Keeps a sign-in where the app looks for it.
+    fn record(&self, server: &Server, token: &str, identity: &str) -> Result<(), String> {
+        let text = |error: kastalia_registry::Error| error.to_string();
+        let mut registry = self.registry()?;
+        // The Login Goes Last, Because It Is What Says This Device Is Logged In.
+        for (key, secret) in [(identity_key(&server.url, &server.account), identity), (server.secret_key(), token)] {
+            if self.secrets.set(&key, secret).map_err(text)? == Saved::Session {
+                return Err("this machine has nowhere to keep the login: its keychain stopped answering".to_owned());
+            }
+        }
+        registry.sign_in(server.clone());
+        registry.save(&self.list).map_err(text)
+    }
+
+    /// How to reach `server` as this device.
+    fn address(&self, server: &Server) -> Result<ServerAddress, String> {
+        policy::check_server(&server.url)?;
+        let token = self
+            .secrets
+            .get(&server.secret_key())
+            .ok_or("this device's login is not in the keychain; add the server again in the app, or run `kastalia auth login`")?;
+        Ok(ServerAddress { url: server.url.clone(), token })
     }
 
     /// The keys the app keeps for an account on this device. Never made here: a device gets them when
@@ -193,6 +323,14 @@ impl Servers {
 
 /* === Private Functions === */
 
+/// Ends the sign-in whose token `address` carries; one the server no longer takes has ended.
+async fn end(address: &ServerAddress) -> kastalia_engine::Result<()> {
+    match account::sign_out_here(address).await {
+        Err(Error::SignIn) => Ok(()),
+        ended => ended,
+    }
+}
+
 /// Whether `server` goes by `name`: its own name, its address, or its address without the scheme.
 fn is_called(server: &Server, name: &str) -> bool {
     let name = name.trim_end_matches('/');
@@ -206,51 +344,80 @@ fn is_called(server: &Server, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kastalia_engine::sync::follow_all;
+    use kastalia_crypto::phrase::RecoveryPhrase;
+    use kastalia_engine::sync::account::NewKeys;
+    use kastalia_engine::sync::{follow_all, sharing};
     use kastalia_engine::{Access, Graph as Open, Host, Outcome};
-    use kastalia_protocol::server::v1::{self as pb, account_service_client::AccountServiceClient};
-    use kastalia_registry::Session;
-    use kastalia_transport::web::{Transport, server_transport};
+    use kastalia_registry::Session as Memory;
     use std::time::Duration;
 
     const LIMIT: Duration = Duration::from_secs(30);
 
-    fn accounts(address: &ServerAddress) -> AccountServiceClient<Transport> {
-        let (transport, origin) = server_transport(address).unwrap();
-        AccountServiceClient::with_origin(transport, origin)
+    /// Secrets in memory that count as kept, as a keychain's do.
+    struct Kept(Memory);
+
+    impl Secrets for Kept {
+        fn get(&self, key: &str) -> Option<String> {
+            self.0.get(key)
+        }
+
+        fn set(&self, key: &str, secret: &str) -> kastalia_registry::Result<Saved> {
+            self.0.set(key, secret).map(|_| Saved::Keychain)
+        }
+
+        fn delete(&self, key: &str) -> kastalia_registry::Result<()> {
+            self.0.delete(key)
+        }
+
+        fn place(&self, key: &str) -> Option<Saved> {
+            self.0.place(key).map(|_| Saved::Keychain)
+        }
     }
 
-    /// A server with one signed-in person, and this device's list and secrets as the app leaves them.
-    async fn signed_in(folder: &Path) -> (Servers, ServerAddress) {
+    /// Someone signed in to a server on their laptop, which holds the graph Plans.
+    struct Laptop {
+        servers: Servers,
+        server: Server,
+        phrase: RecoveryPhrase,
+    }
+
+    fn at(folder: &Path) -> Servers {
+        Servers::at(folder, folder.join("graphs"), Box::new(Kept(Memory::default())))
+    }
+
+    async fn laptop(folder: &Path) -> Laptop {
         let config = kastalia_server::Config::local(folder.join("server"));
         let server = tokio::task::spawn_blocking(move || kastalia_server::Server::open(config)).await.unwrap().unwrap();
         let code = server.setup_code().unwrap().unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { server.serve_on(listener, std::future::pending()).await });
-        let nobody = ServerAddress { url: url.clone(), token: String::new() };
-        let request = pb::RedeemCodeRequest {
-            code,
-            device_name: "Laptop".into(),
-            name: "Ana".into(),
+        let phrase = RecoveryPhrase::generate().unwrap();
+        let signed_in = account::create(&nobody(&url), &code, &phrase, "Ana", "Laptop").await.unwrap();
+        let servers = at(folder);
+        let server = servers.sign_in(&url, "Team Server", &signed_in).await.unwrap();
+        let (address, identity) = servers.current(&server).await.unwrap();
+        sharing::publish(&address, &identity, &NodeId::generate().to_string(), "Plans", "Ana").await.unwrap();
+        Laptop { servers, server, phrase }
+    }
+
+    fn nobody(url: &str) -> ServerAddress {
+        ServerAddress {
+            url: url.to_owned(),
+            token: String::new(),
+        }
+    }
+
+    /// Whether the server still takes the login `token`.
+    async fn is_taken(server: &Server, token: &str) -> bool {
+        let address = ServerAddress {
+            url: server.url.clone(),
+            token: token.to_owned(),
         };
-        let signed_in = accounts(&nobody).redeem_code(request).await.unwrap().into_inner().signed_in.unwrap();
-        let account = signed_in.account.unwrap();
-        let known = Server {
-            url: url.clone(),
-            account: account.id.clone(),
-            name: account.name,
-            title: "Team Server".into(),
-            ..Server::default()
-        };
-        let secrets = Session::default();
-        secrets.set(&known.secret_key(), &signed_in.token).unwrap();
-        secrets.set(&identity_key(&url, &account.id), &Identity::generate().unwrap().to_text()).unwrap();
-        let mut registry = Registry::default();
-        registry.sign_in(known);
-        registry.save(&folder.join(FILE)).unwrap();
-        let address = ServerAddress { url, token: signed_in.token };
-        (Servers::at(folder, folder.join("graphs"), Box::new(secrets)), address)
+        match account::sign_out(&address, "no-such-device").await {
+            Err(Error::SignIn) => false,
+            Ok(()) | Err(_) => true,
+        }
     }
 
     async fn on<R: Send + 'static>(host: &Host, call: impl for<'w> FnOnce(&mut Open<'w>) -> R + Send + 'static) -> R {
@@ -263,11 +430,9 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_graph_on_a_server_is_downloaded_kept_and_synced() {
         let folder = tempfile::tempdir().unwrap();
-        let (servers, address) = signed_in(folder.path()).await;
-        let request = pb::CreateGraphRequest { name: "Plans".into(), id: String::new() };
-        accounts(&address).create_graph(request).await.unwrap();
+        let servers = laptop(folder.path()).await.servers;
         assert!(servers.find("Nothing", None).await.unwrap().is_none());
-        assert!(servers.find("Plans", Some("elsewhere")).await.unwrap_err().contains("not signed in"));
+        assert!(servers.find("Plans", Some("elsewhere")).await.unwrap_err().contains("not logged in"));
         let Some(Found::There(distant)) = servers.find("plans", Some("team server")).await.unwrap() else {
             panic!("the graph has no copy here yet")
         };
@@ -277,7 +442,7 @@ mod tests {
         assert_eq!(kept.path, folder.path().join("graphs").join("Plans").join("graph.db"));
         let Some(Found::Here(found)) = servers.find("Plans", None).await.unwrap() else { panic!("the copy is found") };
         assert_eq!(found, kept);
-        let destinations = servers.destinations(kept.registered.as_ref().unwrap()).unwrap();
+        let destinations = servers.destinations(kept.registered.as_ref().unwrap()).await.unwrap();
         assert!(matches!(destinations.as_slice(), [to] if to.token.is_some() && to.identity.is_some() && to.name == "Team Server"));
         let path = kept.path.clone();
         let (host, thread) = tokio::task::spawn_blocking(move || Host::spawn(Open::open(path).unwrap()).unwrap()).await.unwrap();
@@ -295,6 +460,73 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_machine_added_from_another_device_uses_its_graphs() {
+        let folder = tempfile::tempdir().unwrap();
+        let Laptop { servers: laptop, server, .. } = laptop(folder.path()).await;
+        let (address, identity) = laptop.current(&server).await.unwrap();
+        let machine = at(&folder.path().join("build"));
+        assert!(machine.find("Plans", None).await.unwrap().is_none(), "signed in nowhere");
+
+        // The Machine Shows a Code, Which Is Typed on the Laptop.
+        let shown = account::show_code(&nobody(&server.url)).await.unwrap();
+        let code = shown.text();
+        let waiting = tokio::spawn(shown.wait("Build Machine"));
+        account::approve(&address, &code).await.unwrap().add(&identity).await.unwrap();
+        let signed_in = waiting.await.unwrap().unwrap().unwrap();
+        machine.sign_in(&server.url, "Team Server", &signed_in).await.unwrap();
+        let Some(Found::There(distant)) = machine.find("Plans", None).await.unwrap() else { panic!("listed for the machine") };
+        assert!(machine.keep(&distant).await.unwrap().path.is_file());
+        assert_eq!(machine.session(&server).await.unwrap().device, "Build Machine");
+
+        // Logging Out Ends the Login There and Here.
+        let [login] = machine.logins(Some("team server"), Some("ana")).unwrap().try_into().unwrap();
+        assert_eq!(machine.sign_out(&login).await.unwrap(), None);
+        assert!(machine.logins(None, None).unwrap().is_empty());
+        assert!(!is_taken(&server, &signed_in.token).await);
+        assert!(machine.identity(&server.url, &server.account).is_none(), "the keys are gone too");
+        assert!(laptop.session(&server).await.is_ok(), "other devices stay logged in");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_phrase_logs_in_and_new_keys_arrive_by_themselves() {
+        let folder = tempfile::tempdir().unwrap();
+        let Laptop { servers: laptop, server, phrase } = laptop(folder.path()).await;
+        let machine = at(&folder.path().join("build"));
+        let sign_in = async || {
+            let proven = account::with_phrase(&nobody(&server.url), &phrase).await.unwrap();
+            proven.finish("Build Machine").await.unwrap()
+        };
+        let first = sign_in().await;
+        machine.sign_in(&server.url, "Team Server", &first).await.unwrap();
+
+        // Logging In Again Replaces the Login and Ends the Earlier One.
+        let second = sign_in().await;
+        machine.sign_in(&server.url, "Team Server", &second).await.unwrap();
+        assert!(!is_taken(&server, &first.token).await);
+        assert!(is_taken(&server, &second.token).await);
+
+        // A Login That Cannot Be Kept Ends at Once.
+        let refused = sign_in().await;
+        let nowhere = Servers::at(&folder.path().join("nowhere"), folder.path().join("none"), Box::new(Memory::default()));
+        assert!(nowhere.sign_in(&server.url, "Team Server", &refused).await.unwrap_err().contains("nowhere to keep"));
+        assert!(!is_taken(&server, &refused.token).await);
+
+        // The Laptop Gets New Account Keys, Which the Machine Picks Up.
+        let (address, identity) = laptop.current(&server).await.unwrap();
+        let change = NewKeys {
+            proof: Some(&phrase),
+            phrase: &phrase,
+            account: true,
+            lost: None,
+        };
+        let changed = account::change_keys(&address, &identity, change).await.unwrap();
+        machine.session(&server).await.unwrap();
+        let held = machine.identity(&server.url, &server.account).unwrap();
+        assert!(held.keys == changed.keys && held.keys != second.identity.keys);
+        assert!(matches!(machine.find("Plans", None).await.unwrap(), Some(Found::There(_))));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn an_unreachable_server_is_reported_at_once() {
         let folder = tempfile::tempdir().unwrap();
         let mut registry = Registry::default();
@@ -303,8 +535,10 @@ mod tests {
             account: "ana".into(),
             ..Server::default()
         };
-        let secrets = Session::default();
+        let identity = Identity::of_this_device("server", "ana", "device").unwrap();
+        let secrets = Memory::default();
         secrets.set(&gone.secret_key(), "token").unwrap();
+        secrets.set(&identity_key(&gone.url, &gone.account), &identity.to_text()).unwrap();
         registry.sign_in(gone.clone());
         let database = registry.create_in("Notes", folder.path()).unwrap().path.clone();
         let remote = Remote {
@@ -317,8 +551,10 @@ mod tests {
         registry.save(&folder.path().join(FILE)).unwrap();
         let servers = Servers::at(folder.path(), folder.path().join("graphs"), Box::new(secrets));
         assert!(servers.find("Plans", None).await.unwrap_err().contains("127.0.0.1:1"));
+        let [login] = servers.logins(None, None).unwrap().try_into().unwrap();
+        assert!(servers.session(&login).await.is_err());
 
-        let destinations = servers.destinations(registry.get("Notes").unwrap()).unwrap();
+        let destinations = servers.destinations(registry.get("Notes").unwrap()).await.unwrap();
         let path = database.clone();
         let host = tokio::task::spawn_blocking(move || Host::spawn(Open::create(path).unwrap()).unwrap().0).await.unwrap();
         let replicas = follow_all(&host, &database, &destinations).await.unwrap();

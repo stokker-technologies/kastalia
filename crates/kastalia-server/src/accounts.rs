@@ -7,8 +7,10 @@
  * ***
  */
 
-// The account service: signing devices in with one-time codes or with a code a signed-in device
-// approves, and an account's devices, codes and graphs.
+// The account service: accounts made from keys the devices hold, signing devices in with a code or
+// the Recovery Phrase, and the member lists that say who may open which graph. Everything the
+// server is told is checked against the keys it knows, so a stolen token alone changes no key and
+// no member list.
 
 /* === Imports === */
 
@@ -16,39 +18,39 @@
 use std::time::Duration;
 
 // Third Party Imports
-use kastalia_protocol::server::v1::{self as pb, account_service_server::AccountService};
+use kastalia_protocol::server::v2::{self as pb, account_service_server::AccountService};
 use tonic::{Request, Response, Status};
 
 // Local Imports
+use crate::http::Host;
 use crate::secret;
-use crate::server::{Error, Server, Session, clean_name, now};
-use kastalia_crypto::{AccountPublic, DevicePublic, Signature, enrollment};
+use crate::server::{Error, Server, Session, now};
+use kastalia_crypto::identity::{Identity, KeyChange, Signer};
+use kastalia_crypto::link::{self, verify_join};
+use kastalia_crypto::members::{self, MemberList};
+use kastalia_crypto::pair::random_half;
+use kastalia_crypto::phrase::proof;
+use kastalia_crypto::seal::ExchangePublic;
+use kastalia_crypto::{AccountPublic, DevicePublic, Fingerprint, HybridPublic, HybridSignature, Purpose, enrollment};
 use kastalia_domain::NodeId;
 use kastalia_storage::Role;
-use kastalia_storage::control::{self, CodeKind, SignIn};
+use kastalia_storage::control::{self, CodeKind, Control, DELETE_AFTER, SignIn};
 
 /* === Constants === */
-
-/// The version of the account and sync services this server speaks.
-const PROTOCOL: u32 = 1;
-
-/// How long a pairing code works.
-const PAIRING_LIFE: Duration = Duration::from_secs(10 * 60);
 
 /// How long an invite works.
 const INVITE_LIFE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
-/// How long a device may wait for its sign-in to be approved, and how often it asks.
-const SIGN_IN_LIFE: Duration = Duration::from_secs(10 * 60);
-const SIGN_IN_INTERVAL: Duration = Duration::from_secs(3);
+/// How long a device may wait to be signed in, and how often it asks.
+const SIGN_IN_LIFE: Duration = Duration::from_secs(5 * 60);
+const SIGN_IN_INTERVAL: Duration = Duration::from_secs(2);
 
-/// The length of a public key.
-const KEY_LEN: usize = 32;
+/// The longest sealed name, sealed or locked key, and message between two devices the server keeps.
+const MAX_NAME: usize = 4 * 1024;
+const MAX_SEALED: usize = 4 * 1024;
+const MAX_MESSAGE: usize = 16 * 1024;
 
-/// The longest wrapped or sealed key the server stores.
-const MAX_WRAPPED: usize = 1024;
-
-/// How many rows a list call returns when it names no page size, and at most.
+/// How many graphs a list call returns when it names no page size, and at most.
 const DEFAULT_PAGE: usize = 100;
 const MAX_PAGE: usize = 500;
 
@@ -65,363 +67,458 @@ impl Accounts {
         Self { server }
     }
 
-    fn signed_in(&self, account: &str, device_name: &str) -> Result<pb::SignedIn, Status> {
-        let found = self.server.control().account(account).map_err(internal)?;
-        let account = found.filter(|account| !account.disabled).ok_or_else(|| Status::permission_denied("the account is disabled"))?;
-        let (device, token) = self.server.sign_in_device(&account.id, device_name).map_err(internal)?;
+    fn signed_in(&self, account: &str, token: String) -> Result<pb::SignedIn, Status> {
+        let account = self.server.control().account(account).map_err(internal)?.ok_or_else(gone)?;
         Ok(pb::SignedIn {
             token,
-            account: Some(account_to_pb(&account, self.server.is_owner(&account.id).map_err(internal)?)),
-            device: device.id,
+            account: Some(self.account_to_pb(&account)?),
         })
     }
 
-    /// Creates the account a code grants, named `name`.
-    fn create_account(&self, name: &str, operator: bool, kind: &str, device_name: &str) -> Result<String, Status> {
-        let id = uuid::Uuid::now_v7().simple().to_string();
-        let name = clean_name(name, if operator { "Owner" } else { "Member" });
-        let mut control = self.server.control();
-        control.create_account(&id, &name, "", operator).map_err(internal)?;
-        control.audit(Some(&id), None, "account.create", &format!("{name} via {kind} code from {device_name}")).map_err(internal)?;
-        tracing::info!(%id, operator, "new account");
-        Ok(id)
+    fn account_to_pb(&self, account: &control::Account) -> Result<pb::Account, Status> {
+        Ok(pb::Account {
+            id: account.id.clone(),
+            keys: Some(keys_to_pb(&account.keys)),
+            sealed_profile: account.keys.profile.clone(),
+            operator: account.operator,
+            owner: self.server.is_owner(&account.id).map_err(internal)?,
+            deleted_at: account.delete_at.unwrap_or(0),
+        })
     }
 
-    /// Puts the caller, or a new account when nobody is signed in, on the graph a share code
-    /// names. Signs a new account's device in; a signed-in caller keeps its token.
-    fn redeem_share(
-        &self, session: Option<Session>, share: &control::ShareGrant, hash: &str, request: &pb::RedeemCodeRequest,
-    ) -> Result<Option<pb::SignedIn>, Status> {
-        let graph = &share.graph;
-        let account = match &session {
-            Some(session) => session.account.id.clone(),
-            None => self.create_account(&request.name, false, "share", &request.device_name)?,
-        };
-        let mut control = self.server.control();
-        control.record_share_use(hash, &account).map_err(internal)?;
-        let role = control.add_member(graph, &account, share.role).map_err(internal)?;
-        control
-            .audit(Some(&account), session.as_ref().map(|session| session.device.id.as_str()), "graph.join", &format!("{graph} as {role}"))
-            .map_err(internal)?;
-        drop(control);
-        match session {
-            Some(_) => Ok(None),
-            None => self.signed_in(&account, &request.device_name).map(Some),
+    /// Refuses to change or delete graphs for an account that its owner may still take back: whoever
+    /// signs their lists now could lock the owner out of them.
+    fn uncontested(&self, account: &str) -> Result<(), Status> {
+        match self.server.control().is_contested(account).map_err(internal)? {
+            true => Err(Status::failed_precondition(
+                "This account got new keys without its Recovery Phrase. For 7 days after that, its graphs can't be shared, changed or deleted.",
+            )),
+            false => Ok(()),
         }
+    }
+
+    /// Whether `address` is where this server is: its configured one, or else the host the request
+    /// was sent to. A server that passes on a proof it was given names itself here.
+    fn is_here(&self, address: &str, host: Option<&Host>) -> bool {
+        let bare = |address: &str| {
+            let address = address.trim().trim_end_matches('/').to_lowercase();
+            let (scheme, rest) = address.split_once("://").map_or(("", address.as_str()), |(scheme, rest)| (scheme, rest));
+            let default = if scheme == "http" { ":80" } else { ":443" };
+            rest.strip_suffix(default).unwrap_or(rest).to_owned()
+        };
+        match (&self.server.config().url, host) {
+            (Some(url), _) => bare(url) == bare(address),
+            (None, Some(Host(host))) => bare(address) == bare(host) || bare(address) == host.to_lowercase(),
+            (None, None) => false,
+        }
+    }
+
+    /// The live sign-in `request` that proved a Recovery Phrase, with its account and how often that
+    /// account's keys had changed when the phrase was the one in use.
+    fn proven(&self, request: &str) -> Result<(control::Account, i64), Status> {
+        let control = self.server.control();
+        match control.sign_in(&secret::hash(request)).map_err(internal)? {
+            SignIn::Proven { account, number } => Ok((control.account(&account).map_err(internal)?.ok_or_else(gone)?, number)),
+            _ => Err(Status::permission_denied("sign in with the Recovery Phrase again")),
+        }
+    }
+
+    fn graph_to_pb(
+        &self, control: &Control, account: &control::Account, graph: &control::GraphRecord, role: Role,
+    ) -> Result<pb::Graph, Status> {
+        let joined = match role {
+            Role::Owner => control.members(&graph.id).map_err(internal)?.iter().filter(|member| member.joined.is_some()).count(),
+            _ => 0,
+        };
+        Ok(pb::Graph {
+            id: graph.id.clone(),
+            sealed_name: graph.name.clone(),
+            created_at: graph.created_at,
+            role: role_to_pb(role) as i32,
+            owner: graph.owner.clone(),
+            version: u64::try_from(graph.version).unwrap_or(0),
+            joined: u32::try_from(joined).unwrap_or(u32::MAX),
+            keys: graph_keys_to_pb(control.graph_keys(&graph.id, &account.id, account.number).map_err(internal)?),
+            sealed_pin: control.pin(&graph.id, &account.id, account.number).map_err(internal)?.unwrap_or_default(),
+        })
+    }
+
+    /// Checks that the open link `join` names vouches for the account `id` with `keys`.
+    fn check_join(&self, code: &str, join: &pb::Join, id: &str, keys: &Identity) -> Result<control::Joined, Status> {
+        let invalid = || Status::permission_denied("the share link is not valid; it may have expired or been used");
+        let link = link::id(code);
+        let open = self.server.control().link(&link).map_err(internal)?.ok_or_else(invalid)?;
+        let public = AccountPublic::from_slice(&open.public).map_err(internal)?;
+        let signature = signature(&join.signature)?;
+        verify_join(&public, &open.graph, id, keys, &signature).map_err(|_| invalid())?;
+        Ok(control::Joined {
+            link,
+            public: open.public,
+            signature: join.signature.clone(),
+            name: sealed(&join.sealed_name, MAX_NAME, "name")?,
+        })
+    }
+
+    fn join(&self, account: &str, device: Option<&str>, joined: &control::Joined) -> Result<(), Status> {
+        let mut control = self.server.control();
+        let (graph, role) = control
+            .join(account, joined)
+            .map_err(internal)?
+            .ok_or_else(|| Status::permission_denied("the share link is not valid; it may have expired or been used"))?;
+        control.audit(Some(account), device, "graph.join", &format!("{graph} as {role}")).map_err(internal)
     }
 }
 
 #[tonic::async_trait]
 impl AccountService for Accounts {
     async fn get_server_info(&self, _: Request<pb::GetServerInfoRequest>) -> Result<Response<pb::GetServerInfoResponse>, Status> {
+        let config = self.server.config();
         Ok(Response::new(pb::GetServerInfoResponse {
-            name: self.server.config().name.clone(),
+            id: self.server.control().server_id().map_err(internal)?,
+            identifier: config.identifier.clone(),
+            label: config.name.clone(),
+            description: config.description.clone(),
             version: env!("CARGO_PKG_VERSION").to_owned(),
-            protocol: PROTOCOL,
-            sign_in: vec!["code".into(), "device".into()],
+            device: self.server.is_in_an_app(),
         }))
     }
 
-    async fn redeem_code(&self, request: Request<pb::RedeemCodeRequest>) -> Result<Response<pb::RedeemCodeResponse>, Status> {
-        let caller = request.extensions().get::<Session>().cloned();
+    async fn check_code(&self, request: Request<pb::CheckCodeRequest>) -> Result<Response<pb::CheckCodeResponse>, Status> {
+        let code = request.into_inner().code;
+        let control = self.server.control();
+        if let Some(grant) = control.code(&secret::hash_code(&code)).map_err(internal)? {
+            let kind = match grant.kind {
+                CodeKind::Setup => pb::CodeKind::Setup,
+                CodeKind::Invite => pb::CodeKind::Invite,
+            };
+            return Ok(Response::new(pb::CheckCodeResponse { kind: kind as i32, invitation: None }));
+        }
+        let invalid = || Status::permission_denied("the code is not valid; it may have expired or been used");
+        let link = control.link(&link::id(code.trim())).map_err(internal)?.ok_or_else(invalid)?;
+        let graph = control.graph(&link.graph).map_err(internal)?.ok_or_else(invalid)?;
+        let owner = control.account(&graph.owner).map_err(internal)?.ok_or_else(invalid)?;
+        Ok(Response::new(pb::CheckCodeResponse {
+            kind: pb::CodeKind::Share as i32,
+            invitation: Some(pb::Invitation {
+                keys: graph_keys_to_pb(control.graph_keys(&graph.id, &link.id, 0).map_err(internal)?),
+                graph: Some(pb::Graph {
+                    id: graph.id,
+                    sealed_name: graph.name,
+                    created_at: graph.created_at,
+                    role: role_to_pb(link.role) as i32,
+                    owner: graph.owner,
+                    version: u64::try_from(graph.version).unwrap_or(0),
+                    ..pb::Graph::default()
+                }),
+                signed_list: graph.list,
+                owner: Some(keys_to_pb(&owner.keys)),
+            }),
+        }))
+    }
+
+    async fn create_account(&self, request: Request<pb::CreateAccountRequest>) -> Result<Response<pb::CreateAccountResponse>, Status> {
         let request = request.into_inner();
-        let hash = secret::hash_code(&request.code);
-        let grant = self.server.control().take_code(&hash).map_err(internal)?;
-        let Some(grant) = grant else {
-            let share = self.server.control().take_share(&hash).map_err(internal)?;
-            let share = share.ok_or_else(|| Status::permission_denied("the code is not valid; it may have expired or been used"))?;
-            let signed_in = self.redeem_share(caller, &share, &hash, &request)?;
-            return Ok(Response::new(pb::RedeemCodeResponse {
-                signed_in,
-                graph: share.graph,
-                sealed_keys: share.sealed_keys.unwrap_or_default(),
-            }));
-        };
-        let account = match (&grant.kind, &grant.account) {
-            (CodeKind::Pairing, Some(account)) => account.clone(),
-            (CodeKind::Pairing, None) => return Err(Status::permission_denied("the code names no account")),
-            (CodeKind::Setup, Some(account)) => {
-                let mut control = self.server.control();
-                control.recover_account(account).map_err(internal)?;
-                control.audit(Some(account), None, "account.recover", &request.device_name).map_err(internal)?;
-                account.clone()
+        check_id(&request.account)?;
+        let (public, keys) = keys_from_pb(request.keys, request.locked_key, request.sealed_profile)?;
+        if keys.phrase.is_none() && !self.server.is_in_an_app() {
+            return Err(Status::invalid_argument("an account on this server needs a Recovery Phrase"));
+        }
+        let device = device_from_pb(request.device, &public)?;
+        let token = secret::token();
+        let first = Some((&device, secret::hash(&token)));
+        let first = first.as_ref().map(|(device, token)| (*device, token.as_str()));
+        match &request.join {
+            Some(join) => {
+                let joined = self.check_join(&request.code, join, &request.account, &identity(&public, &keys, 0)?)?;
+                self.server.control().create_account(&request.account, &keys, None, first).map_err(taken)?;
+                self.join(&request.account, Some(&device.id), &joined)
+                    .inspect_err(|_| drop(self.server.control().delete_account(&request.account)))?;
             }
-            (CodeKind::Setup | CodeKind::Invite, _) => {
-                let name = if request.name.trim().is_empty() { &grant.name } else { &request.name };
-                self.create_account(name, grant.operator, grant.kind.as_str(), &request.device_name)?
+            None => {
+                let code = secret::hash_code(&request.code);
+                let made = self.server.control().create_account(&request.account, &keys, Some(&code), first).map_err(taken)?;
+                made.ok_or_else(|| Status::permission_denied("the code is not valid; it may have expired or been used"))?;
+                self.server.access_changed();
             }
-        };
-        let signed_in = self.signed_in(&account, &request.device_name)?;
-        Ok(Response::new(pb::RedeemCodeResponse {
-            signed_in: Some(signed_in),
-            ..Default::default()
+        }
+        self.server.control().audit(Some(&request.account), Some(&device.id), "account.create", "").map_err(internal)?;
+        tracing::info!(id = %request.account, "new account");
+        Ok(Response::new(pb::CreateAccountResponse {
+            signed_in: Some(self.signed_in(&request.account, token)?),
         }))
     }
 
-    async fn begin_sign_in(&self, request: Request<pb::BeginSignInRequest>) -> Result<Response<pb::BeginSignInResponse>, Status> {
+    async fn begin_sign_in(&self, _: Request<pb::BeginSignInRequest>) -> Result<Response<pb::BeginSignInResponse>, Status> {
+        let request = secret::token();
+        let expires_at = now() + millis(SIGN_IN_LIFE);
+        let mut control = self.server.control();
+        loop {
+            let locator = random_half().map_err(internal)?;
+            if control.begin_sign_in(&secret::hash(&request), &locator, expires_at).map_err(internal)? {
+                return Ok(Response::new(pb::BeginSignInResponse {
+                    request,
+                    locator,
+                    expires_in: u32::try_from(SIGN_IN_LIFE.as_secs()).unwrap_or(u32::MAX),
+                    interval: u32::try_from(SIGN_IN_INTERVAL.as_secs()).unwrap_or(u32::MAX),
+                }));
+            }
+        }
+    }
+
+    async fn poll_sign_in(&self, request: Request<pb::PollSignInRequest>) -> Result<Response<pb::PollSignInResponse>, Status> {
+        let found = self.server.control().sign_in(&secret::hash(&request.into_inner().request)).map_err(internal)?;
+        let (state, share, grant) = match found {
+            SignIn::Waiting | SignIn::Proven { .. } => (pb::SignInState::Waiting, Vec::new(), Vec::new()),
+            SignIn::Asked { share } => (pb::SignInState::Asked, share, Vec::new()),
+            SignIn::Granted { grant, .. } => (pb::SignInState::Granted, Vec::new(), grant),
+            SignIn::Denied => (pb::SignInState::Denied, Vec::new(), Vec::new()),
+            SignIn::Expired => (pb::SignInState::Expired, Vec::new(), Vec::new()),
+        };
+        Ok(Response::new(pb::PollSignInResponse { state: state as i32, share, grant }))
+    }
+
+    async fn answer_sign_in(&self, request: Request<pb::AnswerSignInRequest>) -> Result<Response<pb::AnswerSignInResponse>, Status> {
         let request = request.into_inner();
-        let device_name = clean_name(&request.device_name, "Device");
-        let request_key = match request.request_key.len() {
-            0 => None,
-            KEY_LEN => Some(request.request_key),
-            _ => return Err(Status::invalid_argument("the request key must be 32 bytes")),
-        };
-        let (request, user_code) = (secret::token(), secret::code(2));
-        let expires_at = now() + i64::try_from(SIGN_IN_LIFE.as_millis()).unwrap_or(i64::MAX);
-        self.server
-            .control()
-            .begin_sign_in(&secret::hash(&request), &secret::normalize_code(&user_code), &device_name, request_key.as_deref(), expires_at)
-            .map_err(internal)?;
-        Ok(Response::new(pb::BeginSignInResponse {
-            request,
-            user_code,
-            expires_in: u32::try_from(SIGN_IN_LIFE.as_secs()).unwrap_or(u32::MAX),
-            interval: u32::try_from(SIGN_IN_INTERVAL.as_secs()).unwrap_or(u32::MAX),
+        let answer = sealed(&request.answer, MAX_MESSAGE, "answer")?;
+        match self.server.control().answer_sign_in(&secret::hash(&request.request), &answer).map_err(internal)? {
+            true => Ok(Response::new(pb::AnswerSignInResponse {})),
+            false => Err(waits_no_more()),
+        }
+    }
+
+    async fn prove_sign_in(&self, request: Request<pb::ProveSignInRequest>) -> Result<Response<pb::ProveSignInResponse>, Status> {
+        let host = request.extensions().get::<Host>().cloned();
+        let request = request.into_inner();
+        let unknown = || Status::permission_denied("no account here has this Recovery Phrase");
+        if !self.is_here(&request.address, host.as_ref()) {
+            return Err(Status::permission_denied("the Recovery Phrase was meant for another server's address"));
+        }
+        let hash = secret::hash(&request.request);
+        let mut control = self.server.control();
+        let (account, keys, number) = control.account_by_phrase(&request.key).map_err(internal)?.ok_or_else(unknown)?;
+        let phrase = keys.phrase.as_ref().filter(|_| !account.disabled).ok_or_else(unknown)?;
+        let public = HybridPublic::from_slice(&phrase.public).map_err(internal)?;
+        public
+            .verify(Purpose::SignIn, &proof(&request.request, &request.address), &signature(&request.signature)?)
+            .map_err(|_| unknown())?;
+        if !control.prove_sign_in(&hash, &account.id, number).map_err(internal)? {
+            return Err(waits_no_more());
+        }
+        control.audit(Some(&account.id), None, "account.phrase", "").map_err(internal)?;
+        Ok(Response::new(pb::ProveSignInResponse {
+            keys: Some(keys_to_pb(&account.keys)),
+            locked_key: phrase.locked.clone(),
+            sealed_profile: keys.profile.clone(),
+            replaced: number != account.number,
+            changes: control.key_changes(&account.id).map_err(internal)?,
+            devices: control.devices(&account.id).map_err(internal)?.into_iter().map(|device| device_to_pb(device, "")).collect(),
+            graph_keys: graph_keys_to_pb(control.account_graph_keys(&account.id, number).map_err(internal)?),
+            pins: control
+                .account_pins(&account.id, number)
+                .map_err(internal)?
+                .into_iter()
+                .map(|(graph, sealed)| pb::SealedPin { graph, sealed })
+                .collect(),
+            account: account.id,
         }))
     }
 
-    async fn complete_sign_in(&self, request: Request<pb::CompleteSignInRequest>) -> Result<Response<pb::CompleteSignInResponse>, Status> {
-        let found = self.server.control().complete_sign_in(&secret::hash(&request.into_inner().request)).map_err(internal)?;
-        let (state, signed_in, sealed_account_key) = match found {
-            SignIn::Pending => (pb::SignInState::Pending, None, None),
-            SignIn::Denied => (pb::SignInState::Denied, None, None),
-            SignIn::Expired => (pb::SignInState::Expired, None, None),
-            SignIn::Approved { account, device_name, sealed_key } => {
-                (pb::SignInState::Approved, Some(self.signed_in(&account, &device_name)?), sealed_key)
-            }
+    async fn finish_sign_in(&self, request: Request<pb::FinishSignInRequest>) -> Result<Response<pb::FinishSignInResponse>, Status> {
+        let request = request.into_inner();
+        let hash = secret::hash(&request.request);
+        let mut control = self.server.control();
+        let account = match control.sign_in(&hash).map_err(internal)? {
+            SignIn::Granted { account, .. } | SignIn::Proven { account, .. } => account,
+            _ => return Err(waits_no_more()),
         };
-        Ok(Response::new(pb::CompleteSignInResponse {
-            state: state as i32,
-            signed_in,
-            sealed_account_key: sealed_account_key.unwrap_or_default(),
+        let account = control.account(&account).map_err(internal)?.filter(|account| !account.disabled).ok_or_else(gone)?;
+        // Only a Device That Really Has the Account Key Can Sign This.
+        let device = device_from_pb(request.device, &AccountPublic::from_slice(&account.keys.account).map_err(internal)?)?;
+        let token = secret::token();
+        control.finish_sign_in(&hash, &account.id, &device, &secret::hash(&token)).map_err(taken)?;
+        control.audit(Some(&account.id), Some(&device.id), "device.sign_in", "").map_err(internal)?;
+        drop(control);
+        Ok(Response::new(pb::FinishSignInResponse {
+            signed_in: Some(self.signed_in(&account.id, token)?),
         }))
     }
 
     async fn approve_sign_in(&self, request: Request<pb::ApproveSignInRequest>) -> Result<Response<pb::ApproveSignInResponse>, Status> {
         let session = session(&request)?;
         let request = request.into_inner();
-        let sealed = Some(request.sealed_account_key.as_slice()).filter(|sealed| !sealed.is_empty());
-        if sealed.is_some_and(|sealed| sealed.len() > MAX_WRAPPED) {
+        let share = sealed(&request.share, MAX_MESSAGE, "share")?;
+        let asked = self.server.control().ask_sign_in(&request.locator, &session.account.id, &session.device.id, &share);
+        match asked.map_err(internal)? {
+            true => Ok(Response::new(pb::ApproveSignInResponse {})),
+            false => Err(Status::not_found("no device is waiting with this code")),
+        }
+    }
+
+    async fn get_sign_in_answer(
+        &self, request: Request<pb::GetSignInAnswerRequest>,
+    ) -> Result<Response<pb::GetSignInAnswerResponse>, Status> {
+        let session = session(&request)?;
+        let found = self.server.control().sign_in_answer(&request.into_inner().locator, &session.device.id).map_err(internal)?;
+        Ok(Response::new(pb::GetSignInAnswerResponse { answer: found.ok_or_else(waits_no_more)? }))
+    }
+
+    async fn decide_sign_in(&self, request: Request<pb::DecideSignInRequest>) -> Result<Response<pb::DecideSignInResponse>, Status> {
+        let session = session(&request)?;
+        let request = request.into_inner();
+        if request.grant.len() > MAX_MESSAGE {
             return Err(Status::invalid_argument("the sealed account key is too long"));
         }
+        let grant = Some(request.grant.as_slice()).filter(|grant| !grant.is_empty());
         let mut control = self.server.control();
-        let decided = control
-            .decide_sign_in(&secret::normalize_code(&request.user_code), &session.account.id, request.approve, sealed)
-            .map_err(internal)?;
-        let device_name = decided.ok_or_else(|| Status::not_found("no device is waiting with this code"))?;
-        let action = if request.approve { "device.approve" } else { "device.deny" };
-        control.audit(Some(&session.account.id), Some(&session.device.id), action, &device_name).map_err(internal)?;
-        Ok(Response::new(pb::ApproveSignInResponse { device_name }))
+        if !control.decide_sign_in(&request.locator, &session.device.id, grant).map_err(internal)? {
+            return Err(waits_no_more());
+        }
+        let action = if grant.is_some() { "device.approve" } else { "device.deny" };
+        control.audit(Some(&session.account.id), Some(&session.device.id), action, "").map_err(internal)?;
+        Ok(Response::new(pb::DecideSignInResponse {}))
     }
 
     async fn who_am_i(&self, request: Request<pb::WhoAmIRequest>) -> Result<Response<pb::WhoAmIResponse>, Status> {
         let session = session(&request)?;
         Ok(Response::new(pb::WhoAmIResponse {
-            account: Some(account_to_pb(&session.account, self.server.is_owner(&session.account.id).map_err(internal)?)),
+            account: Some(self.account_to_pb(&session.account)?),
+            changes: self.server.control().key_changes(&session.account.id).map_err(internal)?,
             device: session.device.id,
+            sealed_key: session.device.sealed_key.unwrap_or_default(),
         }))
     }
 
-    async fn create_pairing_code(
-        &self, request: Request<pb::CreatePairingCodeRequest>,
-    ) -> Result<Response<pb::CreatePairingCodeResponse>, Status> {
-        let session = session(&request)?;
-        let (code, expires_at) =
-            self.server.mint_code(CodeKind::Pairing, Some(&session.account.id), "", false, PAIRING_LIFE).map_err(internal)?;
-        self.server.control().audit(Some(&session.account.id), Some(&session.device.id), "code.pairing", "").map_err(internal)?;
-        Ok(Response::new(pb::CreatePairingCodeResponse {
-            code: Some(pb::Code { code, expires_at }),
+    async fn change_keys(&self, request: Request<pb::ChangeKeysRequest>) -> Result<Response<pb::ChangeKeysResponse>, Status> {
+        let caller = request.extensions().get::<Session>().cloned();
+        let request = request.into_inner();
+        let account = match (request.request.as_str(), &caller) {
+            ("", Some(session)) => session.account.clone(),
+            ("", None) => return Err(sign_in_first()),
+            (proven, _) => self.proven(proven)?.0,
+        };
+        let refused = || Status::permission_denied("the change is not signed by the account");
+        let (public, keys) = keys_from_pb(request.keys, request.locked_key, request.sealed_profile)?;
+        let (change, signer) = KeyChange::verify(&request.change).map_err(|_| refused())?;
+        let next = identity(&public, &keys, account.number + 1)?;
+        if change.id != account.id || change.account != next.account || Some(change.phrase) != next.phrase {
+            return Err(refused());
+        }
+        if change.number != next.number {
+            return Err(Status::aborted("the account's keys changed meanwhile; try again"));
+        }
+        let old = AccountPublic::from_slice(&account.keys.account).map_err(internal)?;
+        let mut control = self.server.control();
+        let phrases = control.phrases(&account.id).map_err(internal)?;
+        let by_phrase = match signer {
+            Signer::Phrase(print) => {
+                let known = phrases.iter().position(|phrase| phrase == print.as_bytes()).ok_or_else(refused)?;
+                known == 0
+            }
+            // Whoever Holds a Lost Device Has This Key Too, So It Counts Only From a Signed-In Device
+            // and Can Be Undone.
+            Signer::Account(print) if request.request.is_empty() && print == old.fingerprint() => false,
+            Signer::Account(_) => return Err(refused()),
+        };
+        let reseal = match public == old {
+            true => None,
+            false => {
+                let known = control.devices(&account.id).map_err(internal)?;
+                let devices = request
+                    .devices
+                    .into_iter()
+                    .map(|copy| {
+                        let device = known.iter().find(|device| device.id == copy.id);
+                        let device = device.ok_or_else(|| Status::aborted("one of the devices was signed out meanwhile; try again"))?;
+                        check_enrollment(&public, &device.id, &device.signing, &device.exchange, &copy.enrollment)?;
+                        Ok(control::DeviceCopy {
+                            id: copy.id,
+                            name: sealed(&copy.sealed_name, MAX_NAME, "device name")?,
+                            sealed_key: sealed(&copy.sealed_key, MAX_SEALED, "account key")?,
+                            enrollment: copy.enrollment,
+                        })
+                    })
+                    .collect::<Result<_, Status>>()?;
+                let graph_keys = own_graph_keys(&account.id, request.graph_keys)?;
+                let pins = request.pins.into_iter().map(|pin| Ok((pin.graph, sealed(&pin.sealed, MAX_SEALED, "pin")?)));
+                let pins = pins.collect::<Result<_, Status>>()?;
+                Some(control::Reseal { devices, graph_keys, pins })
+            }
+        };
+        let token = secret::token();
+        let hash = secret::hash(&token);
+        let device = match request.request.is_empty() {
+            true => None,
+            false => Some(device_from_pb(request.device, &public)?),
+        };
+        let applied = control::KeyChange {
+            number: account.number + 1,
+            signed: request.change,
+            keys,
+            reseal,
+            by_phrase,
+        };
+        if !control.change_keys(&account.id, &applied, device.as_ref().map(|device| (device, hash.as_str()))).map_err(taken)? {
+            return Err(Status::aborted("the account's keys changed meanwhile; try again"));
+        }
+        if !request.request.is_empty() {
+            control.end_sign_in(&secret::hash(&request.request)).map_err(internal)?;
+        }
+        let who = caller.map(|session| session.device.id).or_else(|| device.as_ref().map(|device| device.id.clone()));
+        let how = if by_phrase { "with the Recovery Phrase" } else { "without the Recovery Phrase" };
+        control.audit(Some(&account.id), who.as_deref(), "account.keys", how).map_err(internal)?;
+        drop(control);
+        self.server.access_changed();
+        Ok(Response::new(pb::ChangeKeysResponse {
+            signed_in: device.map(|_| self.signed_in(&account.id, token)).transpose()?,
         }))
+    }
+
+    async fn set_profile(&self, request: Request<pb::SetProfileRequest>) -> Result<Response<pb::SetProfileResponse>, Status> {
+        let session = session(&request)?;
+        let profile = sealed(&request.into_inner().sealed_profile, MAX_NAME, "profile")?;
+        self.server.control().set_profile(&session.account.id, &profile).map_err(internal)?;
+        Ok(Response::new(pb::SetProfileResponse {}))
+    }
+
+    async fn delete_account(&self, request: Request<pb::DeleteAccountRequest>) -> Result<Response<pb::DeleteAccountResponse>, Status> {
+        let caller = request.extensions().get::<Session>().cloned();
+        let request = request.into_inner().request;
+        let account = match (request.as_str(), caller) {
+            ("", Some(session)) => session.account,
+            ("", None) => return Err(sign_in_first()),
+            (proven, _) => self.proven(proven)?.0,
+        };
+        if self.server.is_owner(&account.id).map_err(internal)? {
+            return Err(Status::failed_precondition("this account owns the server, so it cannot be deleted"));
+        }
+        if !request.is_empty() {
+            let server = self.server.clone();
+            tokio::task::spawn_blocking(move || server.delete_account(&account.id)).await.map_err(internal)?.map_err(internal)?;
+            return Ok(Response::new(pb::DeleteAccountResponse { deleted_at: 0 }));
+        }
+        let deleted_at = now() + DELETE_AFTER;
+        let mut control = self.server.control();
+        control.set_delete_at(&account.id, Some(deleted_at)).map_err(internal)?;
+        control.audit(Some(&account.id), None, "account.delete", "in 30 days").map_err(internal)?;
+        Ok(Response::new(pb::DeleteAccountResponse { deleted_at }))
+    }
+
+    async fn restore_account(&self, request: Request<pb::RestoreAccountRequest>) -> Result<Response<pb::RestoreAccountResponse>, Status> {
+        let session = session(&request)?;
+        let mut control = self.server.control();
+        control.set_delete_at(&session.account.id, None).map_err(internal)?;
+        control.audit(Some(&session.account.id), Some(&session.device.id), "account.restore", "").map_err(internal)?;
+        Ok(Response::new(pb::RestoreAccountResponse {}))
     }
 
     async fn create_invite(&self, request: Request<pb::CreateInviteRequest>) -> Result<Response<pb::CreateInviteResponse>, Status> {
         let session = session(&request)?;
-        if !session.account.operator {
+        if !session.account.operator || self.server.is_in_an_app() {
             return Err(Status::permission_denied("only an operator can invite people"));
         }
-        let request = request.into_inner();
-        let (code, expires_at) =
-            self.server.mint_code(CodeKind::Invite, None, &request.name, request.operator, INVITE_LIFE).map_err(internal)?;
-        self.server.control().audit(Some(&session.account.id), Some(&session.device.id), "code.invite", &request.name).map_err(internal)?;
-        Ok(Response::new(pb::CreateInviteResponse {
-            code: Some(pb::Code { code, expires_at }),
-        }))
-    }
-
-    async fn list_devices(&self, request: Request<pb::ListDevicesRequest>) -> Result<Response<pb::ListDevicesResponse>, Status> {
-        let session = session(&request)?;
-        let request = request.into_inner();
-        let after = cursor(&request.page_token)?;
-        let after = match &after {
-            Some((created_at, id)) => Some((created_at.parse().map_err(|_| bad_token())?, id.as_str())),
-            None => None,
-        };
-        let limit = page_size(request.page_size);
-        let mut devices = self.server.control().devices(&session.account.id, after, limit + 1).map_err(internal)?;
-        let next_page_token = next_page(&mut devices, limit, |device| (device.created_at.to_string(), device.id.clone()));
-        let devices = devices
-            .into_iter()
-            .map(|device| pb::Device {
-                current: device.id == session.device.id,
-                id: device.id,
-                name: device.name,
-                created_at: device.created_at,
-                last_used_at: device.last_used_at,
-            })
-            .collect();
-        Ok(Response::new(pb::ListDevicesResponse { devices, next_page_token }))
-    }
-
-    async fn revoke_device(&self, request: Request<pb::RevokeDeviceRequest>) -> Result<Response<pb::RevokeDeviceResponse>, Status> {
-        let session = session(&request)?;
-        let id = request.into_inner().id;
-        let mut control = self.server.control();
-        if !control.revoke_device(&session.account.id, &id).map_err(internal)? {
-            return Err(Status::not_found("no such device on your account"));
-        }
-        control.audit(Some(&session.account.id), Some(&session.device.id), "device.revoke", &id).map_err(internal)?;
-        Ok(Response::new(pb::RevokeDeviceResponse {}))
-    }
-
-    async fn list_graphs(&self, request: Request<pb::ListGraphsRequest>) -> Result<Response<pb::ListGraphsResponse>, Status> {
-        let session = session(&request)?;
-        let request = request.into_inner();
-        let after = cursor(&request.page_token)?;
-        let limit = page_size(request.page_size);
-        let server = self.server.clone();
-        let mut graphs = tokio::task::spawn_blocking(move || {
-            let after = after.as_ref().map(|(name, id)| (name.as_str(), id.as_str()));
-            server.graphs(&session.account.id, after, limit + 1)
-        })
-        .await
-        .map_err(internal)?
-        .map_err(internal)?;
-        let next_page_token = next_page(&mut graphs, limit, |(graph, _)| (graph.name.clone(), graph.id.clone()));
-        Ok(Response::new(pb::ListGraphsResponse {
-            graphs: graphs.iter().map(|(graph, role)| graph_to_pb(graph, *role)).collect(),
-            next_page_token,
-        }))
-    }
-
-    async fn create_graph(&self, request: Request<pb::CreateGraphRequest>) -> Result<Response<pb::CreateGraphResponse>, Status> {
-        let session = session(&request)?;
-        let request = request.into_inner();
-        let id = match request.id.trim() {
-            "" => None,
-            text => Some(NodeId::parse(text).ok_or_else(|| Status::invalid_argument("the graph id is not valid"))?),
-        };
-        let server = self.server.clone();
-        let record = tokio::task::spawn_blocking(move || server.create_graph(&session.account, &request.name, id))
-            .await
-            .map_err(internal)?
-            .map_err(|error| match error {
-                Error::Invalid(message) => Status::already_exists(message),
-                error => internal(error),
-            })?;
-        Ok(Response::new(pb::CreateGraphResponse {
-            graph: Some(graph_to_pb(&record, Role::Owner)),
-        }))
-    }
-
-    async fn delete_graph(&self, request: Request<pb::DeleteGraphRequest>) -> Result<Response<pb::DeleteGraphResponse>, Status> {
-        let session = session(&request)?;
-        let id = request.into_inner().id;
-        let server = self.server.clone();
-        let deleted = tokio::task::spawn_blocking(move || server.delete_graph(&session.account.id, &id))
-            .await
-            .map_err(internal)?
-            .map_err(internal)?;
-        if !deleted {
-            return Err(Status::not_found("you own no such graph"));
-        }
-        Ok(Response::new(pb::DeleteGraphResponse {}))
-    }
-
-    async fn create_share_code(
-        &self, request: Request<pb::CreateShareCodeRequest>,
-    ) -> Result<Response<pb::CreateShareCodeResponse>, Status> {
-        let session = session(&request)?;
-        let request = request.into_inner();
-        let role = Role::parse(&request.role)
-            .filter(|role| *role != Role::Owner)
-            .ok_or_else(|| Status::invalid_argument("a share code grants \"editor\" or \"viewer\""))?;
-        let uses = (request.uses > 0).then_some(request.uses);
-        let days = (request.days > 0).then_some(request.days);
-        let sealed_keys = (!request.sealed_keys.is_empty()).then_some(request.sealed_keys.as_slice());
-        let (code, expires_at) =
-            self.server.share_code(&session.account.id, &request.graph, role, uses, days, sealed_keys).map_err(owned)?;
-        Ok(Response::new(pb::CreateShareCodeResponse {
-            code: Some(pb::Code { code, expires_at }),
-        }))
-    }
-
-    async fn list_members(&self, request: Request<pb::ListMembersRequest>) -> Result<Response<pb::ListMembersResponse>, Status> {
-        let session = session(&request)?;
-        let members = self.server.members(&session.account.id, &request.into_inner().graph).map_err(owned)?;
-        Ok(Response::new(pb::ListMembersResponse {
-            members: members
-                .into_iter()
-                .map(|member| pb::Member {
-                    account: member.account,
-                    name: member.name,
-                    role: member.role.as_str().to_owned(),
-                })
-                .collect(),
-        }))
-    }
-
-    async fn remove_member(&self, request: Request<pb::RemoveMemberRequest>) -> Result<Response<pb::RemoveMemberResponse>, Status> {
-        let session = session(&request)?;
-        let request = request.into_inner();
-        let rekeyed = !request.keys.is_empty();
-        let rekeys = match rekeyed {
-            true => vec![rekey_from_pb(request.graph.clone(), request.keys)?],
-            false => Vec::new(),
-        };
-        let links_ended = self.server.remove_member(&session.account.id, Some(&request.graph), &request.account, &rekeys).map_err(owned)?;
-        Ok(Response::new(pb::RemoveMemberResponse {
-            rekeyed,
-            links_ended: u32::try_from(links_ended).unwrap_or(u32::MAX),
-        }))
-    }
-
-    async fn list_people(&self, request: Request<pb::ListPeopleRequest>) -> Result<Response<pb::ListPeopleResponse>, Status> {
-        let session = session(&request)?;
-        let request = request.into_inner();
-        let after = cursor(&request.page_token)?;
-        let after = after.as_ref().map(|(name, account)| (name.as_str(), account.as_str()));
-        let limit = page_size(request.page_size);
-        let mut people = self.server.control().people(&session.account.id, &request.query, after, limit + 1).map_err(internal)?;
-        let next_page_token = next_page(&mut people, limit, |person| (person.name.clone(), person.account.clone()));
-        let people = people
-            .into_iter()
-            .map(|person| pb::Person {
-                operator_locked: self.server.operator_locked(&person.account),
-                account: person.account,
-                name: person.name,
-                email: person.email,
-                role: person.role.as_str().to_owned(),
-                graphs: person.graphs,
-                since: person.since,
-                operator: person.operator,
-            })
-            .collect();
-        Ok(Response::new(pb::ListPeopleResponse { people, next_page_token }))
-    }
-
-    async fn remove_person(&self, request: Request<pb::RemovePersonRequest>) -> Result<Response<pb::RemovePersonResponse>, Status> {
-        let session = session(&request)?;
-        let request = request.into_inner();
-        let rekeyed = !request.rekeys.is_empty();
-        let rekeys = request.rekeys.into_iter().map(|rekey| rekey_from_pb(rekey.graph, rekey.keys)).collect::<Result<Vec<_>, _>>()?;
-        let links_ended = self.server.remove_member(&session.account.id, None, &request.account, &rekeys).map_err(|error| match error {
-            Error::NotFound => Status::not_found("none of your graphs is shared with them"),
-            error => owned(error),
-        })?;
-        Ok(Response::new(pb::RemovePersonResponse {
-            rekeyed,
-            links_ended: u32::try_from(links_ended).unwrap_or(u32::MAX),
-        }))
+        let (code, expires_at) = self.server.mint_code(CodeKind::Invite, request.into_inner().operator, INVITE_LIFE).map_err(internal)?;
+        self.server.control().audit(Some(&session.account.id), Some(&session.device.id), "code.invite", "").map_err(internal)?;
+        Ok(Response::new(pb::CreateInviteResponse { code, expires_at }))
     }
 
     async fn set_operator(&self, request: Request<pb::SetOperatorRequest>) -> Result<Response<pb::SetOperatorResponse>, Status> {
@@ -435,143 +532,158 @@ impl AccountService for Accounts {
         Ok(Response::new(pb::SetOperatorResponse {}))
     }
 
-    async fn list_share_codes(&self, request: Request<pb::ListShareCodesRequest>) -> Result<Response<pb::ListShareCodesResponse>, Status> {
+    async fn list_devices(&self, request: Request<pb::ListDevicesRequest>) -> Result<Response<pb::ListDevicesResponse>, Status> {
+        let session = session(&request)?;
+        let devices = self.server.control().devices(&session.account.id).map_err(internal)?;
+        Ok(Response::new(pb::ListDevicesResponse {
+            devices: devices.into_iter().map(|device| device_to_pb(device, &session.device.id)).collect(),
+        }))
+    }
+
+    async fn revoke_device(&self, request: Request<pb::RevokeDeviceRequest>) -> Result<Response<pb::RevokeDeviceResponse>, Status> {
+        let session = session(&request)?;
+        let id = request.into_inner().id;
+        let mut control = self.server.control();
+        if !control.revoke_device(&session.account.id, &id).map_err(internal)? {
+            return Err(Status::not_found("no such device on your account"));
+        }
+        control.audit(Some(&session.account.id), Some(&session.device.id), "device.revoke", &id).map_err(internal)?;
+        drop(control);
+        self.server.access_changed();
+        Ok(Response::new(pb::RevokeDeviceResponse {}))
+    }
+
+    async fn list_graphs(&self, request: Request<pb::ListGraphsRequest>) -> Result<Response<pb::ListGraphsResponse>, Status> {
         let session = session(&request)?;
         let request = request.into_inner();
         let after = cursor(&request.page_token)?;
-        let after = match &after {
-            Some((created_at, hash)) => Some((created_at.parse().map_err(|_| bad_token())?, hash.as_str())),
-            None => None,
+        let limit = match request.page_size {
+            0 => DEFAULT_PAGE,
+            asked => usize::try_from(asked).unwrap_or(MAX_PAGE).min(MAX_PAGE),
         };
-        let limit = page_size(request.page_size);
-        let mut shares = self.server.control().shares(&session.account.id, &request.query, after, limit + 1).map_err(internal)?;
-        let next_page_token = next_page(&mut shares, limit, |share| (share.created_at.to_string(), share.hash.clone()));
-        let share_codes = shares
-            .into_iter()
-            .map(|share| pb::ShareCode {
-                id: share.hash,
-                graph: share.graph,
-                graph_name: share.graph_name,
-                role: share.role.as_str().to_owned(),
-                created_at: share.created_at,
-                expires_at: share.expires_at,
-                uses_left: share.uses_left.map(|left| u32::try_from(left).unwrap_or(u32::MAX)),
+        let control = self.server.control();
+        let after = after.as_ref().map(|(created_at, id)| (*created_at, id.as_str()));
+        let mut graphs = control.graphs(&session.account.id, after, limit + 1).map_err(internal)?;
+        let more = graphs.len() > limit;
+        graphs.truncate(limit);
+        let next_page_token = match graphs.last() {
+            Some((last, _)) if more => format!("{}.{}", last.created_at, last.id),
+            _ => String::new(),
+        };
+        let graphs =
+            graphs.iter().map(|(graph, role)| self.graph_to_pb(&control, &session.account, graph, *role)).collect::<Result<_, _>>()?;
+        Ok(Response::new(pb::ListGraphsResponse { graphs, next_page_token }))
+    }
+
+    async fn get_graph(&self, request: Request<pb::GetGraphRequest>) -> Result<Response<pb::GetGraphResponse>, Status> {
+        let session = session(&request)?;
+        let id = request.into_inner().graph;
+        let control = self.server.control();
+        let role = member_role(&control, &id, &session.account.id)?;
+        let graph = control.graph(&id).map_err(internal)?.ok_or_else(not_yours)?;
+        let holder = |member: Option<&control::Member>, account: &str| -> Result<pb::Holder, Status> {
+            let found = control.account(account).map_err(internal)?.ok_or_else(gone)?;
+            Ok(pb::Holder {
+                keys: Some(keys_to_pb(&found.keys)),
+                changes: control.key_changes(account).map_err(internal)?,
+                join: member.and_then(|member| {
+                    member.joined.as_ref().map(|joined| pb::Join {
+                        graph: id.clone(),
+                        link: joined.link.clone(),
+                        signature: joined.signature.clone(),
+                        sealed_name: joined.name.clone(),
+                        joined_at: member.added_at,
+                        link_key: joined.public.clone(),
+                    })
+                }),
+                operator: found.operator,
+                operator_locked: control.is_admin(account),
+                link: member.and_then(|member| member.link.clone()).unwrap_or_default(),
+                account: found.id,
             })
-            .collect();
-        Ok(Response::new(pb::ListShareCodesResponse { share_codes, next_page_token }))
-    }
-
-    async fn revoke_share_code(
-        &self, request: Request<pb::RevokeShareCodeRequest>,
-    ) -> Result<Response<pb::RevokeShareCodeResponse>, Status> {
-        let session = session(&request)?;
-        self.server.revoke_share(&session.account.id, &request.into_inner().id).map_err(|error| match error {
-            Error::NotFound => Status::not_found("you have no such share code"),
-            error => internal(error),
-        })?;
-        Ok(Response::new(pb::RevokeShareCodeResponse {}))
-    }
-    async fn get_sign_in(&self, request: Request<pb::GetSignInRequest>) -> Result<Response<pb::GetSignInResponse>, Status> {
-        session(&request)?;
-        let code = secret::normalize_code(&request.into_inner().user_code);
-        let found = self.server.control().waiting_sign_in(&code).map_err(internal)?;
-        let (device_name, request_key) = found.ok_or_else(|| Status::not_found("no device is waiting with this code"))?;
-        Ok(Response::new(pb::GetSignInResponse {
-            device_name,
-            request_key: request_key.unwrap_or_default(),
-        }))
-    }
-
-    async fn set_account_keys(&self, request: Request<pb::SetAccountKeysRequest>) -> Result<Response<pb::SetAccountKeysResponse>, Status> {
-        let session = session(&request)?;
-        let request = request.into_inner();
-        for wrapped in &request.wrapped {
-            check_method(&wrapped.method)?;
-            check_wrapped(&wrapped.wrapped)?;
-        }
-        let account = &session.account.id;
-        let mut control = self.server.control();
-        if let Some(keys) = request.public_keys {
-            let keys = public_keys_from_pb(keys)?;
-            if !control.set_account_public_keys(account, &keys).map_err(internal)? {
-                return Err(Status::failed_precondition("the account already has different keys"));
+        };
+        let owner = holder(None, &graph.owner)?;
+        let (mut members, mut links) = (Vec::new(), Vec::new());
+        if role == Role::Owner {
+            for member in control.members(&id).map_err(internal)? {
+                members.push(holder(Some(&member), &member.account)?);
             }
-        } else if control.account_public_keys(account).map_err(internal)?.is_none() {
-            return Err(Status::failed_precondition("set the account's public keys first"));
-        }
-        for wrapped in &request.wrapped {
-            control.put_account_key(account, &wrapped.method, &wrapped.wrapped).map_err(internal)?;
-            control.audit(Some(account), Some(&session.device.id), "account.key", &wrapped.method).map_err(internal)?;
-        }
-        Ok(Response::new(pb::SetAccountKeysResponse {}))
-    }
-
-    async fn get_account_keys(&self, request: Request<pb::GetAccountKeysRequest>) -> Result<Response<pb::GetAccountKeysResponse>, Status> {
-        let session = session(&request)?;
-        let control = self.server.control();
-        let public_keys = control.account_public_keys(&session.account.id).map_err(internal)?.map(public_keys_to_pb);
-        let wrapped = control.account_keys(&session.account.id).map_err(internal)?;
-        Ok(Response::new(pb::GetAccountKeysResponse {
-            public_keys,
-            wrapped: wrapped.into_iter().map(|(method, wrapped)| pb::WrappedAccountKey { method, wrapped }).collect(),
-        }))
-    }
-
-    async fn delete_account_key(
-        &self, request: Request<pb::DeleteAccountKeyRequest>,
-    ) -> Result<Response<pb::DeleteAccountKeyResponse>, Status> {
-        let session = session(&request)?;
-        let method = request.into_inner().method;
-        let mut control = self.server.control();
-        if !control.delete_account_key(&session.account.id, &method).map_err(internal)? {
-            return Err(Status::not_found("the account has no key for this method"));
-        }
-        control.audit(Some(&session.account.id), Some(&session.device.id), "account.key.delete", &method).map_err(internal)?;
-        Ok(Response::new(pb::DeleteAccountKeyResponse {}))
-    }
-
-    async fn get_member_keys(&self, request: Request<pb::GetMemberKeysRequest>) -> Result<Response<pb::GetMemberKeysResponse>, Status> {
-        let session = session(&request)?;
-        let graph = request.into_inner().graph;
-        let control = self.server.control();
-        member_role(&control, &graph, &session.account.id)?;
-        let members = control.member_keys(&graph).map_err(internal)?;
-        let epoch = control.graph_epoch(&graph).map_err(internal)?.unwrap_or(0);
-        Ok(Response::new(pb::GetMemberKeysResponse {
-            members: members
+            links = control
+                .links(&id)
+                .map_err(internal)?
                 .into_iter()
-                .map(|(account, keys)| pb::MemberKeys {
-                    account,
-                    public_keys: Some(public_keys_to_pb(keys)),
+                .map(|link| pb::Link {
+                    id: link.id,
+                    public_key: link.public,
+                    uses_left: link.uses_left,
+                    created_at: link.created_at,
                 })
-                .collect(),
-            epoch,
+                .collect();
+        }
+        Ok(Response::new(pb::GetGraphResponse {
+            graph: Some(self.graph_to_pb(&control, &session.account, &graph, role)?),
+            signed_list: graph.list,
+            owner: Some(owner),
+            members,
+            links,
         }))
     }
 
-    async fn put_graph_keys(&self, request: Request<pb::PutGraphKeysRequest>) -> Result<Response<pb::PutGraphKeysResponse>, Status> {
+    async fn create_graph(&self, request: Request<pb::CreateGraphRequest>) -> Result<Response<pb::CreateGraphResponse>, Status> {
+        let session = session(&request)?;
+        let update = request.into_inner().graph.ok_or_else(|| Status::invalid_argument("the graph is missing"))?;
+        let id = NodeId::parse(&update.graph).ok_or_else(|| Status::invalid_argument("the graph id is not valid"))?;
+        let change = change_from_pb(&session.account, update)?;
+        if change.list.is_none() || change.name.is_none() {
+            return Err(Status::invalid_argument("a new graph needs a name and a member list"));
+        }
+        let server = self.server.clone();
+        tokio::task::spawn_blocking(move || server.create_graph(&session.account, id, change)).await.map_err(internal)?.map_err(
+            |error| match error {
+                Error::Invalid(message) => Status::already_exists(message),
+                error => owned(error),
+            },
+        )?;
+        Ok(Response::new(pb::CreateGraphResponse {}))
+    }
+
+    async fn update_graphs(&self, request: Request<pb::UpdateGraphsRequest>) -> Result<Response<pb::UpdateGraphsResponse>, Status> {
+        let session = session(&request)?;
+        let changes = request
+            .into_inner()
+            .graphs
+            .into_iter()
+            .map(|update| change_from_pb(&session.account, update))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.uncontested(&session.account.id)?;
+        self.server.change_graphs(&session.account.id, &changes).map_err(owned)?;
+        Ok(Response::new(pb::UpdateGraphsResponse {}))
+    }
+
+    async fn delete_graph(&self, request: Request<pb::DeleteGraphRequest>) -> Result<Response<pb::DeleteGraphResponse>, Status> {
+        let session = session(&request)?;
+        let id = request.into_inner().id;
+        self.uncontested(&session.account.id)?;
+        let server = self.server.clone();
+        let deleted = tokio::task::spawn_blocking(move || server.delete_graph(&session.account.id, &id))
+            .await
+            .map_err(internal)?
+            .map_err(internal)?;
+        match deleted {
+            true => Ok(Response::new(pb::DeleteGraphResponse {})),
+            false => Err(owned(Error::NotFound)),
+        }
+    }
+
+    async fn join_graph(&self, request: Request<pb::JoinGraphRequest>) -> Result<Response<pb::JoinGraphResponse>, Status> {
         let session = session(&request)?;
         let request = request.into_inner();
-        let mut control = self.server.control();
-        // A viewer may keep copies for its own account, such as keys a share link carried.
-        let editor = member_role(&control, &request.graph, &session.account.id)? >= Role::Editor;
-        if !editor && request.keys.iter().any(|key| key.account != session.account.id) {
-            return Err(Status::permission_denied("viewers cannot share a graph's keys"));
-        }
-        let mut keys = Vec::with_capacity(request.keys.len());
-        for key in request.keys {
-            check_wrapped(&key.wrapped)?;
-            if control.role(&request.graph, &key.account).map_err(internal)?.is_none() {
-                return Err(Status::invalid_argument("a key is sealed to someone who is not a member"));
-            }
-            keys.push(control::WrappedGraphKey {
-                account: key.account,
-                epoch: key.epoch,
-                wrapped: key.wrapped,
-            });
-        }
-        control.put_graph_keys(&request.graph, &keys).map_err(internal)?;
-        Ok(Response::new(pb::PutGraphKeysResponse {}))
+        let join = request.join.ok_or_else(|| Status::invalid_argument("the link's signature is missing"))?;
+        let account = &session.account;
+        let public = AccountPublic::from_slice(&account.keys.account).map_err(internal)?;
+        let joined = self.check_join(&request.code, &join, &account.id, &identity(&public, &account.keys, account.number)?)?;
+        self.join(&account.id, Some(&session.device.id), &joined)?;
+        Ok(Response::new(pb::JoinGraphResponse {}))
     }
 
     async fn get_graph_keys(&self, request: Request<pb::GetGraphKeysRequest>) -> Result<Response<pb::GetGraphKeysResponse>, Status> {
@@ -579,155 +691,264 @@ impl AccountService for Accounts {
         let graph = request.into_inner().graph;
         let control = self.server.control();
         member_role(&control, &graph, &session.account.id)?;
-        let keys = control.graph_keys(&graph, &session.account.id).map_err(internal)?;
-        Ok(Response::new(pb::GetGraphKeysResponse {
-            keys: keys
-                .into_iter()
-                .map(|key| pb::WrappedGraphKey {
-                    account: key.account,
-                    epoch: key.epoch,
-                    wrapped: key.wrapped,
-                })
-                .collect(),
-        }))
+        let keys = control.graph_keys(&graph, &session.account.id, session.account.number).map_err(internal)?;
+        Ok(Response::new(pb::GetGraphKeysResponse { keys: graph_keys_to_pb(keys) }))
     }
 
-    async fn enroll_device(&self, request: Request<pb::EnrollDeviceRequest>) -> Result<Response<pb::EnrollDeviceResponse>, Status> {
+    async fn put_graph_keys(&self, request: Request<pb::PutGraphKeysRequest>) -> Result<Response<pb::PutGraphKeysResponse>, Status> {
         let session = session(&request)?;
         let request = request.into_inner();
-        let signing = DevicePublic(
-            request.signing_key.as_slice().try_into().map_err(|_| Status::invalid_argument("the signing key must be 32 bytes"))?,
-        );
-        let signature =
-            Signature::from_slice(&request.enrollment).map_err(|_| Status::invalid_argument("the enrollment must be a signature"))?;
+        let keys = own_graph_keys(&session.account.id, request.keys)?;
+        if keys.iter().any(|key| key.graph != request.graph) {
+            return Err(Status::invalid_argument("a key is of another graph"));
+        }
         let mut control = self.server.control();
-        let keys = control
-            .account_public_keys(&session.account.id)
-            .map_err(internal)?
-            .ok_or_else(|| Status::failed_precondition("set the account's public keys first"))?;
-        let account = AccountPublic {
-            exchange: keys.exchange.as_slice().try_into().map_err(internal)?,
-            signing: keys.signing.as_slice().try_into().map_err(internal)?,
-        };
-        account
-            .verify(&enrollment(&session.device.id, &signing), &signature)
-            .map_err(|_| Status::permission_denied("the account key did not sign this enrollment"))?;
-        control.enroll_device(&session.device.id, &signing.0, &signature.0).map_err(|error| match error {
-            kastalia_storage::Error::Sqlite(rusqlite::Error::SqliteFailure(failure, _))
-                if failure.code == rusqlite::ErrorCode::ConstraintViolation =>
-            {
-                Status::already_exists("another device enrolled this signing key")
-            }
-            error => internal(error),
-        })?;
-        control.audit(Some(&session.account.id), Some(&session.device.id), "device.enroll", "").map_err(internal)?;
-        Ok(Response::new(pb::EnrollDeviceResponse {}))
+        member_role(&control, &request.graph, &session.account.id)?;
+        control.put_graph_keys(session.account.number, &keys).map_err(internal)?;
+        if !request.sealed_pin.is_empty() {
+            let pin = sealed(&request.sealed_pin, MAX_SEALED, "pin")?;
+            control.put_pin(&request.graph, &session.account.id, session.account.number, &pin).map_err(internal)?;
+        }
+        Ok(Response::new(pb::PutGraphKeysResponse {}))
     }
 }
 
 /* === Private Functions === */
 
-/// The recovery methods an account key may be wrapped by.
-const METHODS: [&str; 3] = ["password", "passkey", "recovery_kit"];
+/// Reads a change of a graph's member list, checking that `owner` signed it and that it is about the
+/// links whose keys it brings.
+fn change_from_pb(owner: &control::Account, update: pb::GraphUpdate) -> Result<control::Change, Status> {
+    let list = match update.signed_list.is_empty() {
+        true => None,
+        false => {
+            let public = AccountPublic::from_slice(&owner.keys.account).map_err(internal)?;
+            let refused = || Status::permission_denied("the member list is not signed by the graph's owner");
+            let list = MemberList::open(&update.signed_list, &update.graph, &public.fingerprint()).map_err(|_| refused())?;
+            if list.owner != owner.id || list.members.iter().any(|member| member.account == owner.id) {
+                return Err(refused());
+            }
+            for link in &update.links {
+                let public = AccountPublic::from_slice(&link.public_key).map_err(|_| Status::invalid_argument("malformed link key"))?;
+                if list.link(&link.id).is_none_or(|listed| listed.key != public.fingerprint()) {
+                    return Err(Status::invalid_argument("the member list does not name this link"));
+                }
+            }
+            Some(listed(list, update.signed_list))
+        }
+    };
+    let name = match update.sealed_name.is_empty() {
+        true => None,
+        false => Some(sealed(&update.sealed_name, MAX_NAME, "name")?),
+    };
+    Ok(control::Change {
+        graph: update.graph,
+        list,
+        name,
+        keys: update.keys.into_iter().map(graph_key_from_pb).collect::<Result<_, _>>()?,
+        links: update.links.into_iter().map(|link| control::NewLink { id: link.id, public: link.public_key }).collect(),
+        removed: update.removed,
+    })
+}
 
-fn check_method(method: &str) -> Result<(), Status> {
-    match METHODS.contains(&method) {
-        true => Ok(()),
-        false => Err(Status::invalid_argument("unknown recovery method")),
+fn listed(list: MemberList, signed: Vec<u8>) -> control::ListedGraph {
+    let role = |role: members::Role| match role {
+        members::Role::Viewer => Role::Viewer,
+        members::Role::Editor => Role::Editor,
+    };
+    let time = |at: u64| i64::try_from(at).unwrap_or(i64::MAX);
+    control::ListedGraph {
+        signed,
+        version: time(list.version),
+        epoch: list.epoch(),
+        members: list
+            .members
+            .into_iter()
+            .map(|member| control::ListedMember {
+                account: member.account,
+                role: role(member.role),
+                expires_at: member.expires_at.map(time),
+            })
+            .collect(),
+        links: list
+            .links
+            .into_iter()
+            .map(|link| control::ListedLink {
+                id: link.id,
+                role: role(link.role),
+                expires_at: time(link.expires_at),
+                uses: link.uses,
+            })
+            .collect(),
     }
 }
 
-fn check_wrapped(wrapped: &[u8]) -> Result<(), Status> {
-    match wrapped.len() {
-        0 => Err(Status::invalid_argument("a wrapped key is empty")),
-        length if length > MAX_WRAPPED => Err(Status::invalid_argument("a wrapped key is too long")),
-        _ => Ok(()),
+/// An account's public keys, checked for their form, with what is stored beside them.
+fn keys_from_pb(keys: Option<pb::AccountKeys>, locked: Vec<u8>, profile: Vec<u8>) -> Result<(AccountPublic, control::Keys), Status> {
+    let malformed = |_| Status::invalid_argument("malformed account keys");
+    let keys = keys.ok_or_else(|| Status::invalid_argument("the account's keys are missing"))?;
+    let public = AccountPublic::from_slice(&keys.account).map_err(malformed)?;
+    let phrase = match keys.phrase.is_empty() {
+        true => None,
+        false => Some(control::Phrase {
+            print: HybridPublic::from_slice(&keys.phrase).map_err(malformed)?.fingerprint().as_bytes().to_vec(),
+            public: keys.phrase,
+            locked: sealed(&locked, MAX_SEALED, "account key")?,
+        }),
+    };
+    Ok((
+        public,
+        control::Keys {
+            account: keys.account,
+            phrase,
+            profile: sealed(&profile, MAX_NAME, "profile")?,
+        },
+    ))
+}
+
+fn keys_to_pb(keys: &control::Keys) -> pb::AccountKeys {
+    pb::AccountKeys {
+        account: keys.account.clone(),
+        phrase: keys.phrase.as_ref().map(|phrase| phrase.public.clone()).unwrap_or_default(),
+    }
+}
+
+/// An account's keys as links and member lists name them.
+fn identity(public: &AccountPublic, keys: &control::Keys, number: i64) -> Result<Identity, Status> {
+    Ok(Identity {
+        number: u64::try_from(number).unwrap_or(0),
+        account: public.fingerprint(),
+        phrase: keys.phrase.as_ref().map(|phrase| Fingerprint::from_slice(&phrase.print)).transpose().map_err(internal)?,
+        unconfirmed: None,
+    })
+}
+
+/// The device a request signs in, once the account key vouches for it.
+fn device_from_pb(device: Option<pb::NewDevice>, account: &AccountPublic) -> Result<control::NewDevice, Status> {
+    let device = device.ok_or_else(|| Status::invalid_argument("the device is missing"))?;
+    check_id(&device.id)?;
+    check_enrollment(account, &device.id, &device.signing_key, &device.exchange_key, &device.enrollment)?;
+    Ok(control::NewDevice {
+        id: device.id,
+        name: sealed(&device.sealed_name, MAX_NAME, "device name")?,
+        signing: device.signing_key,
+        exchange: device.exchange_key,
+        enrollment: device.enrollment,
+    })
+}
+
+fn device_to_pb(device: control::Device, current: &str) -> pb::Device {
+    pb::Device {
+        current: device.id == current,
+        id: device.id,
+        sealed_name: device.name,
+        created_at: device.created_at,
+        last_used_at: device.last_used_at,
+        signing_key: device.signing,
+        exchange_key: device.exchange,
+        enrollment: device.enrollment,
+    }
+}
+
+fn check_enrollment(account: &AccountPublic, id: &str, signing: &[u8], exchange: &[u8], signed: &[u8]) -> Result<(), Status> {
+    let malformed = || Status::invalid_argument("malformed device keys");
+    let signing = DevicePublic(signing.try_into().map_err(|_| malformed())?);
+    let exchange = ExchangePublic::from_slice(exchange).map_err(|_| malformed())?;
+    account
+        .verify(Purpose::Enrollment, &enrollment(id, &signing, &exchange), &signature(signed)?)
+        .map_err(|_| Status::permission_denied("the account key did not sign this device"))
+}
+
+/// Copies of graph keys an account sealed to itself.
+fn own_graph_keys(account: &str, keys: Vec<pb::GraphKey>) -> Result<Vec<control::GraphKey>, Status> {
+    let keys = keys.into_iter().map(graph_key_from_pb).collect::<Result<Vec<_>, _>>()?;
+    match keys.iter().all(|key| key.holder == account) {
+        true => Ok(keys),
+        false => Err(Status::permission_denied("only a graph's owner seals its keys to others")),
+    }
+}
+
+fn graph_key_from_pb(key: pb::GraphKey) -> Result<control::GraphKey, Status> {
+    Ok(control::GraphKey {
+        graph: key.graph,
+        holder: key.holder,
+        epoch: key.epoch,
+        sealed: sealed(&key.sealed_key, MAX_SEALED, "graph key")?,
+    })
+}
+
+fn graph_keys_to_pb(keys: Vec<control::GraphKey>) -> Vec<pb::GraphKey> {
+    keys.into_iter()
+        .map(|key| pb::GraphKey {
+            graph: key.graph,
+            holder: key.holder,
+            epoch: key.epoch,
+            sealed_key: key.sealed,
+        })
+        .collect()
+}
+
+fn role_to_pb(role: Role) -> pb::Role {
+    match role {
+        Role::Viewer => pb::Role::Viewer,
+        Role::Editor => pb::Role::Editor,
+        Role::Owner => pb::Role::Owner,
+    }
+}
+
+/// Bytes a device sealed: present, and no longer than `most`.
+fn sealed(bytes: &[u8], most: usize, what: &str) -> Result<Vec<u8>, Status> {
+    match bytes.len() {
+        0 => Err(Status::invalid_argument(format!("the {what} is missing"))),
+        length if length > most => Err(Status::invalid_argument(format!("the {what} is too long"))),
+        _ => Ok(bytes.to_vec()),
+    }
+}
+
+fn signature(bytes: &[u8]) -> Result<HybridSignature, Status> {
+    HybridSignature::from_slice(bytes).map_err(|_| Status::invalid_argument("malformed signature"))
+}
+
+/// Accounts and devices pick their own random ids, so that they can sign them in the first call.
+fn check_id(id: &str) -> Result<(), Status> {
+    match id.len() == 32 && id.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) {
+        true => Ok(()),
+        false => Err(Status::invalid_argument("an id is 32 hexadecimal digits")),
     }
 }
 
 /// The caller's role on a live graph; not found when they have none, so outsiders cannot tell
 /// which graphs exist.
-fn member_role(control: &control::Control, graph: &str, account: &str) -> Result<Role, Status> {
-    control.role(graph, account).map_err(internal)?.ok_or_else(|| Status::not_found("no such graph of yours"))
+fn member_role(control: &Control, graph: &str, account: &str) -> Result<Role, Status> {
+    control.role(graph, account).map_err(internal)?.ok_or_else(not_yours)
 }
 
-fn public_keys_from_pb(keys: pb::AccountPublicKeys) -> Result<control::AccountPublicKeys, Status> {
-    if keys.exchange.len() != KEY_LEN || keys.signing.len() != KEY_LEN {
-        return Err(Status::invalid_argument("account public keys must be 32 bytes each"));
-    }
-    Ok(control::AccountPublicKeys {
-        exchange: keys.exchange,
-        signing: keys.signing,
-    })
-}
-
-fn public_keys_to_pb(keys: control::AccountPublicKeys) -> pb::AccountPublicKeys {
-    pb::AccountPublicKeys {
-        exchange: keys.exchange,
-        signing: keys.signing,
-    }
-}
-
-/// The page size a list call asked for, with 0 meaning the default and capped at [`MAX_PAGE`].
-fn page_size(asked: u32) -> usize {
-    match asked {
-        0 => DEFAULT_PAGE,
-        asked => usize::try_from(asked).unwrap_or(MAX_PAGE).min(MAX_PAGE),
-    }
-}
-
-/// Cuts `rows`, read one past `limit`, to the page and returns the token of the next page, or
-/// nothing on the last page. The token is the last row's sort key, hex-encoded.
-fn next_page<T>(rows: &mut Vec<T>, limit: usize, key: impl Fn(&T) -> (String, String)) -> String {
-    if rows.len() <= limit {
-        return String::new();
-    }
-    rows.truncate(limit);
-    rows.last()
-        .map(key)
-        .map_or_else(String::new, |(first, second)| format!("{first}\0{second}").bytes().map(|byte| format!("{byte:02x}")).collect())
-}
-
-/// The sort key a page token carries; `None` for the first page.
-fn cursor(token: &str) -> Result<Option<(String, String)>, Status> {
+/// The creation time and id a page token carries; `None` for the first page.
+fn cursor(token: &str) -> Result<Option<(i64, String)>, Status> {
     if token.is_empty() {
         return Ok(None);
     }
-    let bytes = (0..token.len())
-        .step_by(2)
-        .map(|at| token.get(at..at + 2).and_then(|pair| u8::from_str_radix(pair, 16).ok()))
-        .collect::<Option<Vec<u8>>>()
-        .ok_or_else(bad_token)?;
-    let text = String::from_utf8(bytes).map_err(|_| bad_token())?;
-    let (first, second) = text.split_once('\0').ok_or_else(bad_token)?;
-    Ok(Some((first.to_owned(), second.to_owned())))
-}
-
-fn bad_token() -> Status {
-    Status::invalid_argument("the page token is not valid")
+    let parsed = token.split_once('.').and_then(|(created_at, id)| Some((created_at.parse().ok()?, id.to_owned())));
+    parsed.map(Some).ok_or_else(|| Status::invalid_argument("the page token is not valid"))
 }
 
 fn session<T>(request: &Request<T>) -> Result<Session, Status> {
-    request.extensions().get::<Session>().cloned().ok_or_else(|| Status::unauthenticated("sign in first"))
+    request.extensions().get::<Session>().cloned().ok_or_else(sign_in_first)
 }
 
-fn account_to_pb(account: &control::Account, owner: bool) -> pb::Account {
-    pb::Account {
-        id: account.id.clone(),
-        name: account.name.clone(),
-        email: account.email.clone(),
-        operator: account.operator,
-        owner,
-    }
+fn sign_in_first() -> Status {
+    Status::unauthenticated("sign in first")
 }
 
-fn graph_to_pb(graph: &control::GraphRecord, role: Role) -> pb::Graph {
-    pb::Graph {
-        id: graph.id.clone(),
-        name: graph.name.clone(),
-        created_at: graph.created_at,
-        role: role.as_str().to_owned(),
-    }
+fn waits_no_more() -> Status {
+    Status::not_found("this sign-in expired or was used; start again")
+}
+
+fn gone() -> Status {
+    Status::permission_denied("the account is disabled or deleted")
+}
+
+fn not_yours() -> Status {
+    Status::not_found("no such graph of yours")
 }
 
 /// A sharing call's error: not found when the caller owns no such graph.
@@ -740,21 +961,20 @@ fn owned(error: Error) -> Status {
     }
 }
 
-/// A graph's next key as a removal carries it; whether it reaches the right people is checked when
-/// it is stored.
-fn rekey_from_pb(graph: String, keys: Vec<pb::WrappedGraphKey>) -> Result<control::Rekey, Status> {
-    let keys = keys
-        .into_iter()
-        .map(|key| {
-            check_wrapped(&key.wrapped)?;
-            Ok(control::WrappedGraphKey {
-                account: key.account,
-                epoch: key.epoch,
-                wrapped: key.wrapped,
-            })
-        })
-        .collect::<Result<_, Status>>()?;
-    Ok(control::Rekey { graph, keys })
+/// An id, key or phrase that another account or device has already.
+fn taken(error: kastalia_storage::Error) -> Status {
+    match error {
+        kastalia_storage::Error::Sqlite(rusqlite::Error::SqliteFailure(failure, _))
+            if failure.code == rusqlite::ErrorCode::ConstraintViolation =>
+        {
+            Status::already_exists("the account, device or Recovery Phrase is known here already")
+        }
+        error => internal(error),
+    }
+}
+
+fn millis(duration: Duration) -> i64 {
+    i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
 }
 
 fn internal(error: impl std::fmt::Display) -> Status {

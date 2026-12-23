@@ -39,6 +39,7 @@ path = "src/bin/serve.rs"
 [dependencies]
 # Local
 kastalia = { workspace = true }
+kastalia-crypto = { workspace = true }
 kastalia-domain = { workspace = true }
 kastalia-engine = { workspace = true, features = ["export"] }
 kastalia-import = { workspace = true }
@@ -55,6 +56,7 @@ tracing-subscriber = { workspace = true }
 
 # Utilities
 clap = { workspace = true }
+rpassword = { workspace = true }
 
 # Filesystem
 tempfile = { workspace = true, default-features = true }
@@ -69,8 +71,6 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_UI_Wind
 # === Dev Dependencies === #
 
 [dev-dependencies]
-kastalia-protocol = { workspace = true }
-kastalia-transport = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 

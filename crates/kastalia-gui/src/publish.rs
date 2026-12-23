@@ -20,14 +20,13 @@ use std::path::PathBuf;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Sizable as _, WindowExt as _};
 use gpui_kit::*;
-use kastalia_engine::sync::{ServerAddress, follow_state, publishable, publishable_at, set_follow_state};
-use kastalia_protocol::server::v1 as pb;
-use kastalia_registry::{Auth, Remote, Saved};
+use kastalia_engine::sync::{Role, follow_state, graphs_on, publishable, publishable_at, set_follow_state, sharing};
+use kastalia_registry::{Auth, Remote};
 
 // Local Imports
 use crate::app::Outliner;
 use crate::components::{h_stack, label, v_stack};
-use crate::connect::{accounts, refusal, status};
+use crate::connect::{SIGNED_OUT, refusal};
 use crate::dialog::{Confirm, Form};
 use crate::theme::ui;
 
@@ -42,10 +41,11 @@ impl Outliner {
             return cx.notify();
         }
         let available = |url: &str, account: &str| !graph.remotes.iter().any(|r| r.url == url && r.account == account);
-        let chosen =
-            self.server.publish_to.clone().filter(|(url, account)| available(url, account) && self.registry.server(url, account).is_some());
+        let chosen = self.server.publish_to.clone().filter(|(url, account)| {
+            available(url, account) && self.registry.server(url, account).is_some_and(|server| !server.logged_out)
+        });
         self.server.publish_to = chosen
-            .or_else(|| self.registry.servers.iter().find(|s| available(&s.url, &s.account)).map(|s| (s.url.clone(), s.account.clone())));
+            .or_else(|| self.registry.signed_in().find(|s| available(&s.url, &s.account)).map(|s| (s.url.clone(), s.account.clone())));
         self.server.error = None;
         self.server.busy = false;
         let outliner = cx.entity().downgrade();
@@ -61,7 +61,7 @@ impl Outliner {
             let this = confirm.upgrade()?;
             let this = this.read(cx);
             let ready = this.server.publish_to.is_some() && !this.server.busy;
-            (!this.registry.servers.is_empty()).then(|| Confirm::primary("Publish").enabled(ready))
+            this.registry.signed_in().next().is_some().then(|| Confirm::primary("Publish").enabled(ready))
         })
         .keep_open()
         .enter_confirms()
@@ -71,11 +71,11 @@ impl Outliner {
     /// The Publish to Server dialog's body: what publishing does, and the server it goes to.
     fn render_publish(&self, name: &str, outliner: WeakEntity<Self>) -> AnyElement {
         let palette = self.palette;
-        if self.registry.servers.is_empty() {
+        if self.registry.signed_in().next().is_none() {
             return v_stack()
                 .gap_3()
                 .text_size(ui(14.))
-                .child(div().child(format!("Sign in to a server first, then publish {name} to it.")))
+                .child(div().child(format!("Add a server first, then publish {name} to it.")))
                 .child(h_stack().justify_end().child(Button::new("publish-add-server").label("Add Server…").small().primary().on_click(
                     move |_, window, cx| {
                         window.close_dialog(cx);
@@ -95,7 +95,7 @@ impl Outliner {
                 "{name} will sync with this server, including its history and attached files. Changes also go to any other servers linked to this graph."
             )))
             .child(h_stack().gap_2().child(div().flex_1().child(label("Server", &palette))).child(picker))
-            .children(self.render_server_error(outliner))
+            .children(self.render_server_error())
             .into_any_element()
     }
 
@@ -119,7 +119,7 @@ impl Outliner {
             return cx.notify();
         }
         let Some(session) = self.account_session(&url, &account) else {
-            self.server.error = Some("This device lost its sign-in to this server; add the server again.".into());
+            self.server.error = Some(SIGNED_OUT.into());
             return cx.notify();
         };
         let id = match self.publishable(&graph.name, &graph.path) {
@@ -131,26 +131,17 @@ impl Outliner {
         };
         // A Closed Graph Gets Its Sync State Away From the Window; the Open One Through Its Workspace.
         let closed: Option<PathBuf> = (!graph.name.eq_ignore_ascii_case(&self.graph_name)).then(|| graph.path.clone());
-        let (server_name, token) = (graph.name.clone(), session.token.clone());
-        let identity = self.account_identity(&url, &account, &token);
+        let (server_name, me, publisher) = (graph.name.clone(), self.display_name(), session.clone());
         let publishing = async move {
-            // Checked First: a Graph Published From a Device That Is Still Locked Would Never Upload.
-            identity.await.map_err(refusal)?;
-            let mut client = accounts(&url, &token)?;
-            let request = pb::CreateGraphRequest { name: server_name, id: id.to_string() };
-            match client.create_graph(request).await {
-                Ok(response) => {
-                    if response.into_inner().graph.is_none_or(|graph| graph.id != id.to_string()) {
-                        return Err("The server returned a different graph ID.".into());
-                    }
-                }
-                // An Earlier Attempt Created It Already; Following It Below Shows Whether It Is Ours.
-                Err(refused) if refused.code() == tonic::Code::AlreadyExists => {}
-                Err(refused) => return Err(status(refused)),
+            let (server, identity) = (publisher.address(), &publisher.identity);
+            let graph = id.to_string();
+            // An Earlier Attempt May Have Got This Far.
+            let known = graphs_on(&server, identity).await.map_err(refusal)?.iter().any(|listed| listed.id == graph);
+            if !known {
+                sharing::publish(&server, identity, &graph, &server_name, &me).await.map_err(refusal)?;
             }
-            let server = ServerAddress { url, token };
-            let values = follow_state(&server, id).await.map_err(|error| error.to_string())?;
-            if values.account != account || values.role != kastalia_engine::sync::Role::Owner {
+            let values = follow_state(&server, id).await.map_err(refusal)?;
+            if values.account != identity.id || values.role != Role::Owner {
                 return Err("Sign in as the owner of this graph on the destination server.".into());
             }
             if let Some(database) = closed {
@@ -184,23 +175,12 @@ impl Outliner {
                 return cx.notify();
             }
             this.registry.set_stopped(&remote.url, &remote.account, &remote.graph, false);
-            let saved = this.secrets.set(&remote.secret_key(&name), &session.token);
             this.save_registry();
             if open {
                 this.connect_peers(window, cx);
             }
             window.close_dialog(cx);
-            match saved {
-                Ok(Saved::Keychain) => {
-                    this.inform(format!("Published {name} to {}. Its changes upload in the background.", session.server));
-                }
-                Ok(Saved::Session) => this.inform(format!(
-                    "Published {name} to {}. No keychain is available, so you sign in again after {} quits.",
-                    session.server,
-                    crate::pack::label()
-                )),
-                Err(error) => this.status = Some(format!("Published {name}, but its sign-in was not saved: {error}").into()),
-            }
+            this.inform(format!("Published {name} to {}. Its changes upload in the background.", session.server));
             cx.notify();
         });
     }

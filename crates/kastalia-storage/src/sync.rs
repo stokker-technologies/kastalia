@@ -182,9 +182,7 @@ impl Store {
         for row in rows {
             let (name, value) = row?;
             let epoch = name.strip_prefix("graph_key:").and_then(|epoch| epoch.parse().ok());
-            let bytes =
-                (0..value.len()).step_by(2).map(|at| value.get(at..at + 2).and_then(|pair| u8::from_str_radix(pair, 16).ok())).collect();
-            if let (Some(epoch), Some(bytes)) = (epoch, bytes) {
+            if let (Some(epoch), Some(bytes)) = (epoch, from_hex(&value)) {
                 keys.push((epoch, bytes));
             }
         }
@@ -192,12 +190,31 @@ impl Store {
         Ok(keys)
     }
 
+    /// What this replica remembers about the graph's owner and members on the server of `link`.
+    pub fn pin(&self, link: i64) -> Result<Option<Vec<u8>>> {
+        let value: Option<String> = self
+            .connection
+            .query_row("SELECT value FROM sync_state WHERE key = ?1", [format!("pin/{link}")], |row| row.get(0))
+            .optional()?;
+        Ok(value.and_then(|value| from_hex(&value)))
+    }
+
+    pub fn set_pin(&mut self, link: i64, pin: &[u8]) -> Result<()> {
+        self.connection.execute(
+            "INSERT INTO sync_state (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            params![format!("pin/{link}"), to_hex(pin)],
+        )?;
+        Ok(())
+    }
+
     /// Keeps graph keys this replica learned. A held epoch keeps its first key.
     pub fn add_graph_keys(&mut self, keys: &[(u32, Vec<u8>)]) -> Result<()> {
         let tx = self.connection.transaction()?;
         for (epoch, key) in keys {
-            let hex: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
-            tx.execute("INSERT OR IGNORE INTO sync_state (key, value) VALUES (?1, ?2)", params![format!("graph_key:{epoch}"), hex])?;
+            tx.execute(
+                "INSERT OR IGNORE INTO sync_state (key, value) VALUES (?1, ?2)",
+                params![format!("graph_key:{epoch}"), to_hex(key)],
+            )?;
         }
         tx.commit()?;
         Ok(())
@@ -589,6 +606,23 @@ impl Log {
         Ok(count)
     }
 
+    /// How many changes `account` on `server` does not have yet; none when the graph never followed
+    /// it.
+    pub fn pending_for(&mut self, server: &str, account: &str) -> Result<i64> {
+        let link = self
+            .connection
+            .query_row("SELECT link FROM sync_links WHERE server=?1 AND account=?2", [server, account], |row| row.get(0))
+            .optional()?;
+        link.map_or(Ok(0), |link| self.pending(link))
+    }
+
+    /// What the replica remembers about the graph's owner and members for `account` on `server`.
+    pub fn pin_for(&self, server: &str, account: &str) -> Result<Option<Vec<u8>>> {
+        let query = "SELECT s.value FROM sync_links l JOIN sync_state s ON s.key = 'pin/' || l.link WHERE l.server = ?1 AND l.account = ?2";
+        let value: Option<String> = self.connection.query_row(query, [server, account], |row| row.get(0)).optional()?;
+        Ok(value.and_then(|value| from_hex(&value)))
+    }
+
     pub fn refusal(&self, link: i64) -> Result<Option<String>> {
         Ok(self.connection.query_row("SELECT reason FROM sync_refusals WHERE link=?1 LIMIT 1", [link], |r| r.get(0)).optional()?)
     }
@@ -679,6 +713,14 @@ pub fn decode_op(op: &proto::Op) -> Option<Op> {
 }
 
 /* === Private Functions === */
+
+fn to_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn from_hex(text: &str) -> Option<Vec<u8>> {
+    (0..text.len()).step_by(2).map(|at| text.get(at..at + 2).and_then(|pair| u8::from_str_radix(pair, 16).ok())).collect()
+}
 
 pub(crate) fn host_head(connection: &Connection) -> Result<i64> {
     Ok(connection.query_row("SELECT coalesce(max(server_seq),0) FROM host_receipts", [], |r| r.get(0))?)

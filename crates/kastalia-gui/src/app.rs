@@ -132,8 +132,13 @@ pub struct Outliner {
     pub(crate) pressed_file: Option<InlineFile>,
     pub(crate) add_location: PathBuf,
     pub(crate) add_error: Option<String>,
-    // The Add Server form, and the server account Add Graph lists.
+    // The server accounts, and the one Add Graph lists.
     pub(crate) server: crate::connect::ServerForm,
+
+    // Signing in to a server, the dialogs about an account there, and the Recovery Phrase one shows.
+    pub(crate) sign_in: crate::sign_in::SignInForm,
+    pub(crate) account: crate::account::AccountForm,
+    pub(crate) keep: Option<crate::phrase::Keep>,
 
     // The Server page of Settings: the server shown and its lists.
     pub(crate) server_settings: crate::server_settings::ServerSettings,
@@ -423,6 +428,8 @@ impl Outliner {
         let share = crate::share::ShareForm::default();
         let export = crate::export::ExportForm::new(window, cx);
         let server = crate::connect::ServerForm::new(window, cx);
+        let sign_in = crate::sign_in::SignInForm::new(window, cx);
+        let account = crate::account::AccountForm::new(window, cx);
         let server_settings = crate::server_settings::ServerSettings::new(window, cx);
         let security = crate::security::SecurityState::new(window, cx);
         let lock = crate::lock::LockState::new(window, cx);
@@ -513,6 +520,9 @@ impl Outliner {
             add_location: PathBuf::new(),
             add_error: None,
             server,
+            sign_in,
+            account,
+            keep: None,
             server_settings,
             security,
             lock,
@@ -2632,7 +2642,7 @@ pub(crate) mod tests {
             })
         });
         outliner.read_with(cx, |this, _| {
-            let error = this.share.error.as_deref().unwrap_or_default();
+            let error = this.share.attempt.error.as_deref().unwrap_or_default();
             assert!(error.starts_with("Sign in to this graph's server again"), "no token for the server, so nothing to ask: {error}")
         });
     }
@@ -2656,7 +2666,7 @@ pub(crate) mod tests {
         act(window, cx, |window, cx| window.press("enter", cx));
         outliner.read_with(cx, |this, _| {
             let error = this.server.error.as_deref().unwrap_or_default();
-            assert!(error.starts_with("This device lost its sign-in"), "Enter tried to publish: {error}")
+            assert!(error.starts_with("This device is no longer signed in"), "Enter tried to publish: {error}")
         });
         act(window, cx, |window, cx| window.press("escape", cx));
         cx.update_window(window.into(), |_, window, cx| assert!(!window.has_active_dialog(cx), "Escape still closes it")).unwrap();

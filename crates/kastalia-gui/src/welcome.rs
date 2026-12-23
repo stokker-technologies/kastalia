@@ -50,14 +50,20 @@ gpui_kit::actions!(kastalia, [ShowWelcome]);
 /* === Implementations === */
 
 impl Outliner {
-    /// On the first start, opens the tour and remembers that it was shown.
+    /// On the first start, opens the tour behind the first screen, which asks where graphs should live,
+    /// and remembers that both were shown.
     pub(crate) fn welcome_once(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.config_dir.is_none() || self.reader || self.settings.welcomed {
             return;
         }
         self.settings.welcomed = true;
         self.save_settings();
-        cx.defer_in(window, |this, window, cx| this.show_welcome(window, cx));
+        cx.defer_in(window, |this, window, cx| {
+            this.show_welcome(window, cx);
+            if this.registry.servers.is_empty() {
+                this.open_first_screen(window, cx);
+            }
+        });
     }
 
     /// Help > Welcome to Kastalia: opens the tour.
@@ -101,6 +107,8 @@ mod tests {
     // Explicit Imports: GPUI's Glob Would Shadow the Built-In Test Attribute the Harness Expands To.
     use super::{Builtin, ShowWelcome, TITLE, read};
     use crate::app::Route;
+    use gpui_kit::AppContext as _;
+    use gpui_kit::component::WindowExt as _;
     use kastalia_import::outline::Block;
     use std::path::Path;
 
@@ -154,6 +162,9 @@ mod tests {
             })
         });
         cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| assert!(window.has_active_dialog(cx), "and asks where graphs should live"))
+            .unwrap();
+        crate::app::tests::act(window, cx, |window, cx| window.close_dialog(cx));
         outliner.read_with(cx, |this, _| {
             assert_eq!(this.route, Route::Builtin(Builtin::Welcome), "the first start opens the tour");
             assert!(this.settings.welcomed);

@@ -36,8 +36,8 @@ const GRAPH: &str = "kastalia/graph/v1/graph.proto";
 const GRAPH_OUTPUT: &str = "kastalia.graph.v1.rs";
 const SYNC: &str = "kastalia/sync/v1/sync.proto";
 const SYNC_OUTPUT: &str = "kastalia.sync.v1.rs";
-const SERVER: &str = "kastalia/server/v1/server.proto";
-const SERVER_OUTPUT: &str = "kastalia.server.v1.rs";
+const SERVER: &str = "kastalia/server/v2/server.proto";
+const SERVER_OUTPUT: &str = "kastalia.server.v2.rs";
 
 /* === Macros === */
 
@@ -142,7 +142,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         (output.path(), "v1.bin", "src/plugin/v1.bin"),
         (services.path(), GRAPH_OUTPUT, "src/graph/v1.rs"),
         (services.path(), SYNC_OUTPUT, "src/sync/v1.rs"),
-        (services.path(), SERVER_OUTPUT, "src/server/v1.rs"),
+        (services.path(), SERVER_OUTPUT, "src/server/v2.rs"),
     ] {
         let generated = fs::read(folder.join(generated))?;
         let destination = crate_root.join(destination);

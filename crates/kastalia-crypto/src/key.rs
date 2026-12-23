@@ -13,11 +13,14 @@
 
 // Third Party Imports
 use hkdf::Hkdf;
-use sha2::{Digest, Sha256};
+use sha2::Sha256;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 // Local Imports
-use crate::{Error, Result};
+use crate::fingerprint::Fingerprint;
+use crate::seal::{EXCHANGE_PUBLIC_LEN, ExchangePublic, ExchangeSecret};
+use crate::sign::{HybridKey, HybridPublic, HybridSignature, Purpose};
+use crate::{Error, Result, secret};
 
 /* === Constants === */
 
@@ -30,21 +33,23 @@ pub const KEY_LEN: usize = 32;
 #[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub struct Key([u8; KEY_LEN]);
 
-/// A person's keys, wiped from memory with their seed: X25519 to receive wrapped graph keys and Ed25519 to sign device enrollments
-/// and membership changes. Both come from one random seed, so the account key is 32 bytes.
+/// An account's private keys on one server, wiped from memory with their seed: X-Wing to receive
+/// graph keys, and Ed25519 with ML-DSA-65 to sign its devices and its graphs' member lists. All of
+/// them come from one random seed, so the account key is 32 bytes. A share link and a machine's
+/// token are such a key too, made from the secret they carry.
 #[derive(Clone)]
 pub struct AccountKey {
     seed: Key,
 }
 
 /// The public half of an [`AccountKey`], which servers and other members may know.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountPublic {
-    /// X25519 public key graph keys are sealed to.
-    pub exchange: [u8; KEY_LEN],
+    /// What graph keys are sealed to.
+    pub exchange: ExchangePublic,
 
-    /// Ed25519 public key that verifies the account's signatures.
-    pub signing: [u8; KEY_LEN],
+    /// What verifies the account's signatures.
+    pub signing: HybridPublic,
 }
 
 /// A graph's symmetric key for one epoch. A graph starts at epoch 0 and moves to a new random
@@ -112,37 +117,63 @@ impl AccountKey {
         &self.seed
     }
 
-    pub(crate) fn exchange_secret(&self) -> x25519_dalek::StaticSecret {
-        x25519_dalek::StaticSecret::from(*self.seed.derive(b"kastalia account exchange v1").as_bytes())
+    fn exchange(&self) -> ExchangeSecret {
+        ExchangeSecret::from_seed(&self.seed.derive(b"kastalia account exchange v2"))
     }
 
-    pub(crate) fn signing_key(&self) -> ed25519_dalek::SigningKey {
-        ed25519_dalek::SigningKey::from_bytes(self.seed.derive(b"kastalia account signing v1").as_bytes())
+    fn signing(&self) -> HybridKey {
+        HybridKey::from_seed(self.seed.derive(b"kastalia account signing v2"))
     }
 
     pub fn public(&self) -> AccountPublic {
         AccountPublic {
-            exchange: x25519_dalek::PublicKey::from(&self.exchange_secret()).to_bytes(),
-            signing: self.signing_key().verifying_key().to_bytes(),
+            exchange: self.exchange().public(),
+            signing: self.signing().public(),
         }
     }
 
-    /// Signs `message` as this account, such as a device enrollment or a membership change.
-    pub fn sign(&self, message: &[u8]) -> crate::Signature {
-        use ed25519_dalek::Signer;
-        crate::Signature(self.signing_key().sign(message).to_bytes())
+    /// Signs `message` as this account.
+    pub fn sign(&self, purpose: Purpose, message: &[u8]) -> Result<HybridSignature> {
+        self.signing().sign(purpose, message)
     }
 
-    /// Opens a key or secret sealed to this account with [`crate::seal::seal_to`].
+    /// Opens what [`ExchangePublic::seal`] sealed to this account.
     pub fn open(&self, sealed: &[u8], context: &[u8]) -> Result<Vec<u8>> {
-        crate::seal::open_with(&self.exchange_secret(), sealed, context)
+        self.exchange().open(sealed, context)
+    }
+
+    /// Seals `data` for this account's own devices, such as their names; the server stores it and
+    /// cannot read it. `context` names what it is.
+    pub fn seal_own(&self, data: &[u8], context: &[u8]) -> Result<Vec<u8>> {
+        secret::seal(&self.seed.derive(b"kastalia account data v2"), data, context)
+    }
+
+    /// Opens what [`AccountKey::seal_own`] sealed.
+    pub fn open_own(&self, sealed: &[u8], context: &[u8]) -> Result<Vec<u8>> {
+        secret::open(&self.seed.derive(b"kastalia account data v2"), sealed, context)
     }
 }
 
 impl AccountPublic {
-    /// Checks an account signature made with [`AccountKey::sign`].
-    pub fn verify(&self, message: &[u8], signature: &crate::Signature) -> Result<()> {
-        crate::sign::verify_raw(&self.signing, message, signature)
+    pub fn from_slice(bytes: &[u8]) -> Result<Self> {
+        let (exchange, signing) = bytes.split_at_checked(EXCHANGE_PUBLIC_LEN).ok_or(Error::Format("account key"))?;
+        Ok(Self {
+            exchange: ExchangePublic::from_slice(exchange)?,
+            signing: HybridPublic::from_slice(signing)?,
+        })
+    }
+
+    pub fn to_bytes(&self) -> Vec<u8> {
+        [self.exchange.as_bytes(), self.signing.as_bytes()].concat()
+    }
+
+    /// Checks an account's signature made with [`AccountKey::sign`].
+    pub fn verify(&self, purpose: Purpose, message: &[u8], signature: &HybridSignature) -> Result<()> {
+        self.signing.verify(purpose, message, signature)
+    }
+
+    pub fn fingerprint(&self) -> Fingerprint {
+        Fingerprint::of("account", &self.to_bytes())
     }
 }
 
@@ -155,6 +186,12 @@ impl GraphKey {
     /// The key that seals the next epoch, for a rotation.
     pub fn rotate(&self) -> Result<Self> {
         Self::generate(self.epoch.checked_add(1).ok_or(Error::Format("graph key epoch"))?)
+    }
+
+    /// The fingerprint a member list names the key by. It is made from a subkey, so it says nothing
+    /// about the key.
+    pub fn fingerprint(&self) -> Fingerprint {
+        Fingerprint::of("graph key", self.key.derive(b"kastalia graph key fingerprint v2").as_bytes())
     }
 
     /// The key bytes with the epoch in front, for wrapping to a member.
@@ -181,29 +218,6 @@ impl std::fmt::Debug for GraphKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GraphKey").field("epoch", &self.epoch).finish_non_exhaustive()
     }
-}
-
-/* === Public Functions === */
-
-/// A short fingerprint of public keys for people to compare: SHA-256 over the keys, shown as six
-/// groups of five digits, like Signal's safety numbers.
-pub fn fingerprint(keys: &[&[u8]]) -> String {
-    let mut hash = Sha256::new();
-    hash.update(b"kastalia fingerprint v1");
-    for key in keys {
-        hash.update((key.len() as u32).to_be_bytes());
-        hash.update(key);
-    }
-    let digest = hash.finalize();
-    digest
-        .chunks(5)
-        .take(6)
-        .map(|chunk| {
-            let value = chunk.iter().fold(0u64, |value, byte| (value << 8) | u64::from(*byte));
-            format!("{:05}", value % 100_000)
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 /* === Crate Functions === */

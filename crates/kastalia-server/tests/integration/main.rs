@@ -13,22 +13,28 @@
 /* === Imports === */
 
 // Standard Library Imports
-use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 // Third Party Imports
-use kastalia_protocol::server::v1::{self as pb, account_service_client::AccountServiceClient};
+use kastalia_protocol::server::v2::{self as pb, account_service_client::AccountServiceClient};
 use kastalia_transport::web::{ServerAddress, Transport, server_transport};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
 // Local Imports
+use kastalia_crypto::link::LinkSecret;
+use kastalia_crypto::phrase::RecoveryPhrase;
 use kastalia_engine::model::{NodeId, Position};
-use kastalia_engine::sync::{Identity, Replica, ReplicaOptions, Role, Status, follow_state, join_server, publishable_at, set_follow_state};
+use kastalia_engine::sync::account::{self, SignedIn};
+use kastalia_engine::sync::sharing::{self, Change, Invitation, NewLink, Pins};
+use kastalia_engine::sync::{
+    Identity, Replica, ReplicaOptions, Role, ServerGraph, Status, follow_state, graphs_on, join_server, publishable_at, set_follow_state,
+};
 use kastalia_engine::{Access, Graph, Host, Outcome};
-use kastalia_server::{Config, LibraryGraph, Server};
+use kastalia_server::{Config, LOCAL_OWNER, OWN_DEVICE, Server};
+use kastalia_storage::control::Keys;
 
 mod keys;
 mod relay;
@@ -41,7 +47,109 @@ struct Running {
     task: Option<tokio::task::JoinHandle<()>>,
 }
 
+/// A device signed in to a server.
+#[derive(Clone)]
+struct User {
+    server: ServerAddress,
+    identity: Arc<Identity>,
+    account: pb::Account,
+}
+
 /* === Implementations === */
+
+impl User {
+    fn new(url: &str, signed_in: SignedIn) -> Self {
+        Self {
+            server: ServerAddress {
+                url: url.to_owned(),
+                token: signed_in.token,
+            },
+            identity: Arc::new(signed_in.identity),
+            account: signed_in.account,
+        }
+    }
+
+    /// The same device calling the server at `url`, such as after a restart.
+    fn at(&self, url: &str) -> Self {
+        let mut moved = self.clone();
+        moved.server.url = url.to_owned();
+        moved
+    }
+
+    fn client(&self) -> AccountServiceClient<Transport> {
+        accounts(&self.server.url, &self.server.token)
+    }
+
+    /// A new graph called `name` on the server, which this account owns.
+    async fn graph(&self, name: &str) -> NodeId {
+        let id = NodeId::generate();
+        self.publish(id, name).await;
+        id
+    }
+
+    async fn publish(&self, id: NodeId, name: &str) {
+        let me = self.identity.profile(&self.account).name;
+        sharing::publish(&self.server, &self.identity, &id.to_string(), name, &me).await.unwrap();
+    }
+
+    async fn graphs(&self) -> Vec<ServerGraph> {
+        graphs_on(&self.server, &self.identity).await.unwrap()
+    }
+
+    /// The names and roles of the graphs this account is on.
+    async fn listed(&self) -> Vec<(String, Role)> {
+        self.graphs().await.into_iter().map(|graph| (graph.name, graph.role)).collect()
+    }
+
+    /// A share link to `graph` that `uses` people may join with.
+    async fn share(&self, graph: NodeId, role: Role, uses: Option<u32>) -> LinkSecret {
+        let secret = LinkSecret::generate(self.identity.keys.account).unwrap();
+        let link = NewLink {
+            secret: secret.clone(),
+            role,
+            expires_at: kastalia_server::now() + 60_000,
+            uses,
+        };
+        self.change(
+            graph,
+            Change {
+                new_link: Some(link),
+                ..Change::default()
+            },
+        )
+        .await
+        .unwrap();
+        secret
+    }
+
+    async fn change(&self, graph: NodeId, change: Change) -> kastalia_engine::Result<usize> {
+        sharing::change(&self.server, &self.identity, &graph.to_string(), &Pins::new(), &change).await
+    }
+
+    /// The names and roles of everyone on `graph`, as this device checked them.
+    async fn people(&self, graph: NodeId) -> Vec<(String, Role)> {
+        let shared = sharing::read(&self.server, &self.identity, &graph.to_string(), None, &[]).await.unwrap();
+        shared.people.into_iter().map(|person| (person.name, person.role)).collect()
+    }
+
+    /// Another device of the account, called `name`: it shows a code, which is typed here.
+    async fn add_device(&self, name: &str) -> User {
+        let nobody = ServerAddress {
+            url: self.server.url.clone(),
+            token: String::new(),
+        };
+        let shown = account::show_code(&nobody).await.unwrap();
+        let code = shown.text();
+        let waiting = tokio::spawn({
+            let name = name.to_owned();
+            async move { shown.wait(&name).await }
+        });
+        let asking = account::approve(&self.server, &code.to_lowercase()).await.unwrap();
+        assert_eq!(asking.name, name);
+        asking.add(&self.identity).await.unwrap();
+        User::new(&self.server.url, waiting.await.unwrap().unwrap().expect("the code was right"))
+    }
+}
 
 impl Running {
     /// Stops the server and waits until it has closed its graphs.
@@ -75,7 +183,7 @@ async fn listen(config: Config, listener: TcpListener) -> (Running, Option<Strin
     let server = tokio::task::spawn_blocking(move || Server::open(config)).await.unwrap().unwrap();
     let code = server.setup_code().unwrap();
     if code.is_none() {
-        server.offer_recovery().unwrap();
+        server.offer_takeover().unwrap();
     }
     let url = format!("http://{}", listener.local_addr().unwrap());
     let (stop, stopped) = oneshot::channel();
@@ -99,13 +207,33 @@ fn accounts(url: &str, token: &str) -> AccountServiceClient<Transport> {
     AccountServiceClient::with_origin(transport, origin)
 }
 
-async fn redeem(url: &str, code: &str, device: &str) -> pb::SignedIn {
-    let request = pb::RedeemCodeRequest {
-        code: code.to_owned(),
-        device_name: device.to_owned(),
-        name: String::new(),
+/// Makes an account for `name` with a setup code or an invite; also returns its Recovery Phrase.
+async fn sign_up(url: &str, code: &str, name: &str) -> (User, RecoveryPhrase) {
+    let phrase = RecoveryPhrase::generate().unwrap();
+    let nobody = ServerAddress {
+        url: url.to_owned(),
+        token: String::new(),
     };
-    accounts(url, "").redeem_code(request).await.unwrap().into_inner().signed_in.unwrap()
+    let signed_in = account::create(&nobody, code, &phrase, name, &format!("{name}'s PC")).await.unwrap();
+    (User::new(url, signed_in), phrase)
+}
+
+/// Makes an account for `name` with a share link, and joins its graph.
+async fn sign_up_from(url: &str, link: &LinkSecret, name: &str) -> kastalia_engine::Result<User> {
+    let nobody = ServerAddress {
+        url: url.to_owned(),
+        token: String::new(),
+    };
+    let invitation = Invitation::read(&nobody, link.clone()).await?;
+    let phrase = RecoveryPhrase::generate().unwrap();
+    let signed_in = account::create_from_link(&nobody, &invitation, Some(&phrase), name, &format!("{name}'s PC")).await?;
+    Ok(User::new(url, signed_in))
+}
+
+/// Lets `name` in to the server with an invite `operator` makes.
+async fn invited(operator: &User, name: &str) -> User {
+    let invite = operator.client().create_invite(pb::CreateInviteRequest::default()).await.unwrap().into_inner();
+    sign_up(&operator.server.url, &invite.code, name).await.0
 }
 
 async fn on<R: Send + 'static>(host: &Host, call: impl for<'w> FnOnce(&mut Graph<'w>) -> R + Send + 'static) -> R {
@@ -127,49 +255,27 @@ where
     }
 }
 
-/// The keys the device holding `token` uses: its account's key, the same on every device of the
-/// account as if approved from the first, and a device key of its own. `None` for a token the
-/// server does not know.
-async fn identity(url: &str, token: &str) -> Option<Arc<Identity>> {
-    static ACCOUNTS: Mutex<Option<HashMap<String, Vec<u8>>>> = Mutex::new(None);
-    let account = accounts(url, token).who_am_i(pb::WhoAmIRequest {}).await.ok()?.into_inner().account?.id;
-    let mut known = ACCOUNTS.lock().unwrap();
-    let seed =
-        known.get_or_insert_with(HashMap::new).entry(account).or_insert_with(|| Identity::generate().unwrap().to_bytes()[..32].to_vec());
-    let mut bytes = seed.clone();
-    bytes.extend_from_slice(&Identity::generate().unwrap().to_bytes()[32..]);
-    Some(Arc::new(Identity::from_bytes(&bytes).unwrap()))
+/// Joins `graph` on `user`'s device into `folder` and starts following it, as its owner.
+async fn follow(user: &User, graph: NodeId, folder: &Path) -> (Host, Replica) {
+    follow_as(user, graph, folder, Role::Owner).await
 }
 
-/// Joins `graph` as the device holding `token` into `folder` and starts following it, as its owner.
-async fn follow(url: &str, token: &str, graph: NodeId, folder: &Path) -> (Host, Replica) {
-    follow_as(url, token, graph, folder, Role::Owner).await
-}
-
-/// Joins `graph` as the device holding `token`, which has `role` on it, and starts following it.
-async fn follow_as(url: &str, token: &str, graph: NodeId, folder: &Path, role: Role) -> (Host, Replica) {
-    let server = ServerAddress {
-        url: url.to_owned(),
-        token: token.to_owned(),
-    };
-    let identity = identity(url, token).await;
-    let joined = join_server(&server, graph, folder, identity.clone()).await.unwrap();
+/// Joins `graph` on `user`'s device, which has `role` on it, and starts following it.
+async fn follow_as(user: &User, graph: NodeId, folder: &Path, role: Role) -> (Host, Replica) {
+    let joined = join_server(&user.server, graph, folder, Some(Arc::clone(&user.identity))).await.unwrap();
     assert_eq!(joined.role, role);
     let path = folder.to_owned();
     let host = tokio::task::spawn_blocking(move || Host::spawn(Graph::open(path).unwrap()).unwrap().0).await.unwrap();
-    let replica = Replica::start(
-        host.clone(),
-        ReplicaOptions {
-            check_interval: Some(Duration::from_secs(1)),
-            graph,
-            server,
-            database: joined.database,
-            link: joined.link,
-            sources: vec![],
-            identity,
-        },
-        &joined.host_name,
-    );
+    let options = ReplicaOptions {
+        check_interval: Some(Duration::from_secs(1)),
+        graph,
+        server: user.server.clone(),
+        database: joined.database,
+        link: joined.link,
+        sources: vec![],
+        identity: Some(Arc::clone(&user.identity)),
+    };
+    let replica = Replica::start(host.clone(), options, &joined.host_name);
     let status = replica.status();
     eventually("the replica to come online", || {
         let online = matches!(*status.borrow(), Status::Online { .. });
@@ -179,6 +285,53 @@ async fn follow_as(url: &str, token: &str, graph: NodeId, folder: &Path, role: R
     (host, replica)
 }
 
+/// The person whose device runs `server`, which answers at `url`.
+async fn at_home(server: &Server, url: &str) -> User {
+    let nobody = ServerAddress {
+        url: url.to_owned(),
+        token: String::new(),
+    };
+    let id = account::server_info(&nobody).await.unwrap().id;
+    let identity = Identity::of_this_device(&id, LOCAL_OWNER, OWN_DEVICE).unwrap();
+    let profile = identity.sealed_profile("Dana").unwrap();
+    let keys = Keys {
+        account: identity.account.public().to_bytes(),
+        phrase: None,
+        profile: profile.clone(),
+    };
+    let account = server.set_owner_keys(&keys).unwrap();
+    User {
+        server: ServerAddress {
+            url: url.to_owned(),
+            token: server.sign_in_app(),
+        },
+        identity: Arc::new(identity),
+        account: pb::Account {
+            id: account.id,
+            sealed_profile: profile,
+            ..pb::Account::default()
+        },
+    }
+}
+
+/// Whether the page `page` arrives in `host`'s graph.
+async fn arrives(what: &str, host: &Host, page: NodeId) {
+    eventually(what, || {
+        let host = host.clone();
+        async move { on(&host, move |graph| graph.tree(page).is_ok()).await }
+    })
+    .await;
+}
+
+/// Waits until `block` reads `text` in `host`'s graph.
+async fn reads(host: &Host, block: NodeId, text: &'static str) {
+    eventually(text, || {
+        let host = host.clone();
+        async move { on(&host, move |graph| graph.block(block).map(|block| block.content)).await.as_deref() == Some(text) }
+    })
+    .await;
+}
+
 /* === Tests === */
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -186,144 +339,74 @@ async fn the_owner_syncs_a_graph_between_two_devices_and_others_cannot_see_it() 
     let data = tempfile::tempdir().unwrap();
     let (running, setup) = start(data.path()).await;
     let url = running.url.clone();
+    let nobody = ServerAddress { url: url.clone(), token: String::new() };
 
-    // The Owner Signs In With the Setup Code, Which Then Stops Working.
-    let info = accounts(&url, "").get_server_info(pb::GetServerInfoRequest {}).await.unwrap().into_inner();
-    assert_eq!(info.name, "Test Server");
-    let owner = redeem(&url, &setup, "Laptop").await;
-    assert!(owner.account.as_ref().unwrap().operator);
-    let again = pb::RedeemCodeRequest {
-        code: setup.clone(),
-        device_name: "Other".into(),
-        name: String::new(),
-    };
-    assert!(accounts(&url, "").redeem_code(again).await.is_err(), "a setup code works once");
+    // The Setup Code Makes the Owner, and Then Stops Working.
+    let info = account::server_info(&nobody).await.unwrap();
+    assert_eq!((info.label.as_str(), info.device), ("Test Server", false));
+    assert_eq!(account::check_code(&nobody, &setup).await.unwrap(), pb::CodeKind::Setup);
+    let (owner, _) = sign_up(&url, &setup.to_lowercase(), "Dana").await;
+    assert!(owner.account.operator && owner.account.owner);
+    assert_eq!(owner.identity.profile(&owner.account).name, "Dana");
+    let phrase = RecoveryPhrase::generate().unwrap();
+    assert!(account::create(&nobody, &setup, &phrase, "Other", "Other").await.is_err(), "a setup code works once");
 
     // They Create a Graph and Follow It From the Laptop.
-    let mut client = accounts(&url, &owner.token);
-    let graph =
-        client.create_graph(pb::CreateGraphRequest { name: "Notes".into(), id: String::new() }).await.unwrap().into_inner().graph.unwrap();
-    let id = NodeId::parse(&graph.id).unwrap();
+    let id = owner.graph("Notes").await;
     let laptop_folder = tempfile::tempdir().unwrap();
-    let (laptop, laptop_sync) = follow(&url, &owner.token, id, &laptop_folder.path().join("Notes")).await;
+    let (laptop, laptop_sync) = follow(&owner, id, &laptop_folder.path().join("Notes")).await;
     let page = on(&laptop, |graph| graph.create_page("Plans", &["from the laptop".into()]).unwrap()).await;
 
-    // A Second Device Pairs, Joins and Sees the Page; Its Edit Reaches the Laptop.
-    let pairing = client.create_pairing_code(pb::CreatePairingCodeRequest {}).await.unwrap().into_inner().code.unwrap();
-    let phone = redeem(&url, &pairing.code.to_lowercase(), "Phone").await;
-    assert_eq!(phone.account.as_ref().unwrap().id, owner.account.as_ref().unwrap().id);
+    // A Second Device Is Added With a Code, Joins and Sees the Page; Its Edit Reaches the Laptop.
+    let phone = owner.add_device("Phone").await;
+    assert_eq!(phone.account.id, owner.account.id);
+    assert_eq!(phone.identity.account.public(), owner.identity.account.public());
     let phone_folder = tempfile::tempdir().unwrap();
-    let (phone_graph, _phone_sync) = follow(&url, &phone.token, id, &phone_folder.path().join("Notes")).await;
-    eventually("the laptop's page on the phone", || {
-        let phone_graph = phone_graph.clone();
-        async move { on(&phone_graph, move |graph| graph.tree(page).is_ok()).await }
-    })
-    .await;
+    let (phone_graph, phone_sync) = follow(&phone, id, &phone_folder.path().join("Notes")).await;
+    arrives("the laptop's page on the phone", &phone_graph, page).await;
     let block = on(&phone_graph, move |graph| graph.insert_block(page, Position::Last, "from the phone").unwrap()).await;
-    eventually("the phone's block on the laptop", || {
-        let laptop = laptop.clone();
-        async move { on(&laptop, move |graph| graph.block(block).map(|block| block.content)).await.as_deref() == Some("from the phone") }
-    })
-    .await;
+    reads(&laptop, block, "from the phone").await;
 
     // Someone Invited Gets Their Own Account and Cannot Reach the Owner's Graph.
-    let invite =
-        client.create_invite(pb::CreateInviteRequest { name: "Ana".into(), operator: false }).await.unwrap().into_inner().code.unwrap();
-    let ana = redeem(&url, &invite.code, "Ana's PC").await;
-    assert_eq!(ana.account.as_ref().unwrap().name, "Ana");
-    let mut ana_client = accounts(&url, &ana.token);
-    assert!(ana_client.list_graphs(pb::ListGraphsRequest::default()).await.unwrap().into_inner().graphs.is_empty());
-    assert!(ana_client.create_invite(pb::CreateInviteRequest::default()).await.is_err(), "members cannot invite");
-    let ana_server = ServerAddress {
-        url: url.clone(),
-        token: ana.token.clone(),
-    };
-    let refused = join_server(&ana_server, id, &tempfile::tempdir().unwrap().path().join("Notes"), identity(&url, &ana.token).await).await;
+    let ana = invited(&owner, "Ana").await;
+    assert!(ana.graphs().await.is_empty());
+    assert!(ana.client().create_invite(pb::CreateInviteRequest::default()).await.is_err(), "members cannot invite");
+    let elsewhere = tempfile::tempdir().unwrap();
+    let refused = join_server(&ana.server, id, &elsewhere.path().join("Notes"), Some(Arc::clone(&ana.identity))).await;
     assert!(refused.is_err(), "another account cannot join the graph");
-    let nobody = ServerAddress { url: url.clone(), token: String::new() };
-    assert!(join_server(&nobody, id, &tempfile::tempdir().unwrap().path().join("Notes"), None).await.is_err());
-
-    // A Device Signs In by Showing a Code the Laptop Approves, Which Seals the Account Key to It.
-    let account_key = kastalia_crypto::AccountKey::generate().unwrap();
-    let (request_secret, request_key) = kastalia_crypto::seal::request_key().unwrap();
-    let mut tablet = accounts(&url, "");
-    let begun = tablet
-        .begin_sign_in(pb::BeginSignInRequest {
-            device_name: "Tablet".into(),
-            request_key: request_key.to_vec(),
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    let waiting = tablet.complete_sign_in(pb::CompleteSignInRequest { request: begun.request.clone() }).await.unwrap().into_inner();
-    assert_eq!(waiting.state, pb::SignInState::Pending as i32);
-    let shown = client.get_sign_in(pb::GetSignInRequest { user_code: begun.user_code.clone() }).await.unwrap().into_inner();
-    assert_eq!((shown.device_name.as_str(), shown.request_key.as_slice()), ("Tablet", request_key.as_slice()));
-    let sealed = kastalia_crypto::seal::seal_to(&request_key, account_key.seed().as_bytes(), b"sign-in").unwrap();
-    let approved = client
-        .approve_sign_in(pb::ApproveSignInRequest {
-            user_code: begun.user_code.clone(),
-            approve: true,
-            sealed_account_key: sealed,
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(approved.device_name, "Tablet");
-    let done = tablet.complete_sign_in(pb::CompleteSignInRequest { request: begun.request.clone() }).await.unwrap().into_inner();
-    assert_eq!(done.state, pb::SignInState::Approved as i32);
-    let opened = kastalia_crypto::seal::open(&request_secret, &done.sealed_account_key, b"sign-in").unwrap();
-    assert_eq!(opened, account_key.seed().as_bytes());
-    let tablet_token = done.signed_in.unwrap().token;
-    let twice = tablet.complete_sign_in(pb::CompleteSignInRequest { request: begun.request }).await.unwrap().into_inner();
-    assert_eq!(twice.state, pb::SignInState::Expired as i32, "an approval is collected once");
-    assert!(twice.sealed_account_key.is_empty());
+    assert!(join_server(&nobody, id, &elsewhere.path().join("Notes"), None).await.is_err());
 
     // Revoking the Phone Stops Its Token.
-    let devices = client.list_devices(pb::ListDevicesRequest::default()).await.unwrap().into_inner().devices;
-    assert_eq!(devices.len(), 3);
-    client.revoke_device(pb::RevokeDeviceRequest { id: phone.device.clone() }).await.unwrap();
-    assert!(accounts(&url, &phone.token).who_am_i(pb::WhoAmIRequest {}).await.is_err());
-    assert!(accounts(&url, &tablet_token).who_am_i(pb::WhoAmIRequest {}).await.is_ok());
+    let devices = account::devices(&owner.server, &owner.identity).await.unwrap();
+    let mut names: Vec<_> = devices.iter().map(|device| (device.name.as_str(), device.current)).collect();
+    names.sort_unstable();
+    assert_eq!(names, [("Dana's PC", true), ("Phone", false)]);
+    owner.client().revoke_device(pb::RevokeDeviceRequest { id: phone.identity.device.clone() }).await.unwrap();
+    assert!(phone.client().who_am_i(pb::WhoAmIRequest {}).await.is_err());
 
     // The Graph Survives a Restart; Deleting It Takes It Away.
-    drop((laptop_sync, _phone_sync));
+    drop((laptop_sync, phone_sync));
     running.stop().await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let config = Config::local(data.path());
-    let reopened = tokio::task::spawn_blocking(move || Server::open(config)).await.unwrap().unwrap();
-    assert_eq!(reopened.setup_code().unwrap(), None, "an operator exists");
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move { reopened.serve_on(listener, std::future::pending()).await.unwrap() });
-    let mut client = accounts(&url, &owner.token);
-    let graphs = client.list_graphs(pb::ListGraphsRequest::default()).await.unwrap().into_inner().graphs;
-    assert_eq!(graphs.iter().map(|graph| graph.name.as_str()).collect::<Vec<_>>(), ["Notes"]);
+    let (running, code) = start_with(Config::local(data.path())).await;
+    assert_eq!(code, None, "an owner exists");
+    let owner = owner.at(&running.url);
+    assert_eq!(owner.listed().await, [("Notes".to_owned(), Role::Owner)]);
     let again = tempfile::tempdir().unwrap();
-    let rejoined = join_server(
-        &ServerAddress {
-            url: url.clone(),
-            token: owner.token.clone(),
-        },
-        id,
-        &again.path().join("Notes"),
-        identity(&url, &owner.token).await,
-    )
-    .await
-    .unwrap();
+    let rejoined = join_server(&owner.server, id, &again.path().join("Notes"), Some(Arc::clone(&owner.identity))).await.unwrap();
+    assert_eq!(rejoined.graph_name, "Notes");
     let path = rejoined.database.clone();
     let check = tokio::task::spawn_blocking(move || Host::spawn(Graph::open(path).unwrap()).unwrap().0).await.unwrap();
     assert_eq!(on(&check, move |graph| graph.block(block).map(|block| block.content)).await.as_deref(), Some("from the phone"));
-    client.delete_graph(pb::DeleteGraphRequest { id: graph.id.clone() }).await.unwrap();
-    assert!(client.list_graphs(pb::ListGraphsRequest::default()).await.unwrap().into_inner().graphs.is_empty());
+    owner.client().delete_graph(pb::DeleteGraphRequest { id: id.to_string() }).await.unwrap();
+    assert!(owner.graphs().await.is_empty());
+    running.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_local_graph_published_to_a_server_keeps_its_id_and_uploads_its_pages() {
     let data = tempfile::tempdir().unwrap();
     let (running, setup) = start(data.path()).await;
-    let url = running.url.clone();
-    let owner = redeem(&url, &setup, "Laptop").await;
+    let (owner, _) = sign_up(&running.url, &setup, "Dana").await;
 
     // A Graph Made on This Device, Never Synced.
     let folder = tempfile::tempdir().unwrap();
@@ -340,15 +423,9 @@ async fn a_local_graph_published_to_a_server_keeps_its_id_and_uploads_its_pages(
 
     // Publishing: the Server Adopts the Graph's Id, and the Graph Then Follows It.
     let id = publishable_at(&database).unwrap();
-    let mut client = accounts(&url, &owner.token);
-    let created =
-        client.create_graph(pb::CreateGraphRequest { name: "Plans".into(), id: id.to_string() }).await.unwrap().into_inner().graph.unwrap();
-    assert_eq!(created.id, id.to_string(), "the server keeps the local graph's id");
-    let server = ServerAddress {
-        url: url.clone(),
-        token: owner.token.clone(),
-    };
-    let values = follow_state(&server, id).await.unwrap();
+    owner.publish(id, "Plans").await;
+    assert_eq!(owner.graphs().await[0].id, id.to_string(), "the server keeps the local graph's id");
+    let values = follow_state(&owner.server, id).await.unwrap();
     let target = database.clone();
     let link = tokio::task::spawn_blocking(move || set_follow_state(&target, &values)).await.unwrap().unwrap();
     assert_eq!(publishable_at(&database).unwrap(), id, "another server adopts the same id");
@@ -362,9 +439,9 @@ async fn a_local_graph_published_to_a_server_keeps_its_id_and_uploads_its_pages(
             graph: id,
             link,
             sources: vec![],
-            server: server.clone(),
+            server: owner.server.clone(),
             database: database.clone(),
-            identity: identity(&url, &owner.token).await,
+            identity: Some(Arc::clone(&owner.identity)),
         },
         "server",
     );
@@ -381,12 +458,8 @@ async fn a_local_graph_published_to_a_server_keeps_its_id_and_uploads_its_pages(
 
     // Another Device Joins It From the Server and Sees What Was Written Offline.
     let phone = tempfile::tempdir().unwrap();
-    let (phone_graph, _phone_sync) = follow(&url, &owner.token, id, &phone.path().join("Plans")).await;
-    eventually("the offline page on the phone", || {
-        let phone_graph = phone_graph.clone();
-        async move { on(&phone_graph, move |graph| graph.tree(page).is_ok()).await }
-    })
-    .await;
+    let (phone_graph, _phone_sync) = follow(&owner, id, &phone.path().join("Plans")).await;
+    arrives("the offline page on the phone", &phone_graph, page).await;
     drop(replica);
     running.stop().await;
 }
@@ -395,27 +468,26 @@ async fn a_local_graph_published_to_a_server_keeps_its_id_and_uploads_its_pages(
 async fn long_lists_come_in_pages() {
     let data = tempfile::tempdir().unwrap();
     let (running, setup) = start(data.path()).await;
-    let owner = redeem(&running.url, &setup, "Laptop").await;
-    let mut client = accounts(&running.url, &owner.token);
+    let (owner, _) = sign_up(&running.url, &setup, "Dana").await;
+    let mut made = Vec::new();
     for name in ["Delta", "Alpha", "Charlie", "Bravo", "Alpha"] {
-        client.create_graph(pb::CreateGraphRequest { name: name.into(), id: String::new() }).await.unwrap();
+        made.push(owner.graph(name).await.to_string());
     }
-    let (mut names, mut page_token, mut pages) = (Vec::new(), String::new(), 0);
+    let mut client = owner.client();
+    let (mut ids, mut page_token, mut pages) = (Vec::new(), String::new(), 0);
     loop {
         let page = client.list_graphs(pb::ListGraphsRequest { page_size: 2, page_token }).await.unwrap().into_inner();
         assert!(page.graphs.len() <= 2);
-        names.extend(page.graphs.into_iter().map(|graph| graph.name));
+        ids.extend(page.graphs.into_iter().map(|graph| graph.id));
         pages += 1;
         if page.next_page_token.is_empty() {
             break;
         }
         page_token = page.next_page_token;
     }
-    assert_eq!(names, ["Alpha", "Alpha", "Bravo", "Charlie", "Delta"]);
-    assert_eq!(pages, 3);
-    let devices = client.list_devices(pb::ListDevicesRequest { page_size: 1, page_token: String::new() }).await.unwrap().into_inner();
-    assert_eq!(devices.devices.len(), 1);
-    assert!(devices.next_page_token.is_empty(), "one device fits one page");
+    ids.sort();
+    made.sort();
+    assert_eq!((ids, pages), (made, 3));
     let bad = client.list_graphs(pb::ListGraphsRequest { page_size: 0, page_token: "zz".into() }).await.unwrap_err();
     assert_eq!(bad.code(), tonic::Code::InvalidArgument);
     running.stop().await;
@@ -425,8 +497,8 @@ async fn long_lists_come_in_pages() {
 async fn a_sign_in_database_fault_is_unavailable_not_signed_out() {
     let data = tempfile::tempdir().unwrap();
     let (running, setup) = start(data.path()).await;
-    let owner = redeem(&running.url, &setup, "Laptop").await;
-    let mut client = accounts(&running.url, &owner.token);
+    let (owner, _) = sign_up(&running.url, &setup, "Dana").await;
+    let mut client = owner.client();
     client.who_am_i(pb::WhoAmIRequest {}).await.unwrap();
 
     // The Account Database Breaks Under the Server, So Token Checks Fail.
@@ -449,26 +521,23 @@ async fn a_sign_in_database_fault_is_unavailable_not_signed_out() {
 async fn deleting_a_followed_graph_answers_at_once_and_moves_it_aside_once_released() {
     let data = tempfile::tempdir().unwrap();
     let (running, setup) = start(data.path()).await;
-    let url = running.url.clone();
-    let owner = redeem(&url, &setup, "Laptop").await;
-    let mut client = accounts(&url, &owner.token);
-    let graph =
-        client.create_graph(pb::CreateGraphRequest { name: "Notes".into(), id: String::new() }).await.unwrap().into_inner().graph.unwrap();
-    let id = NodeId::parse(&graph.id).unwrap();
+    let (owner, _) = sign_up(&running.url, &setup, "Dana").await;
+    let mut client = owner.client();
+    let id = owner.graph("Notes").await;
     let folder = tempfile::tempdir().unwrap();
-    let (_laptop, laptop_sync) = follow(&url, &owner.token, id, &folder.path().join("Notes")).await;
+    let (_laptop, laptop_sync) = follow(&owner, id, &folder.path().join("Notes")).await;
 
     // The Laptop's Live Stream Still Holds the Graph, Yet the Call Answers Straight Away.
     let started = Instant::now();
-    client.delete_graph(pb::DeleteGraphRequest { id: graph.id.clone() }).await.unwrap();
+    client.delete_graph(pb::DeleteGraphRequest { id: id.to_string() }).await.unwrap();
     assert!(started.elapsed() < Duration::from_secs(2), "deleting took {:?}", started.elapsed());
-    assert!(client.list_graphs(pb::ListGraphsRequest::default()).await.unwrap().into_inner().graphs.is_empty());
-    let missing = client.delete_graph(pb::DeleteGraphRequest { id: graph.id.clone() }).await.unwrap_err();
+    assert!(owner.graphs().await.is_empty());
+    let missing = client.delete_graph(pb::DeleteGraphRequest { id: id.to_string() }).await.unwrap_err();
     assert_eq!(missing.code(), tonic::Code::NotFound);
 
     // Once Nothing Follows It, Its Folder Moves to the Deleted Folder.
     drop(laptop_sync);
-    let hosted = data.path().join("graphs").join(&graph.id);
+    let hosted = data.path().join("graphs").join(id.to_string());
     eventually("the deleted graph's folder to move aside", || {
         let gone = !hosted.exists();
         async move { gone }
@@ -476,7 +545,7 @@ async fn deleting_a_followed_graph_answers_at_once_and_moves_it_aside_once_relea
     .await;
     let moved: Vec<_> = std::fs::read_dir(data.path().join("deleted")).unwrap().map(|entry| entry.unwrap().file_name()).collect();
     assert_eq!(moved.len(), 1);
-    assert!(moved[0].to_string_lossy().starts_with(&graph.id));
+    assert!(moved[0].to_string_lossy().starts_with(&id.to_string()));
     running.stop().await;
 }
 
@@ -484,14 +553,8 @@ async fn deleting_a_followed_graph_answers_at_once_and_moves_it_aside_once_relea
 async fn a_restart_drops_half_made_graphs_and_moves_deleted_ones_aside() {
     let data = tempfile::tempdir().unwrap();
     let (running, setup) = start(data.path()).await;
-    let owner = redeem(&running.url, &setup, "Laptop").await;
-    let graph = accounts(&running.url, &owner.token)
-        .create_graph(pb::CreateGraphRequest { name: "Notes".into(), id: String::new() })
-        .await
-        .unwrap()
-        .into_inner()
-        .graph
-        .unwrap();
+    let (owner, _) = sign_up(&running.url, &setup, "Dana").await;
+    let id = owner.graph("Notes").await;
     running.stop().await;
 
     // A Crash Left a Graph Half Made and a Deleted Graph's Folder in Place. Beside Them Is a Folder
@@ -500,7 +563,7 @@ async fn a_restart_drops_half_made_graphs_and_moves_deleted_ones_aside() {
     std::fs::create_dir_all(graphs.join(".new-interrupted")).unwrap();
     std::fs::create_dir_all(graphs.join("Someone Else's")).unwrap();
     let control = rusqlite::Connection::open(data.path().join("control.db")).unwrap();
-    control.execute("UPDATE graphs SET deleted_at = 1 WHERE id = ?1", [&graph.id]).unwrap();
+    control.execute("UPDATE graphs SET deleted_at = 1 WHERE id = ?1", [&id.to_string()]).unwrap();
     drop(control);
     let config = Config::local(data.path());
     let reopened = tokio::task::spawn_blocking(move || Server::open(config)).await.unwrap().unwrap();
@@ -510,153 +573,88 @@ async fn a_restart_drops_half_made_graphs_and_moves_deleted_ones_aside() {
     let moved: Vec<_> =
         std::fs::read_dir(data.path().join("deleted")).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
     assert_eq!(moved.len(), 1);
-    assert!(moved[0].starts_with(&graph.id));
+    assert!(moved[0].starts_with(&id.to_string()));
     tokio::task::spawn_blocking(move || reopened.close(Duration::from_secs(5))).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_share_code_lets_someone_open_one_graph_with_its_role() {
+async fn a_share_link_lets_someone_open_one_graph_with_its_role() {
     let data = tempfile::tempdir().unwrap();
     let (running, setup) = start(data.path()).await;
     let url = running.url.clone();
-    let owner = redeem(&url, &setup, "Laptop").await;
-    let mut client = accounts(&url, &owner.token);
-    let graph =
-        client.create_graph(pb::CreateGraphRequest { name: "Notes".into(), id: String::new() }).await.unwrap().into_inner().graph.unwrap();
-    client.create_graph(pb::CreateGraphRequest { name: "Diary".into(), id: String::new() }).await.unwrap();
-    let id = NodeId::parse(&graph.id).unwrap();
+    let (owner, _) = sign_up(&url, &setup, "Dana").await;
+    let id = owner.graph("Notes").await;
+    let diary = owner.graph("Diary").await;
     let laptop_folder = tempfile::tempdir().unwrap();
-    let (laptop, _laptop_sync) = follow(&url, &owner.token, id, &laptop_folder.path().join("Notes")).await;
+    let (laptop, _laptop_sync) = follow(&owner, id, &laptop_folder.path().join("Notes")).await;
     let page = on(&laptop, |graph| graph.create_page("Plans", &["from the owner".into()]).unwrap()).await;
 
-    // Sam Has No Account Here: the Code Makes One, Named as Sam Asks, and Signs Sam In.
-    let share = |role: &str, uses: u32| pb::CreateShareCodeRequest {
-        graph: graph.id.clone(),
-        role: role.to_owned(),
-        uses,
-        days: 0,
-        sealed_keys: Vec::new(),
-    };
-    let code = client.create_share_code(share("editor", 1)).await.unwrap().into_inner().code.unwrap();
-    let request = pb::RedeemCodeRequest {
-        code: code.code.clone(),
-        device_name: "Sam's PC".into(),
-        name: "Sam".into(),
-    };
-    let sam = accounts(&url, "").redeem_code(request.clone()).await.unwrap().into_inner().signed_in.unwrap();
-    assert_eq!(sam.account.as_ref().unwrap().name, "Sam");
-    assert!(accounts(&url, "").redeem_code(request).await.is_err(), "a single-use code is spent");
-    let mut sam_client = accounts(&url, &sam.token);
-    let seen = sam_client.list_graphs(pb::ListGraphsRequest::default()).await.unwrap().into_inner().graphs;
-    assert_eq!(seen.iter().map(|graph| (graph.name.as_str(), graph.role.as_str())).collect::<Vec<_>>(), [("Notes", "editor")]);
-    assert_eq!(sam_client.create_share_code(share("viewer", 0)).await.unwrap_err().code(), tonic::Code::NotFound, "only the owner shares");
+    // Sam Has No Account Here: the Link Says What It Opens, Makes One and Signs Sam In.
+    let link = owner.share(id, Role::Editor, Some(1)).await;
+    let invitation = Invitation::read(&ServerAddress { url: url.clone(), token: String::new() }, link.clone()).await.unwrap();
+    assert_eq!((invitation.name.as_str(), invitation.from.as_str(), invitation.role), ("Notes", "Dana", Role::Editor));
+    let sam = sign_up_from(&url, &link, "Sam").await.unwrap();
+    assert!(sign_up_from(&url, &link, "Kim").await.is_err(), "a single-use link is spent");
+    assert_eq!(sam.listed().await, [("Notes".to_owned(), Role::Editor)]);
+    let change = Change { rekey: true, ..Change::default() };
+    assert!(sam.change(id, change).await.is_err(), "only the owner decides who may open it");
 
-    // Sam Follows the Graph and Edits It; the Owner Sees the Edit.
+    // Sam Follows the Graph and Edits It; the Owner Sees the Edit, and Takes Sam in on the List.
     let sam_folder = tempfile::tempdir().unwrap();
-    let (sam_graph, _sam_sync) = follow_as(&url, &sam.token, id, &sam_folder.path().join("Notes"), Role::Editor).await;
-    eventually("the owner's page for Sam", || {
-        let sam_graph = sam_graph.clone();
-        async move { on(&sam_graph, move |graph| graph.tree(page).is_ok()).await }
-    })
-    .await;
+    let (sam_graph, _sam_sync) = follow_as(&sam, id, &sam_folder.path().join("Notes"), Role::Editor).await;
+    arrives("the owner's page for Sam", &sam_graph, page).await;
     let block = on(&sam_graph, move |graph| graph.insert_block(page, Position::Last, "from Sam").unwrap()).await;
-    eventually("Sam's block for the owner", || {
-        let laptop = laptop.clone();
-        async move { on(&laptop, move |graph| graph.block(block).map(|block| block.content)).await.as_deref() == Some("from Sam") }
+    reads(&laptop, block, "from Sam").await;
+    eventually("the owner's device to sign a list with Sam on it", || async {
+        let shared = sharing::read(&owner.server, &owner.identity, &id.to_string(), None, &[]).await.unwrap();
+        shared.list.member(&sam.account.id).is_some()
     })
     .await;
+    assert_eq!(sam.people(id).await, [("Dana".to_owned(), Role::Owner), ("Sam".to_owned(), Role::Editor)]);
 
-    // Ana, Signed In Already, Redeems a Viewer Code: It Joins Her Account and She Keeps Her Token.
-    let invite =
-        client.create_invite(pb::CreateInviteRequest { name: "Ana".into(), operator: false }).await.unwrap().into_inner().code.unwrap();
-    let ana = redeem(&url, &invite.code, "Ana's PC").await;
-    let viewer = client.create_share_code(share("viewer", 0)).await.unwrap().into_inner().code.unwrap();
-    let mut ana_client = accounts(&url, &ana.token);
-    let request = pb::RedeemCodeRequest {
-        code: viewer.code,
-        device_name: "Ana's PC".into(),
-        name: String::new(),
-    };
-    assert!(ana_client.redeem_code(request).await.unwrap().into_inner().signed_in.is_none());
-    let seen = ana_client.list_graphs(pb::ListGraphsRequest::default()).await.unwrap().into_inner().graphs;
-    assert_eq!(seen.iter().map(|graph| graph.role.as_str()).collect::<Vec<_>>(), ["viewer"]);
+    // Ana, Signed In Already, Opens a Viewer Link With the Account She Has.
+    let ana = invited(&owner, "Ana").await;
+    let link = owner.share(id, Role::Viewer, None).await;
+    let invitation = Invitation::read(&ana.server, link.clone()).await.unwrap();
+    invitation.accept(&ana.server, &ana.identity, "Ana").await.unwrap();
+    assert_eq!(ana.listed().await, [("Notes".to_owned(), Role::Viewer)]);
     let ana_folder = tempfile::tempdir().unwrap();
-    let (_ana_graph, _ana_sync) = follow_as(&url, &ana.token, id, &ana_folder.path().join("Notes"), Role::Viewer).await;
-    let (transport, origin) = server_transport(&ServerAddress {
-        url: url.clone(),
-        token: ana.token.clone(),
-    })
-    .unwrap();
+    let (_ana_graph, _ana_sync) = follow_as(&ana, id, &ana_folder.path().join("Notes"), Role::Viewer).await;
+    let (transport, origin) = server_transport(&ana.server).unwrap();
     let mut ana_sync = kastalia_protocol::sync::v1::sync_service_client::SyncServiceClient::with_origin(transport, origin);
-    let push = kastalia_protocol::sync::v1::PushRequest { graph: graph.id.clone(), ops: Vec::new() };
+    let push = kastalia_protocol::sync::v1::PushRequest { graph: id.to_string(), ops: Vec::new() };
     assert_eq!(ana_sync.push(push).await.unwrap_err().code(), tonic::Code::PermissionDenied, "a viewer cannot push");
-    assert_eq!(client.create_share_code(share("owner", 0)).await.unwrap_err().code(), tonic::Code::InvalidArgument);
 
-    // The Owner Sees Both and Takes Sam Off; Sam Can No Longer Reach the Graph.
-    let members = client.list_members(pb::ListMembersRequest { graph: graph.id.clone() }).await.unwrap().into_inner().members;
-    assert_eq!(
-        members.iter().map(|member| (member.name.as_str(), member.role.as_str())).collect::<Vec<_>>(),
-        [("Ana", "viewer"), ("Sam", "editor")]
-    );
-    let sam_id = sam.account.unwrap().id;
-    let remove = pb::RemoveMemberRequest {
-        graph: graph.id.clone(),
-        account: sam_id,
-        keys: Vec::new(),
+    // The Owner Makes Ana an Editor, Then Ends the Open Link: Nobody Else Gets In With It.
+    let change = Change {
+        roles: vec![(ana.account.id.clone(), Role::Editor)],
+        end_links: vec![link.id()],
+        ..Change::default()
     };
-    client.remove_member(remove).await.unwrap();
-    let sam_server = ServerAddress {
-        url: url.clone(),
-        token: sam.token.clone(),
-    };
-    assert!(
-        join_server(
-            &sam_server,
+    owner.change(id, change).await.unwrap();
+    assert_eq!(ana.listed().await, [("Notes".to_owned(), Role::Editor)]);
+    assert!(sign_up_from(&url, &link, "Kim").await.is_err());
+
+    // Taken Off One Graph, Sam Can No Longer Reach It; Taken Off All, Ana Is on None.
+    owner
+        .change(
             id,
-            &tempfile::tempdir().unwrap().path().join("Notes"),
-            identity(&sam_server.url, &sam_server.token).await
+            Change {
+                remove: vec![sam.account.id.clone()],
+                ..Change::default()
+            },
         )
         .await
-        .is_err()
-    );
-    assert!(sam_client.list_graphs(pb::ListGraphsRequest::default()).await.unwrap().into_inner().graphs.is_empty());
-
-    // The Owner Lists Everyone and Every Live Code Across Their Graphs, Withdraws the Code and Removes Ana.
-    let people = client.list_people(pb::ListPeopleRequest::default()).await.unwrap().into_inner();
-    assert_eq!(
-        people.people.iter().map(|person| (person.name.as_str(), person.role.as_str(), person.graphs)).collect::<Vec<_>>(),
-        [("Ana", "viewer", 1)]
-    );
-    assert!(people.next_page_token.is_empty());
-    let nobody = pb::ListPeopleRequest {
-        query: "sam".into(),
-        ..Default::default()
-    };
-    assert!(client.list_people(nobody).await.unwrap().into_inner().people.is_empty(), "Sam was removed");
-    assert!(sam_client.list_people(pb::ListPeopleRequest::default()).await.unwrap().into_inner().people.is_empty(), "Sam shares nothing");
-    let codes = client.list_share_codes(pb::ListShareCodesRequest::default()).await.unwrap().into_inner().share_codes;
-    assert_eq!(
-        codes.iter().map(|code| (code.graph_name.as_str(), code.role.as_str(), code.uses_left)).collect::<Vec<_>>(),
-        [("Notes", "viewer", None)],
-        "the spent editor code is gone"
-    );
-    let other = pb::ListShareCodesRequest {
-        query: "diary".into(),
-        ..Default::default()
-    };
-    assert!(client.list_share_codes(other).await.unwrap().into_inner().share_codes.is_empty());
-    let revoke = pb::RevokeShareCodeRequest { id: codes[0].id.clone() };
-    assert_eq!(sam_client.revoke_share_code(revoke.clone()).await.unwrap_err().code(), tonic::Code::NotFound, "only the owner withdraws");
-    client.revoke_share_code(revoke.clone()).await.unwrap();
-    assert!(client.list_share_codes(pb::ListShareCodesRequest::default()).await.unwrap().into_inner().share_codes.is_empty());
-    assert_eq!(client.revoke_share_code(revoke).await.unwrap_err().code(), tonic::Code::NotFound);
-    let ana_id = ana.account.unwrap().id;
-    let owner_keys = identity(&url, &owner.token).await.unwrap();
-    let removed = kastalia_engine::sync::sealed::remove_person(&mut client, Some(&owner_keys), &ana_id).await.unwrap();
-    assert!(removed.rekeyed, "every graph they lost moved to a new key");
-    assert!(ana_client.list_graphs(pb::ListGraphsRequest::default()).await.unwrap().into_inner().graphs.is_empty());
-    let again = client.remove_person(pb::RemovePersonRequest { account: ana_id, rekeys: Vec::new() }).await.unwrap_err();
-    assert_eq!(again.code(), tonic::Code::NotFound);
+        .unwrap();
+    assert!(sam.graphs().await.is_empty());
+    let elsewhere = tempfile::tempdir().unwrap();
+    assert!(join_server(&sam.server, id, &elsewhere.path().join("Notes"), Some(Arc::clone(&sam.identity))).await.is_err());
+    let link = owner.share(diary, Role::Viewer, Some(1)).await;
+    Invitation::read(&ana.server, link).await.unwrap().accept(&ana.server, &ana.identity, "Ana").await.unwrap();
+    assert_eq!(ana.graphs().await.len(), 2);
+    sharing::remove_person(&owner.server, &owner.identity, &Pins::new(), &ana.account.id).await.unwrap();
+    assert!(ana.graphs().await.is_empty());
+    assert_eq!(owner.people(id).await, [("Dana".to_owned(), Role::Owner)]);
     running.stop().await;
 }
 
@@ -676,20 +674,16 @@ async fn the_server_answers_through_an_iroh_tunnel_with_the_same_sign_in() {
         AccountServiceClient::new(transport)
     };
     let info = client("").get_server_info(pb::GetServerInfoRequest {}).await.unwrap().into_inner();
-    assert_eq!(info.name, "Test Server");
-    let request = pb::RedeemCodeRequest {
-        code: setup,
-        device_name: "Far Away".into(),
-        name: String::new(),
-    };
-    let signed_in = client("").redeem_code(request).await.unwrap().into_inner().signed_in.unwrap();
-    let me = client(&signed_in.token).who_am_i(pb::WhoAmIRequest {}).await.unwrap().into_inner();
-    assert_eq!(me.device, signed_in.device);
+    assert_eq!(info.label, "Test Server");
+    let url = web::tunnel_url(&host.addr());
+    let (far, _) = sign_up(&url, &setup, "Far Away").await;
+    let me = client(&far.server.token).who_am_i(pb::WhoAmIRequest {}).await.unwrap().into_inner();
+    assert_eq!(me.device, far.identity.device);
     assert_eq!(client("nope").who_am_i(pb::WhoAmIRequest {}).await.unwrap_err().code(), tonic::Code::Unauthenticated);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_graph_shared_from_the_apps_server_syncs_through_a_tunnel_with_a_share_code() {
+async fn a_graph_shared_from_the_apps_server_syncs_through_a_tunnel_with_a_share_link() {
     use kastalia_transport::{Options, Peer, SecretKey, web};
 
     // The App's Server Shares the Graph It Has Open, Where the App Keeps It.
@@ -710,42 +704,34 @@ async fn a_graph_shared_from_the_apps_server_syncs_through_a_tunnel_with_a_share
     .await
     .unwrap();
     let page = on(&host, |graph| graph.create_page("Plans", &["from the host".into()]).unwrap()).await;
-    let owner = server.local_owner("Dana").unwrap();
-    let shared = server.share_graph(&owner, id, "Notes", &database, host.clone()).unwrap();
-    let (code, _) = server.share_code(&owner.id, &id.to_string(), Role::Editor, Some(1), None, None).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let local = format!("http://{}", listener.local_addr().unwrap());
+    let serving = server.clone();
+    tokio::spawn(async move { serving.serve_on(listener, std::future::pending()).await.unwrap() });
+    let owner = at_home(&server, &local).await;
+    let shared = server.share_graph(id, "Notes", &database, host.clone()).unwrap();
+    owner.publish(id, "Notes").await;
+    assert!(!server.config().library.join(id.to_string()).exists(), "the graph stays where it lives");
+    let link = owner.share(id, Role::Editor, Some(1)).await;
 
-    // Through the Tunnel, the Code Signs Ana In, and She Follows and Edits the Graph.
+    // Through the Tunnel, the Link Signs Ana In, and She Follows and Edits the Graph.
     let tunnel = Peer::bind(SecretKey::generate(), &Options::local()).await.unwrap();
     let _serving = tunnel.serve(tonic::service::Routes::from(server.router()));
     let url = web::tunnel_url(&tunnel.addr());
-    let request = pb::RedeemCodeRequest {
-        code,
-        device_name: "Ana's PC".into(),
-        name: "Ana".into(),
-    };
-    let ana = accounts(&url, "").redeem_code(request).await.unwrap().into_inner().signed_in.unwrap();
+    let ana = sign_up_from(&url, &link, "Ana").await.unwrap();
     let ana_folder = tempfile::tempdir().unwrap();
-    let (ana_graph, _ana_sync) = follow_as(&url, &ana.token, id, &ana_folder.path().join("Notes"), Role::Editor).await;
-    eventually("the host's page at Ana's", || {
-        let ana_graph = ana_graph.clone();
-        async move { on(&ana_graph, move |graph| graph.tree(page).is_ok()).await }
-    })
-    .await;
+    let (ana_graph, _ana_sync) = follow_as(&ana, id, &ana_folder.path().join("Notes"), Role::Editor).await;
+    arrives("the host's page at Ana's", &ana_graph, page).await;
     let block = on(&ana_graph, move |graph| graph.insert_block(page, Position::Last, "from Ana").unwrap()).await;
-    eventually("Ana's block at the host", || {
-        let host = host.clone();
-        async move { on(&host, move |graph| graph.block(block).map(|block| block.content)).await.as_deref() == Some("from Ana") }
-    })
-    .await;
-    let members = server.members(&owner.id, &id.to_string()).unwrap();
-    assert_eq!(members.iter().map(|member| member.name.as_str()).collect::<Vec<_>>(), ["Ana"]);
+    reads(&host, block, "from Ana").await;
+    let shared_graph = sharing::settle(&owner.server, &owner.identity, &id.to_string(), None, &[]).await.unwrap();
+    assert_eq!(shared_graph.names()[&ana.account.id], "Ana");
 
     // The Graph Stays Where It Was; Once It Is No Longer Shared, Ana Is Told So.
     assert!(!data.path().join("graphs").join(id.to_string()).exists(), "the server keeps no copy of its own");
     drop(shared);
-    let ana_keys = identity(&url, &ana.token).await;
-    let refused =
-        join_server(&ServerAddress { url, token: ana.token }, id, &tempfile::tempdir().unwrap().path().join("Notes"), ana_keys).await;
+    let elsewhere = tempfile::tempdir().unwrap();
+    let refused = join_server(&ana.server, id, &elsewhere.path().join("Notes"), Some(ana.identity)).await;
     assert!(refused.is_err(), "nobody reaches a graph its host stopped sharing");
 }
 
@@ -763,41 +749,14 @@ async fn the_app_calls_its_own_server_as_it_calls_any_other() {
     tokio::spawn(async move { serving.serve_on(listener, std::future::pending()).await.unwrap() });
 
     // Signed In, the App Is the Person Whose Device It Is, and No Device on Their List.
-    let token = server.sign_in_app();
-    let owner = server.local_owner("Dana").unwrap();
-    let mut client = accounts(&url, &token);
+    let owner = at_home(&server, &url).await;
+    let mut client = owner.client();
     let me = client.who_am_i(pb::WhoAmIRequest {}).await.unwrap().into_inner().account.unwrap();
-    assert_eq!((me.id.as_str(), me.name.as_str(), me.owner), (owner.id.as_str(), "Dana", true));
+    assert!(me.owner && me.id == owner.identity.id);
     assert!(client.list_devices(pb::ListDevicesRequest::default()).await.unwrap().into_inner().devices.is_empty());
-
-    // The Graphs on the Device Are Listed Where They Are, a Page at a Time, by Name.
-    let library = tempfile::tempdir().unwrap();
-    let folder = library.path().to_owned();
-    let (mut graphs, ids) = tokio::task::spawn_blocking(move || {
-        let made = ["Work", "Notes"].map(|name| {
-            let graph = Graph::create(folder.join(name)).unwrap();
-            let database = graph.path().unwrap().to_owned();
-            (LibraryGraph { name: name.into(), database }, graph.id().to_string())
-        });
-        made.into_iter().unzip::<_, _, Vec<_>, Vec<_>>()
-    })
-    .await
-    .unwrap();
-    graphs.push(LibraryGraph {
-        name: "Gone".into(),
-        database: library.path().join("Gone").join("graph.db"),
-    });
-    server.set_library(graphs);
-    let first = client.list_graphs(pb::ListGraphsRequest { page_size: 1, page_token: String::new() }).await.unwrap().into_inner();
-    let request = pb::ListGraphsRequest {
-        page_size: 1,
-        page_token: first.next_page_token.clone(),
-    };
-    let second = client.list_graphs(request).await.unwrap().into_inner();
-    let listed: Vec<_> = first.graphs.iter().chain(&second.graphs).map(|graph| (graph.name.as_str(), graph.id.as_str())).collect();
-    assert_eq!(listed, [("Notes", ids[1].as_str()), ("Work", ids[0].as_str())]);
-    assert!(second.next_page_token.is_empty(), "a graph whose file is gone is not listed");
-    assert!(!library.path().join("Gone").exists(), "listing makes no file");
+    assert!(client.create_invite(pb::CreateInviteRequest::default()).await.is_err(), "people come in through share links only");
+    let nobody = ServerAddress { url: url.clone(), token: String::new() };
+    assert!(account::server_info(&nobody).await.unwrap().device);
 
     // Signing In Again Ends the Token Before It, and a Guess Is Nobody.
     let again = server.sign_in_app();
@@ -806,53 +765,54 @@ async fn the_app_calls_its_own_server_as_it_calls_any_other() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_new_owner_code_signs_back_in_and_signs_out_the_lost_devices() {
+async fn a_new_owner_code_makes_a_new_owner_when_the_first_is_lost() {
     let data = tempfile::tempdir().unwrap();
     let config = |code: &str, admins: &[String]| Config {
         owner_code: Some(code.into()),
         admins: admins.to_vec(),
         ..Config::local(data.path())
     };
-    let refused = |url: String, code: &'static str| async move {
-        let request = pb::RedeemCodeRequest {
-            code: code.into(),
-            device_name: "Other".into(),
-            name: String::new(),
-        };
-        accounts(&url, "").redeem_code(request).await.is_err()
+    let works = |url: String, code: &'static str| async move {
+        account::check_code(&ServerAddress { url, token: String::new() }, code).await.is_ok()
     };
 
     // The First Code Makes the Owner, Who Invites Ana.
     let (running, code) = start_with(config("first-owner-code-1", &[])).await;
     assert_eq!(code.as_deref(), Some("first-owner-code-1"));
-    let owner = redeem(&running.url, "first-owner-code-1", "Lost Laptop").await;
-    let id = owner.account.as_ref().unwrap().id.clone();
-    let mut client = accounts(&running.url, &owner.token);
-    client.create_graph(pb::CreateGraphRequest { name: "Notes".into(), id: String::new() }).await.unwrap();
-    let invite = client.create_invite(pb::CreateInviteRequest::default()).await.unwrap().into_inner().code.unwrap();
-    let ana = redeem(&running.url, &invite.code, "Ana's PC").await;
-    let ana_id = ana.account.as_ref().unwrap().id.clone();
+    let (owner, phrase) = sign_up(&running.url, "first-owner-code-1", "Dana").await;
+    let ana = invited(&owner, "Ana").await;
     running.stop().await;
 
     // Left in the Settings, the Used Code Does Nothing. Listed, Ana Is an Admin.
-    let (running, code) = start_with(config("first-owner-code-1", std::slice::from_ref(&ana_id))).await;
+    let (running, code) = start_with(config("first-owner-code-1", std::slice::from_ref(&ana.account.id))).await;
     assert_eq!(code, None);
-    assert!(refused(running.url.clone(), "first-owner-code-1").await);
-    assert!(accounts(&running.url, &owner.token).who_am_i(pb::WhoAmIRequest {}).await.is_ok());
-    assert!(accounts(&running.url, &ana.token).create_invite(pb::CreateInviteRequest::default()).await.is_ok());
+    assert!(!works(running.url.clone(), "first-owner-code-1").await);
+    let ana = ana.at(&running.url);
+    assert!(ana.client().create_invite(pb::CreateInviteRequest::default()).await.is_ok());
     running.stop().await;
 
-    // A New Code Signs Back In to the Same Account, Once; No Longer Listed, Ana Is a Member Again.
+    // A New Code Makes a New Owner, Once. The Old One Is Signed Out and Can Come Back With
+    // Its Phrase, but Decides Nothing Any More.
     let (running, _) = start_with(config("second-owner-code-2", &[])).await;
-    assert!(accounts(&running.url, &owner.token).who_am_i(pb::WhoAmIRequest {}).await.is_ok(), "nothing changes until it is used");
-    let back = redeem(&running.url, "SECOND OWNER CODE 2", "New Laptop").await;
-    assert_eq!(back.account.as_ref().unwrap().id, id);
-    let graphs = accounts(&running.url, &back.token).list_graphs(pb::ListGraphsRequest::default()).await.unwrap().into_inner().graphs;
-    assert_eq!(graphs.iter().map(|graph| graph.name.as_str()).collect::<Vec<_>>(), ["Notes"]);
-    assert!(accounts(&running.url, &owner.token).who_am_i(pb::WhoAmIRequest {}).await.is_err(), "the lost laptop is out");
-    assert!(refused(running.url.clone(), "second-owner-code-2").await);
-    assert!(accounts(&running.url, &ana.token).who_am_i(pb::WhoAmIRequest {}).await.is_ok());
-    assert!(accounts(&running.url, &ana.token).create_invite(pb::CreateInviteRequest::default()).await.is_err());
+    let old = owner.at(&running.url);
+    let me = |user: User| async move { user.client().who_am_i(pb::WhoAmIRequest {}).await.unwrap().into_inner().account.unwrap() };
+    assert!(me(old.clone()).await.owner, "nothing changes until it is used");
+    let (new, _) = sign_up(&running.url, "SECOND OWNER CODE 2", "Dana").await;
+    assert!(new.account.owner && new.account.id != old.account.id);
+    assert_eq!(old.client().who_am_i(pb::WhoAmIRequest {}).await.unwrap_err().code(), tonic::Code::Unauthenticated);
+    let proven = account::with_phrase(
+        &ServerAddress {
+            url: running.url.clone(),
+            token: String::new(),
+        },
+        &phrase,
+    )
+    .await
+    .unwrap();
+    let back = me(User::new(&running.url, proven.finish("Dana's PC").await.unwrap())).await;
+    assert!(back.id == old.account.id && !back.owner);
+    assert!(!works(running.url.clone(), "second-owner-code-2").await);
+    assert!(!me(ana.at(&running.url)).await.operator, "no longer listed, Ana is a member again");
     running.stop().await;
 }
 
@@ -860,18 +820,16 @@ async fn a_new_owner_code_signs_back_in_and_signs_out_the_lost_devices() {
 async fn only_the_owner_makes_admins_and_the_settings_have_the_last_word() {
     let data = tempfile::tempdir().unwrap();
     let (running, setup) = start(data.path()).await;
-    let owner = redeem(&running.url, &setup, "Laptop").await;
-    assert!(owner.account.as_ref().unwrap().owner);
-    let owner_id = owner.account.as_ref().unwrap().id.clone();
-    let mut client = accounts(&running.url, &owner.token);
-    let invite = client.create_invite(pb::CreateInviteRequest::default()).await.unwrap().into_inner().code.unwrap();
-    let ana = redeem(&running.url, &invite.code, "Ana's PC").await;
-    let ana_id = ana.account.as_ref().unwrap().id.clone();
+    let (owner, _) = sign_up(&running.url, &setup, "Dana").await;
+    let owner_id = owner.account.id.clone();
+    let mut client = owner.client();
+    let ana = invited(&owner, "Ana").await;
+    let ana_id = ana.account.id.clone();
     let set = |account: &str, operator| pb::SetOperatorRequest { account: account.into(), operator };
 
-    assert!(accounts(&running.url, &ana.token).set_operator(set(&ana_id, true)).await.is_err(), "nobody promotes themselves");
+    assert!(accounts(&running.url, &ana.server.token).set_operator(set(&ana_id, true)).await.is_err(), "nobody promotes themselves");
     client.set_operator(set(&ana_id, true)).await.unwrap();
-    let mut ana_client = accounts(&running.url, &ana.token);
+    let mut ana_client = accounts(&running.url, &ana.server.token);
     let me = ana_client.who_am_i(pb::WhoAmIRequest {}).await.unwrap().into_inner().account.unwrap();
     assert!(me.operator && !me.owner);
     assert!(ana_client.set_operator(set(&owner_id, false)).await.is_err(), "an admin is not the owner");
@@ -886,7 +844,7 @@ async fn only_the_owner_makes_admins_and_the_settings_have_the_last_word() {
         ..Config::local(data.path())
     };
     let (running, _) = start_with(config).await;
-    let refused = accounts(&running.url, &owner.token).set_operator(set(&ana_id, false)).await.unwrap_err();
+    let refused = accounts(&running.url, &owner.server.token).set_operator(set(&ana_id, false)).await.unwrap_err();
     assert!(refused.message().contains("KASTALIA_ADMINS"));
     running.stop().await;
 }
@@ -896,7 +854,7 @@ async fn a_server_that_keeps_graphs_encrypted_says_why_it_cannot_export() {
     use kastalia_protocol::graph::v1::{ExportPagesRequest, graph_service_client::GraphServiceClient};
     let data = tempfile::tempdir().unwrap();
     let (running, setup) = start(data.path()).await;
-    let owner = redeem(&running.url, &setup, "Laptop").await;
+    let (owner, _) = sign_up(&running.url, &setup, "Dana").await;
     let export = async |token: &str| {
         let (transport, origin) = server_transport(&ServerAddress {
             url: running.url.clone(),
@@ -905,7 +863,7 @@ async fn a_server_that_keeps_graphs_encrypted_says_why_it_cannot_export() {
         .unwrap();
         GraphServiceClient::with_origin(transport, origin).export_pages(ExportPagesRequest::default()).await.map(|_| ()).unwrap_err()
     };
-    let refused = export(&owner.token).await;
+    let refused = export(&owner.server.token).await;
     assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
     assert!(refused.message().contains("no key to read them"), "{}", refused.message());
     assert_eq!(export("wrong").await.code(), tonic::Code::Unauthenticated);

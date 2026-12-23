@@ -1,0 +1,773 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Server
+//
+// The account service of `kastalia-server`: accounts, their devices, and who may open which graph.
+// Graph content travels over `kastalia.sync.v1` on the same port. The server never sees a private
+// key, a name or a word of a graph: what it stores is public, sealed or signed by devices, and
+// devices check what it hands out. Calls that start a sign-in or create an account need no token;
+// every other call carries the device's token as `authorization: Bearer <token>`. Every call is
+// unary, so the service works over gRPC-Web.
+
+syntax = "proto3";
+
+package kastalia.server.v2;
+
+// === Options === //
+
+option csharp_namespace = "Kastalia.Server.V2";
+
+// === Services === //
+
+// Accounts, devices, sign-ins and shared graphs on a server.
+service AccountService {
+  // Says what the server is. Needs no token.
+  rpc GetServerInfo(GetServerInfoRequest) returns (GetServerInfoResponse);
+  // Says what a setup code, an invite or a share link is for, without using it. Needs no token.
+  rpc CheckCode(CheckCodeRequest) returns (CheckCodeResponse);
+  // Makes an account from keys the device made, with a setup code, an invite or a share link, and
+  // signs the device in. Needs no token.
+  rpc CreateAccount(CreateAccountRequest) returns (CreateAccountResponse);
+
+  // Starts signing a device in to an existing account: with a code typed on another device, or with
+  // the Recovery Phrase. Needs no token.
+  rpc BeginSignIn(BeginSignInRequest) returns (BeginSignInResponse);
+  // Asks where a sign-in stands. Needs only its request.
+  rpc PollSignIn(PollSignInRequest) returns (PollSignInResponse);
+  // Answers the approving device once. Needs only the sign-in's request.
+  rpc AnswerSignIn(AnswerSignInRequest) returns (AnswerSignInResponse);
+  // Proves the Recovery Phrase and returns what it opens. Needs only the sign-in's request.
+  rpc ProveSignIn(ProveSignInRequest) returns (ProveSignInResponse);
+  // Enrolls the device with the account key it received and returns its token. Needs only the
+  // sign-in's request.
+  rpc FinishSignIn(FinishSignInRequest) returns (FinishSignInResponse);
+
+  // Sends the approving device's share to the device that waits with a code.
+  rpc ApproveSignIn(ApproveSignInRequest) returns (ApproveSignInResponse);
+  // Reads the waiting device's answer, once it is there.
+  rpc GetSignInAnswer(GetSignInAnswerRequest) returns (GetSignInAnswerResponse);
+  // Hands the waiting device the sealed account key, or turns it away.
+  rpc DecideSignIn(DecideSignInRequest) returns (DecideSignInResponse);
+
+  // Reads the caller's account and its keys.
+  rpc WhoAmI(WhoAmIRequest) returns (WhoAmIResponse);
+  // Replaces the account's keys, signed by the Recovery Phrase or by the old account key. A device
+  // that gets no copy of the new account key is signed out in the same step.
+  rpc ChangeKeys(ChangeKeysRequest) returns (ChangeKeysResponse);
+  // Replaces the caller's sealed profile.
+  rpc SetProfile(SetProfileRequest) returns (SetProfileResponse);
+  // Deletes the caller's account and its graphs: at once with the Recovery Phrase, otherwise after
+  // 30 days in which any of its devices or the phrase brings it back.
+  rpc DeleteAccount(DeleteAccountRequest) returns (DeleteAccountResponse);
+  // Brings back an account that waits to be deleted.
+  rpc RestoreAccount(RestoreAccountRequest) returns (RestoreAccountResponse);
+  // Makes a one-time code that creates a new account. Operators only.
+  rpc CreateInvite(CreateInviteRequest) returns (CreateInviteResponse);
+  // Makes an account an operator of the server, or a member again. Only the server's owner may.
+  rpc SetOperator(SetOperatorRequest) returns (SetOperatorResponse);
+
+  // Lists the caller's signed-in devices.
+  rpc ListDevices(ListDevicesRequest) returns (ListDevicesResponse);
+  // Signs one of the caller's devices out, the calling device included.
+  rpc RevokeDevice(RevokeDeviceRequest) returns (RevokeDeviceResponse);
+
+  // Lists the graphs the caller owns or that are shared with it.
+  rpc ListGraphs(ListGraphsRequest) returns (ListGraphsResponse);
+  // Reads a graph's signed member list and what is needed to check it. Its owner also gets
+  // everyone's public keys and who joined since the list was written.
+  rpc GetGraph(GetGraphRequest) returns (GetGraphResponse);
+  // Puts a graph on the server under the id it has on the device.
+  rpc CreateGraph(CreateGraphRequest) returns (CreateGraphResponse);
+  // Changes who may open graphs, their links, keys and names, all in one step. Owners only.
+  rpc UpdateGraphs(UpdateGraphsRequest) returns (UpdateGraphsResponse);
+  // Deletes one of the caller's graphs on the server. Replicas keep their copies.
+  rpc DeleteGraph(DeleteGraphRequest) returns (DeleteGraphResponse);
+  // Joins a graph through a share link with the caller's account.
+  rpc JoinGraph(JoinGraphRequest) returns (JoinGraphResponse);
+  // Reads the caller's sealed copies of a graph's keys, every epoch.
+  rpc GetGraphKeys(GetGraphKeysRequest) returns (GetGraphKeysResponse);
+  // Keeps copies of a graph's keys that the caller sealed to its own account.
+  rpc PutGraphKeys(PutGraphKeysRequest) returns (PutGraphKeysResponse);
+}
+
+// === Requests and Responses === //
+
+// Asks what the server is.
+message GetServerInfoRequest {}
+
+// What the server is.
+message GetServerInfoResponse {
+  // The server's permanent id. A renamed or moved server keeps it.
+  string id = 1;
+  // Its short readable name, such as "dana-notes"; empty when none is set.
+  string identifier = 2;
+  // Its name for people, such as "Dana's Notes".
+  string label = 3;
+  // What it is for, in a sentence; empty when none is set.
+  string description = 4;
+  // The server's version, such as "0.2.0".
+  string version = 5;
+  // Whether it runs inside the app on someone's device. Accounts there have no Recovery Phrase.
+  bool device = 6;
+}
+
+// Asks what a code is for.
+message CheckCodeRequest {
+  // The code as typed, or the code of a share link.
+  string code = 1;
+}
+
+// What a code is for.
+message CheckCodeResponse {
+  // The code's kind.
+  CodeKind kind = 1;
+  // For a share link: the graph it opens.
+  Invitation invitation = 2;
+}
+
+// Makes an account.
+message CreateAccountRequest {
+  // The setup code, invite, or code of a share link.
+  string code = 1;
+  // The account's id, 32 random hexadecimal digits the device chose.
+  string account = 2;
+  // The account's public keys.
+  AccountKeys keys = 3;
+  // The account key locked with the Recovery Phrase.
+  bytes locked_key = 4;
+  // The person's name, sealed for the account's own devices.
+  bytes sealed_profile = 5;
+  // The device to sign in.
+  NewDevice device = 6;
+  // For a share link: joins its graph in the same step.
+  Join join = 7;
+}
+
+// The new account's first device.
+message CreateAccountResponse {
+  // The device's token and account.
+  SignedIn signed_in = 1;
+}
+
+// Starts a sign-in.
+message BeginSignInRequest {}
+
+// A sign-in that waits.
+message BeginSignInResponse {
+  // The secret the device names the sign-in with.
+  string request = 1;
+  // The four letters that find the device. It adds four of its own, which it never sends, and shows
+  // both as one code.
+  string locator = 2;
+  // Seconds until the sign-in expires.
+  uint32 expires_in = 3;
+  // Seconds to wait between polls.
+  uint32 interval = 4;
+}
+
+// Asks where a sign-in stands.
+message PollSignInRequest {
+  // The secret `BeginSignIn` returned.
+  string request = 1;
+}
+
+// Where a sign-in stands.
+message PollSignInResponse {
+  // Where it stands.
+  SignInState state = 1;
+  // When asked: the approving device's share.
+  bytes share = 2;
+  // When granted: the account key sealed for this device by the approving one.
+  bytes grant = 3;
+}
+
+// The waiting device's answer.
+message AnswerSignInRequest {
+  // The secret `BeginSignIn` returned.
+  string request = 1;
+  // Its share, one-time key, sealed details and proof.
+  bytes answer = 2;
+}
+
+// The answer was passed on.
+message AnswerSignInResponse {}
+
+// Proves the Recovery Phrase.
+message ProveSignInRequest {
+  // The secret `BeginSignIn` returned.
+  string request = 1;
+  // The fingerprint of the phrase's signing key on this server.
+  bytes key = 2;
+  // The address the device connected to, so a server cannot pass the proof on to another.
+  string address = 3;
+  // The phrase's signature over the request and the address.
+  bytes signature = 4;
+}
+
+// What a proven phrase opens.
+message ProveSignInResponse {
+  // The account's id.
+  string account = 1;
+  // The account's public keys as they are now.
+  AccountKeys keys = 2;
+  // The account key locked with this phrase. After a change that did not come from the phrase, the
+  // old phrase still gets the old key for 7 days.
+  bytes locked_key = 3;
+  // The sealed profile.
+  bytes sealed_profile = 4;
+  // Whether the account's keys were changed without this phrase, which can take them back.
+  bool replaced = 5;
+  // The signed changes of the account's keys, oldest first.
+  repeated bytes changes = 6;
+  // The account's signed-in devices.
+  repeated Device devices = 7;
+  // The account's copies of its graph keys that the locked key opens.
+  repeated GraphKey graph_keys = 8;
+  // What the account's devices remember about graphs of others, which the locked key opens.
+  repeated SealedPin pins = 9;
+}
+
+// Enrolls the device.
+message FinishSignInRequest {
+  // The secret `BeginSignIn` returned.
+  string request = 1;
+  // The device to sign in.
+  NewDevice device = 2;
+}
+
+// The device is signed in.
+message FinishSignInResponse {
+  // The device's token and account.
+  SignedIn signed_in = 1;
+}
+
+// Starts approving a waiting device.
+message ApproveSignInRequest {
+  // The first half of the code the device shows. The second half is never sent.
+  string locator = 1;
+  // The approving device's share.
+  bytes share = 2;
+}
+
+// The share was passed on.
+message ApproveSignInResponse {}
+
+// Asks for the waiting device's answer.
+message GetSignInAnswerRequest {
+  // The first half of the code.
+  string locator = 1;
+}
+
+// The waiting device's answer.
+message GetSignInAnswerResponse {
+  // The answer; empty while there is none.
+  bytes answer = 1;
+}
+
+// Decides about a waiting device.
+message DecideSignInRequest {
+  // The first half of the code.
+  string locator = 1;
+  // The account key sealed for the device; empty turns it away.
+  bytes grant = 2;
+}
+
+// The decision was passed on.
+message DecideSignInResponse {}
+
+// Asks for the caller's account.
+message WhoAmIRequest {}
+
+// The caller's account.
+message WhoAmIResponse {
+  // The account.
+  Account account = 1;
+  // The calling device's id.
+  string device = 2;
+  // The signed changes of the account's keys, oldest first.
+  repeated bytes changes = 3;
+  // The account key sealed to the calling device, when the key changed since it signed in.
+  bytes sealed_key = 4;
+}
+
+// Replaces an account's keys.
+message ChangeKeysRequest {
+  // A sign-in proven with the phrase, when the caller has no token.
+  string request = 1;
+  // The signed change.
+  bytes change = 2;
+  // The account's keys from now on.
+  AccountKeys keys = 3;
+  // The new account key locked with the phrase in use from now on.
+  bytes locked_key = 4;
+  // The profile, sealed again when the account key is new.
+  bytes sealed_profile = 5;
+  // The devices that stay signed in, when the account key is new; every other one is signed out.
+  repeated DeviceCopy devices = 6;
+  // The account's copies of its graph keys, sealed again when the account key is new.
+  repeated GraphKey graph_keys = 7;
+  // The device to sign in, when the caller has no token.
+  NewDevice device = 8;
+  // What the account's devices remember about graphs of others, sealed again when the account key is
+  // new.
+  repeated SealedPin pins = 9;
+}
+
+// The keys were replaced.
+message ChangeKeysResponse {
+  // The new device's token and account, when the caller had no token.
+  SignedIn signed_in = 1;
+}
+
+// Replaces the profile.
+message SetProfileRequest {
+  // The person's name, sealed for the account's own devices.
+  bytes sealed_profile = 1;
+}
+
+// The profile was replaced.
+message SetProfileResponse {}
+
+// Deletes the caller's account.
+message DeleteAccountRequest {
+  // A sign-in proven with the phrase, to delete at once; empty to wait 30 days.
+  string request = 1;
+}
+
+// The account is deleted, or waits to be.
+message DeleteAccountResponse {
+  // When it will be gone, in Unix milliseconds; 0 when it is gone already.
+  int64 deleted_at = 1;
+}
+
+// Brings an account back.
+message RestoreAccountRequest {}
+
+// The account is back.
+message RestoreAccountResponse {}
+
+// Asks for an invite.
+message CreateInviteRequest {
+  // Whether the new account operates the server.
+  bool operator = 1;
+}
+
+// An invite.
+message CreateInviteResponse {
+  // The one-time code, such as "K7QF2-M9XPL".
+  string code = 1;
+  // When it expires, in Unix milliseconds.
+  int64 expires_at = 2;
+}
+
+// Changes whether an account operates the server.
+message SetOperatorRequest {
+  // The account's id.
+  string account = 1;
+  // Whether it should be an operator.
+  bool operator = 2;
+}
+
+// The account is an operator, or is one no more.
+message SetOperatorResponse {}
+
+// Asks for the caller's devices.
+message ListDevicesRequest {}
+
+// The caller's devices.
+message ListDevicesResponse {
+  // The signed-in devices, newest first.
+  repeated Device devices = 1;
+}
+
+// Signs a device out.
+message RevokeDeviceRequest {
+  // The device's id.
+  string id = 1;
+}
+
+// The device is signed out.
+message RevokeDeviceResponse {}
+
+// Asks for the caller's graphs.
+message ListGraphsRequest {
+  // The most graphs to return; 0 asks for the server's default, and the server caps it.
+  uint32 page_size = 1;
+  // The next_page_token of the previous page; empty for the first page.
+  string page_token = 2;
+}
+
+// The caller's graphs.
+message ListGraphsResponse {
+  // The graphs, oldest first.
+  repeated Graph graphs = 1;
+  // Asks for the next page; empty on the last page.
+  string next_page_token = 2;
+}
+
+// Asks for a graph's member list.
+message GetGraphRequest {
+  // The graph's id.
+  string graph = 1;
+}
+
+// A graph's member list and what goes with it.
+message GetGraphResponse {
+  // The graph.
+  Graph graph = 1;
+  // The member list its owner signed; empty before the first one.
+  bytes signed_list = 2;
+  // The owner's keys and their changes.
+  Holder owner = 3;
+  // The other members, for the owner only.
+  repeated Holder members = 4;
+  // The open share links, for the owner only.
+  repeated Link links = 5;
+}
+
+// Puts a graph on the server.
+message CreateGraphRequest {
+  // The graph's id, its first member list, its sealed name and its keys.
+  GraphUpdate graph = 1;
+}
+
+// The graph is on the server.
+message CreateGraphResponse {}
+
+// Changes graphs.
+message UpdateGraphsRequest {
+  // The changes. Either all of them happen or none; the call is refused as aborted when a list does
+  // not follow the one the server has, or a new key misses someone who stays.
+  repeated GraphUpdate graphs = 1;
+}
+
+// The graphs were changed.
+message UpdateGraphsResponse {}
+
+// Deletes a graph.
+message DeleteGraphRequest {
+  // The graph's id.
+  string id = 1;
+}
+
+// The graph is deleted.
+message DeleteGraphResponse {}
+
+// Joins a graph.
+message JoinGraphRequest {
+  // The share link's code.
+  string code = 1;
+  // The link's word for the caller.
+  Join join = 2;
+}
+
+// The caller may open the graph.
+message JoinGraphResponse {}
+
+// Asks for the caller's copies of a graph's keys.
+message GetGraphKeysRequest {
+  // The graph's id.
+  string graph = 1;
+}
+
+// The caller's copies of a graph's keys.
+message GetGraphKeysResponse {
+  // The copies, oldest epoch first.
+  repeated GraphKey keys = 1;
+}
+
+// Keeps copies of graph keys for the caller's account.
+message PutGraphKeysRequest {
+  // The graph's id.
+  string graph = 1;
+  // The copies. One the server has already is left as it is.
+  repeated GraphKey keys = 2;
+  // The owner and the newest member list the caller trusts, sealed for its own devices.
+  bytes sealed_pin = 3;
+}
+
+// The copies are kept.
+message PutGraphKeysResponse {}
+
+// === Messages === //
+
+// An account's public keys.
+message AccountKeys {
+  // The X-Wing key graph keys are sealed to, then the Ed25519 and ML-DSA-65 keys that verify what
+  // the account signs.
+  bytes account = 1;
+  // The Ed25519 and ML-DSA-65 keys that verify what the Recovery Phrase signs; empty for an account
+  // without one.
+  bytes phrase = 2;
+}
+
+// A device that signs in, as it describes itself.
+message NewDevice {
+  // The device's id, 32 random hexadecimal digits it chose.
+  string id = 1;
+  // The Ed25519 key that verifies what it writes.
+  bytes signing_key = 2;
+  // The X-Wing key a new account key is sealed to.
+  bytes exchange_key = 3;
+  // The account key's signature over the id and both keys.
+  bytes enrollment = 4;
+  // Its name, sealed for the account's own devices.
+  bytes sealed_name = 5;
+}
+
+// A signed-in device and its token.
+message SignedIn {
+  // The device token. Shown once; the server keeps only its hash.
+  string token = 1;
+  // The account the device belongs to.
+  Account account = 2;
+}
+
+// A person or machine on the server.
+message Account {
+  // The account's id.
+  string id = 1;
+  // Its public keys.
+  AccountKeys keys = 2;
+  // Its profile, sealed for its own devices.
+  bytes sealed_profile = 3;
+  // Whether it operates the server.
+  bool operator = 4;
+  // Whether it owns the server, and so decides who operates it.
+  bool owner = 5;
+  // When it will be deleted, in Unix milliseconds; 0 when it stays.
+  int64 deleted_at = 6;
+}
+
+// A signed-in device.
+message Device {
+  // The device's id.
+  string id = 1;
+  // Its name, sealed for the account's own devices.
+  bytes sealed_name = 2;
+  // When it signed in, in Unix milliseconds.
+  int64 created_at = 3;
+  // When it last called the server, in Unix milliseconds.
+  int64 last_used_at = 4;
+  // Whether this is the calling device.
+  bool current = 5;
+  // The key that verifies what it writes.
+  bytes signing_key = 6;
+  // The key a new account key is sealed to.
+  bytes exchange_key = 7;
+  // The account key's signature over the id and both keys.
+  bytes enrollment = 8;
+}
+
+// What a device keeps when its account's key is replaced.
+message DeviceCopy {
+  // The device's id.
+  string id = 1;
+  // The new account key sealed to the device's exchange key.
+  bytes sealed_key = 2;
+  // The new account key's enrollment of the device.
+  bytes enrollment = 3;
+  // The device's name, sealed again.
+  bytes sealed_name = 4;
+}
+
+// A graph on the server.
+message Graph {
+  // The graph's id.
+  string id = 1;
+  // The graph's name, sealed under the graph's key.
+  bytes sealed_name = 2;
+  // When it was created, in Unix milliseconds.
+  int64 created_at = 3;
+  // The caller's role on it.
+  Role role = 4;
+  // The account that owns it.
+  string owner = 5;
+  // The version of its member list.
+  uint64 version = 6;
+  // How many people joined through links since that list was written, for the owner only.
+  uint32 joined = 7;
+  // The caller's copies of the graph's keys, oldest epoch first.
+  repeated GraphKey keys = 8;
+  // The owner and the newest member list the caller trusts, sealed for its own devices.
+  bytes sealed_pin = 9;
+}
+
+// What an account trusts about a graph someone else owns, sealed for its own devices.
+message SealedPin {
+  // The graph's id.
+  string graph = 1;
+  // The owner and the newest member list the account trusts, sealed.
+  bytes sealed = 2;
+}
+
+// A graph key of one epoch, sealed to one holder.
+message GraphKey {
+  // The graph's id.
+  string graph = 1;
+  // The account or share link it is sealed to.
+  string holder = 2;
+  // The key's epoch.
+  uint32 epoch = 3;
+  // The sealed key.
+  bytes sealed_key = 4;
+}
+
+// A change of one graph.
+message GraphUpdate {
+  // The graph's id.
+  string graph = 1;
+  // The next member list, signed by the owner; empty changes the name only.
+  bytes signed_list = 2;
+  // The name, sealed under the graph's newest key; empty leaves it.
+  bytes sealed_name = 3;
+  // Keys sealed to the owner, members and links. A new key needs a copy for each of them, and so
+  // does every key for a new link or member.
+  repeated GraphKey keys = 4;
+  // The public keys of the links that are new on the list.
+  repeated Link links = 5;
+  // Accounts that joined through a link and stay off the list. The call is refused as aborted when
+  // someone joined whom neither this nor the list names.
+  repeated string removed = 6;
+}
+
+// Someone who holds a graph's keys.
+message Holder {
+  // The account's id.
+  string account = 1;
+  // Its public keys as they are now.
+  AccountKeys keys = 2;
+  // The signed changes that led to them, oldest first.
+  repeated bytes changes = 3;
+  // How they joined, when the member list does not name them yet.
+  Join join = 4;
+  // Whether they operate the server.
+  bool operator = 5;
+  // Whether the server's settings make them an operator, which SetOperator cannot change.
+  bool operator_locked = 6;
+  // The open share link they joined with, which ends when they are removed.
+  string link = 7;
+}
+
+// A share link's word that an account joined with it.
+message Join {
+  // The graph's id.
+  string graph = 1;
+  // The link's id.
+  string link = 2;
+  // The link key's signature over the graph, the account's id and its keys.
+  bytes signature = 3;
+  // The person's name, sealed under the graph's key.
+  bytes sealed_name = 4;
+  // When they joined, in Unix milliseconds, which the server fills in.
+  int64 joined_at = 5;
+  // The link's public key, which the server fills in: a used-up link is gone by then. The member list
+  // names its fingerprint.
+  bytes link_key = 6;
+}
+
+// An open share link.
+message Link {
+  // The link's id, a hash of its code.
+  string id = 1;
+  // The link's public key, to seal the graph's keys to and to check who joined with it.
+  bytes public_key = 2;
+  // How many more people may join with it; unset for any number.
+  optional uint32 uses_left = 3;
+  // When it was made, in Unix milliseconds, which the server fills in.
+  int64 created_at = 4;
+}
+
+// What a share link opens.
+message Invitation {
+  // The graph.
+  Graph graph = 1;
+  // The member list, which names the link.
+  bytes signed_list = 2;
+  // The owner's public keys.
+  AccountKeys owner = 3;
+  // The graph's keys sealed to the link, oldest epoch first.
+  repeated GraphKey keys = 4;
+}
+
+// === Sealed Messages === //
+
+// These travel only inside sealed bytes, between the devices of one account. No server reads them.
+
+// What a sealed profile holds.
+message Profile {
+  // The person's name.
+  string name = 1;
+  // The fingerprint of the account key before the current one, whose member lists count until the
+  // owner's device has signed them again.
+  bytes previous_key = 2;
+}
+
+// An account as one device hands it to another, and as a device keeps it in its keychain.
+message AccountSecrets {
+  // The server's permanent id.
+  string server = 1;
+  // The account's id.
+  string account = 2;
+  // The account key's seed.
+  bytes account_key = 3;
+  // The fingerprints of the account's keys, and how often they changed.
+  bytes keys = 4;
+  // The device's id; only in its own keychain.
+  string device = 5;
+  // The device key's seed; only in its own keychain.
+  bytes device_key = 6;
+}
+
+// What a member's devices remember about a graph, so no server can show them another owner or an
+// older member list.
+message Pin {
+  // The owner's account id.
+  string owner = 1;
+  // The fingerprints of the owner's keys.
+  bytes keys = 2;
+  // The version of the newest member list seen.
+  uint64 version = 3;
+}
+
+// === Enums === //
+
+// What a code is for.
+enum CodeKind {
+  // Not set.
+  CODE_KIND_UNSPECIFIED = 0;
+  // Creates the account that owns the server.
+  CODE_KIND_SETUP = 1;
+  // Creates an account.
+  CODE_KIND_INVITE = 2;
+  // Opens a graph, for an account or a new one.
+  CODE_KIND_SHARE = 3;
+}
+
+// What someone may do with a graph.
+enum Role {
+  // Not set.
+  ROLE_UNSPECIFIED = 0;
+  // Reads.
+  ROLE_VIEWER = 1;
+  // Reads and writes.
+  ROLE_EDITOR = 2;
+  // Also decides who else may.
+  ROLE_OWNER = 3;
+}
+
+// Where a sign-in stands.
+enum SignInState {
+  // Not set.
+  SIGN_IN_STATE_UNSPECIFIED = 0;
+  // Nobody typed the code yet.
+  SIGN_IN_STATE_WAITING = 1;
+  // Someone typed the code; the response carries the approving device's share.
+  SIGN_IN_STATE_ASKED = 2;
+  // Approved; the response carries the sealed account key.
+  SIGN_IN_STATE_GRANTED = 3;
+  // Turned away: the code was wrong, or the person said no.
+  SIGN_IN_STATE_DENIED = 4;
+  // Expired or finished.
+  SIGN_IN_STATE_EXPIRED = 5;
+}

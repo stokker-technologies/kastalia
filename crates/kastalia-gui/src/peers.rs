@@ -9,7 +9,7 @@
 
 // Sharing the open graph from this device, and following a graph on a server. Both run on the app's
 // one embedded server: sharing from this device records the graph on it under the person's own account
-// and opens an iroh tunnel to it, so people who redeem a share code reach it like any server. Every
+// and opens an iroh tunnel to it, so people who open a share link reach it like any server. Every
 // change a sync makes arrives as a job on this window's thread, like an agent's call, so the
 // person's own edit path is untouched; others' cursors show through the agents' presence.
 
@@ -17,11 +17,13 @@
 
 // Standard Library Imports
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 // Third Party Imports
 use gpui_kit::{Context, Task, Window};
 use kastalia_engine::Host;
+use kastalia_engine::sync::sharing::{self, graphs_on};
 use kastalia_engine::sync::{Presence, Replica, ReplicaOptions, Role, ServerAddress, Status};
 use kastalia_server::SharedGraph;
 use kastalia_transport::web::tunnel_url;
@@ -29,6 +31,7 @@ use kastalia_transport::{Options, Peer, Serving, load_key};
 
 // Local Imports
 use crate::app::Outliner;
+use crate::connect::ServerSession;
 use crate::service::{embedded, runtime};
 use crate::sync_status::{self, Section, SyncReport};
 
@@ -42,6 +45,9 @@ const TUNNEL_KEY: &str = "tunnel.key";
 
 /// How long the tunnel waits for a relay before it hands out the addresses it has.
 const ONLINE_WAIT: Duration = Duration::from_secs(10);
+
+/// How often a graph shared from here takes in people who joined.
+const SETTLE_EVERY: Duration = Duration::from_secs(15);
 
 /* === Structs === */
 
@@ -110,6 +116,11 @@ impl Peers {
         !self.links.is_empty() && self.links.iter().all(|link| link.role == Some(Role::Viewer))
     }
 
+    /// The open graph's link to the account `account` on `url`.
+    pub(crate) fn link_of(&self, url: &str, account: &str) -> Option<i64> {
+        self.links.iter().find(|link| link.remote.url == url && link.remote.account == account).map(|link| link.id)
+    }
+
     pub(crate) fn describe(&self, remote: &kastalia_registry::Remote) -> Option<String> {
         self.links
             .iter()
@@ -157,9 +168,9 @@ impl Outliner {
             }
         }));
         let host = self.pump_sync_jobs(window, cx);
-        let addresses: Vec<_> =
-            remotes.iter().map(|r| crate::connect::server_token(self, r).map(|(url, token)| ServerAddress { url, token })).collect();
-        for ((remote, link), address) in remotes.into_iter().zip(links).zip(&addresses) {
+        let sessions: Vec<_> = remotes.iter().map(|remote| self.account_session(&remote.url, &remote.account)).collect();
+        let addresses: Vec<ServerAddress> = sessions.iter().flatten().map(ServerSession::address).collect();
+        for ((remote, link), session) in remotes.into_iter().zip(links).zip(&sessions) {
             if self.peers.links.iter().any(|l| l.id == link) {
                 continue;
             }
@@ -177,16 +188,21 @@ impl Outliner {
                 following.status = Status::Refused {
                     reason: "The graph ID does not match.".into(),
                 };
-            } else if let Some(server) = address {
-                let sources = addresses.iter().flatten().filter(|a| a.url != server.url || a.token != server.token).cloned().collect();
+            } else if self.registry.server(&remote.url, &remote.account).is_some_and(|server| server.logged_out) {
+                following.status = Status::Refused {
+                    reason: "Logged out. Settings > Server logs in again.".into(),
+                };
+            } else if let Some(session) = session {
+                let server = session.address();
+                let sources = addresses.iter().filter(|a| a.url != server.url || a.token != server.token).cloned().collect();
                 let options = ReplicaOptions {
                     check_interval: None,
                     graph: id,
-                    server: server.clone(),
+                    server,
                     database: database.clone(),
                     link,
                     sources,
-                    identity: self.stored_identity(&remote.url, &remote.account),
+                    identity: Some(Arc::clone(&session.identity)),
                 };
                 self.follow(&mut following, host.clone(), options, cx);
             }
@@ -197,11 +213,11 @@ impl Outliner {
     /// Shares the open graph from this device's server.
     pub(crate) fn share_from_this_pc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Err(error) = crate::policy::get().share() {
-            self.share.error = Some(error);
+            self.share.attempt.error = Some(error);
             return cx.notify();
         }
         if let Err(error) = self.workspace.start_hosting() {
-            self.share.error = Some(format!("Cannot share this graph: {error}"));
+            self.share.attempt.error = Some(format!("Cannot share this graph: {error}"));
             return cx.notify();
         }
         self.host_open_graph(window, cx);
@@ -215,7 +231,7 @@ impl Outliner {
         self.peers.tunnel = None;
         self.peers.opening = None;
         if let Err(error) = self.workspace.stop_hosting() {
-            self.share.error = Some(error.to_string());
+            self.share.attempt.error = Some(error.to_string());
         }
         cx.notify();
     }
@@ -231,10 +247,10 @@ impl Outliner {
         crate::policy::get().share()?;
         let Some(database) = self.workspace.path().map(Path::to_path_buf) else { return Ok(()) };
         let embedded = embedded(&self.data_dir, &self.library())?;
-        let owner = embedded.server.local_owner(&self.display_name()).map_err(|error| error.to_string())?;
+        let owner = self.this_device().ok_or("This device's server is not running.")?;
         let graph = self.workspace.store().graph_id();
         let host = self.pump_sync_jobs(window, cx);
-        let shared = embedded.server.share_graph(&owner, graph, &self.graph_name, &database, host).map_err(|error| error.to_string())?;
+        let shared = embedded.server.share_graph(graph, &self.graph_name, &database, host).map_err(|error| error.to_string())?;
         let sync = embedded.server.sync();
         sync.set_host_name(&self.host_name());
         self.peers.shared = Some(shared);
@@ -249,7 +265,40 @@ impl Outliner {
                 }
             }));
         }
+        self.keep_members(owner, graph, window, cx);
         self.open_tunnel(cx)
+    }
+
+    /// Signs the first member list of a graph shared from here, then takes in whoever joined now and
+    /// then and tells the server what they are called.
+    fn keep_members(&mut self, owner: ServerSession, graph: kastalia_domain::NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        let Ok(runtime) = runtime() else { return };
+        let (name, me) = (self.graph_name.clone(), self.display_name());
+        self.peers.tasks.push(cx.spawn_in(window, async move |this, cx| {
+            let mut published = false;
+            loop {
+                let (owner, name, me) = (owner.clone(), name.clone(), me.clone());
+                let names = runtime.spawn(async move { members_of(&owner, &graph.to_string(), &name, &me).await }).await;
+                match names.map_err(|error| error.to_string()).and_then(|names| names.map_err(crate::connect::refusal)) {
+                    Ok(names) => {
+                        let shown = this.update_in(cx, |this, window, cx| {
+                            if let Ok(embedded) = embedded(&this.data_dir, &this.library()) {
+                                embedded.server.set_names(names);
+                            }
+                            if !published {
+                                this.load_people(window, cx);
+                            }
+                        });
+                        published = true;
+                        if shown.is_err() {
+                            break;
+                        }
+                    }
+                    Err(error) => tracing::warn!(%error, "cannot read who a graph shared from here is shared with"),
+                }
+                cx.background_executor().timer(SETTLE_EVERY).await;
+            }
+        }));
     }
 
     /// Opens the tunnel to this device's server, once: its key, its relay, and the server's routes.
@@ -276,7 +325,7 @@ impl Outliner {
                 this.peers.opening = None;
                 match opened {
                     Ok(tunnel) => this.peers.tunnel = Some(tunnel),
-                    Err(error) => this.share.error = Some(format!("Cannot reach the network: {error}")),
+                    Err(error) => this.share.attempt.error = Some(format!("Cannot reach the network: {error}")),
                 }
                 cx.notify();
             })
@@ -427,6 +476,18 @@ impl Outliner {
 }
 
 /* === Private Functions === */
+
+/// What to call everyone on `graph`, which `owner` shares from this device under `name` as `me`. The
+/// first call signs its member list.
+async fn members_of(
+    owner: &ServerSession, graph: &str, name: &str, me: &str,
+) -> kastalia_engine::Result<std::collections::HashMap<String, String>> {
+    let (address, identity) = (owner.address(), &owner.identity);
+    if graphs_on(&address, identity).await?.iter().all(|listed| listed.id != graph || listed.version == 0) {
+        sharing::publish(&address, identity, graph, name, me).await?;
+    }
+    Ok(sharing::settle(&address, identity, graph, None, &[]).await?.names())
+}
 
 /// The person's account name, as the system knows it.
 fn system_user() -> String {

@@ -14,7 +14,7 @@
 // Checked-In Output of `mise run generate`, Compared by `mise run generate --check`.
 #[rustfmt::skip]
 #[allow(clippy::all, clippy::pedantic)]
-pub mod v1;
+pub mod v2;
 
 /* === Re-Exports === */
 

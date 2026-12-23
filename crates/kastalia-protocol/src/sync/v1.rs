@@ -164,6 +164,9 @@ pub struct PresentRequest {
     /// The block the caller is editing, empty when none.
     #[prost(string, tag = "3")]
     pub block: ::prost::alloc::string::String,
+    /// Both, sealed under the graph's key, in an end-to-end encrypted graph.
+    #[prost(bytes = "vec", tag = "4")]
+    pub sealed: ::prost::alloc::vec::Vec<u8>,
 }
 /// Presence was shared.
 #[allow(clippy::all)]
@@ -303,6 +306,12 @@ pub struct Presence {
     /// False when it left.
     #[prost(bool, tag = "5")]
     pub online: bool,
+    /// Its account's id. In an end-to-end encrypted graph the member list has its name.
+    #[prost(string, tag = "6")]
+    pub account: ::prost::alloc::string::String,
+    /// The page and block, sealed under the graph's key, in an end-to-end encrypted graph.
+    #[prost(bytes = "vec", tag = "7")]
+    pub sealed: ::prost::alloc::vec::Vec<u8>,
 }
 /// What a device may do with a graph.
 #[allow(clippy::all)]

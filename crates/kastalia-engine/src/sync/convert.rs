@@ -14,6 +14,7 @@
 // Standard Library Imports
 
 // Third Party Imports
+use kastalia_protocol::server::v2 as server_pb;
 use kastalia_protocol::sync::v1 as pb;
 
 // Local Imports
@@ -69,6 +70,16 @@ pub fn role_from_pb(role: i32) -> Option<Role> {
         pb::Role::Viewer => Some(Role::Viewer),
         pb::Role::Editor => Some(Role::Editor),
         pb::Role::Owner => Some(Role::Owner),
+    }
+}
+
+/// A role as the account service names it.
+pub fn server_role(role: server_pb::Role) -> Option<Role> {
+    match role {
+        server_pb::Role::Unspecified => None,
+        server_pb::Role::Viewer => Some(Role::Viewer),
+        server_pb::Role::Editor => Some(Role::Editor),
+        server_pb::Role::Owner => Some(Role::Owner),
     }
 }
 

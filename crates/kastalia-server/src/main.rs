@@ -29,11 +29,15 @@ use kastalia_storage::control::{CodeKind, Control};
 const SETTINGS: &str = "Settings come from the environment, or from config.toml in the data folder:
   KASTALIA_DATA               The data folder [default: ./data]
   KASTALIA_ADDRESS            Where to listen [default: 0.0.0.0:$PORT, or 0.0.0.0:8080]
-  KASTALIA_SERVER_NAME        The name devices show
-  KASTALIA_OWNER_CODE         A one-time code of your own that creates the owner, or signs back in as
-                              the owner and signs out their other devices
+  KASTALIA_SERVER_LABEL       The name devices show
+  KASTALIA_SERVER_DESCRIPTION What devices show under it
+  KASTALIA_SERVER_IDENTIFIER  A stable name of your own for the server
+  KASTALIA_SERVER_URL         The address people reach the server at
+  KASTALIA_OWNER_CODE         A one-time code of your own that creates the owner, or a new owner when
+                              the first one lost every device and their Recovery Phrase
   KASTALIA_ADMINS             Account ids that operate the server, separated by commas
-  KASTALIA_BACKUP_RECIPIENTS  Public backup keys, separated by commas; turns backups on
+  KASTALIA_BACKUP_RECIPIENTS  Public backup keys, or files with one, separated by commas; turns
+                              backups on
   KASTALIA_BACKUP_TARGET      A folder or s3://bucket/prefix [default: $KASTALIA_DATA/backups]
   KASTALIA_BACKUP_INTERVAL    [default: 24h]
   KASTALIA_BACKUP_KEEP        Daily, weekly and monthly backups to keep [default: 7,4,12]
@@ -63,7 +67,7 @@ enum Command {
     /// Exit with 0 when the server on this machine is healthy
     Health,
 
-    /// List, invite and sign in accounts
+    /// List and invite accounts
     #[command(subcommand)]
     Account(Account),
 
@@ -80,9 +84,6 @@ enum Command {
     Invite(Invite),
 
     #[command(hide = true)]
-    Pair(Pair),
-
-    #[command(hide = true)]
     BackupKey,
 
     #[command(hide = true)]
@@ -94,14 +95,11 @@ enum Command {
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]
 enum Account {
-    /// List the accounts: id, name and role
+    /// List the accounts: id and role, as the server cannot read their names
     List,
 
     /// Print a one-time code that creates an account; it works for 7 days
     Invite(Invite),
-
-    /// Print a one-time code that signs a device in to an account; it works for 10 minutes
-    Pair(Pair),
 }
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]
@@ -121,19 +119,9 @@ enum Backup {
 
 #[derive(Args, Debug, PartialEq, Eq)]
 struct Invite {
-    /// The new account's name
-    #[arg(long, default_value = "", hide_default_value = true)]
-    name: String,
-
     /// Let the account operate the server
     #[arg(long)]
     operator: bool,
-}
-
-#[derive(Args, Debug, PartialEq, Eq)]
-struct Pair {
-    /// The account's id, as `account list` shows it
-    account: String,
 }
 
 #[derive(Args, Debug, PartialEq, Eq)]
@@ -164,18 +152,13 @@ fn run(command: Command) -> Result<(), String> {
         Command::Account(Account::List) | Command::Accounts => {
             for account in control(&config)?.accounts().map_err(|error| error.to_string())? {
                 let role = if account.operator { "operator" } else { "member" };
-                let state = if account.disabled { " (disabled)" } else { "" };
-                println!("{}  {}  {role}{state}", account.id, account.name);
+                let state = if account.delete_at.is_some() { " (being deleted)" } else { "" };
+                println!("{}  {role}{state}", account.id);
             }
             Ok(())
         }
         Command::Account(Account::Invite(invite)) | Command::Invite(invite) => {
-            print_code(&config, CodeKind::Invite, None, &invite.name, invite.operator, Duration::from_secs(7 * 24 * 60 * 60))
-        }
-        Command::Account(Account::Pair(Pair { account })) | Command::Pair(Pair { account }) => {
-            let found = control(&config)?.account(&account).map_err(|error| error.to_string())?;
-            found.filter(|account| !account.disabled).ok_or_else(|| format!("no enabled account {account}"))?;
-            print_code(&config, CodeKind::Pairing, Some(&account), "", false, Duration::from_secs(10 * 60))
+            print_code(&config, CodeKind::Invite, invite.operator, Duration::from_secs(7 * 24 * 60 * 60))
         }
         Command::Backup { command: None | Some(Backup::Create) } => {
             let settings = backup_settings(&config)?;
@@ -215,13 +198,13 @@ fn serve(config: Config) -> Result<(), String> {
             .map_err(|error| error.to_string())?;
         if let Some(code) = server.setup_code().map_err(|error| error.to_string())? {
             let fixed = server.config().owner_code.is_some();
-            tracing::info!("no operator yet; sign in from Kastalia with this setup code to become the owner");
+            tracing::info!("no owner yet; add this server in Kastalia with its setup code to become the owner");
             if !fixed {
                 // Printed Plainly, So It Is Easy to Copy From `docker logs`.
                 eprintln!("\n    Setup code: {code}\n    (works for 24 hours; a restart prints a new one)\n");
             }
-        } else if server.offer_recovery().map_err(|error| error.to_string())? {
-            tracing::warn!("the configured owner code signs in as the owner, once, and signs out their other devices");
+        } else if server.offer_takeover().map_err(|error| error.to_string())? {
+            tracing::warn!("the configured owner code makes a new owner, once; remove it once you used it");
         }
         server.start_backups().map_err(|error| error.to_string())?;
         if server.config().backup.is_none() {
@@ -278,12 +261,10 @@ fn control(config: &Config) -> Result<Control, String> {
     Ok(control)
 }
 
-fn print_code(config: &Config, kind: CodeKind, account: Option<&str>, name: &str, operator: bool, life: Duration) -> Result<(), String> {
+fn print_code(config: &Config, kind: CodeKind, operator: bool, life: Duration) -> Result<(), String> {
     let code = kastalia_server::secret::code(2);
     let expires_at = kastalia_server::now() + i64::try_from(life.as_millis()).unwrap_or(i64::MAX);
-    control(config)?
-        .add_code(&kastalia_server::secret::hash_code(&code), kind, account, name, operator, expires_at)
-        .map_err(|error| error.to_string())?;
+    control(config)?.add_code(&kastalia_server::secret::hash_code(&code), kind, operator, expires_at).map_err(|error| error.to_string())?;
     println!("{code}");
     Ok(())
 }
@@ -327,10 +308,9 @@ mod tests {
         assert_eq!(parse(""), None);
         assert_eq!(parse("serve"), Some(Command::Serve));
         assert_eq!(parse("accounts"), Some(Command::Accounts));
-        assert_eq!(parse("invite --name Ana --operator"), Some(Command::Invite(Invite { name: "Ana".into(), operator: true })));
-        assert_eq!(parse("pair a1"), Some(Command::Pair(Pair { account: "a1".into() })));
+        assert_eq!(parse("invite --operator"), Some(Command::Invite(Invite { operator: true })));
         assert_eq!(parse("backup"), Some(Command::Backup { command: None }));
         assert_eq!(parse("restore b1"), Some(Command::Restore(Restore { archive: Some("b1".into()) })));
-        assert_eq!(parse("account invite"), Some(Command::Account(Account::Invite(Invite { name: String::new(), operator: false }))));
+        assert_eq!(parse("account invite"), Some(Command::Account(Account::Invite(Invite { operator: false }))));
     }
 }

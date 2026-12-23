@@ -79,15 +79,18 @@ roxmltree = "0.21"
 unicode-bidi = "0.3"
 
 # Cryptography
-# End-to-End Encryption: XChaCha20-Poly1305 Payloads, X25519 Key Wrapping, Ed25519 Signatures, Argon2id Unlock Keys (RustCrypto and dalek).
+# End-to-End Encryption: XChaCha20-Poly1305 Payloads, X-Wing (X25519 and ML-KEM-768) Key Wrapping, Ed25519 Signatures, With ML-DSA-65 From
+# aws-lc-rs for Accounts, CPace on curve25519-dalek for Device Codes, and Argon2id for the App PIN.
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc"] }
 bip39 = { version = "3.0", default-features = false, features = ["alloc"] }
 robius-authentication = { version = "0.3.1" }
 chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc"] }
+curve25519-dalek = { version = "5.1.0", default-features = false, features = ["alloc", "precomputed-tables", "zeroize"] }
 ed25519-dalek = { version = "3.0.0", default-features = false, features = ["fast", "zeroize"] }
 getrandom = { version = "0.4.4", default-features = false }
 hkdf = { version = "0.13.0", default-features = false }
-x25519-dalek = { version = "3.0.0", default-features = false, features = ["static_secrets", "zeroize"] }
+subtle = { version = "2.6.1", default-features = false }
+x-wing = { version = "0.1.1", default-features = false, features = ["zeroize"] }
 zeroize = { version = "1.9.2", default-features = false, features = ["derive", "std"] }
 
 # Error Handling
@@ -98,6 +101,7 @@ tracing = { version = "0.1.44", default-features = false }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "registry", "std"] }
 
 # Utilities
+rpassword = { version = "7.5.5", default-features = false }
 clap = { version = "4.6.10", default-features = false, features = ["derive", "error-context", "help", "std", "suggestions", "usage"] }
 base64 = { version = "0.22.1", default-features = false, features = ["std"] }
 lru = { version = "0.19.2", default-features = false }
@@ -189,7 +193,8 @@ objc2-core-foundation = { version = "0.3.2", default-features = false, features 
 tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread", "sync"] }
 
 # Networking
-aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys"] }
+# Prebuilt Assembly, as rustls Already Asks For, so a Crate Built Alone on Windows Needs No NASM.
+aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 # Blocking HTTPS for the Update Feed; 0.12 Because d2-rs Already Brings It Into the App. Mozilla's Roots Plus the System's.
 reqwest = { version = "0.12.28", default-features = false, features = ["blocking", "rustls-tls", "rustls-tls-native-roots"] }
 tonic = { version = "=0.14.11", default-features = false }

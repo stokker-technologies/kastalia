@@ -8,39 +8,48 @@
  */
 
 // Sharing a graph: who can open it, and the links that let people in.
-//!
-//! Every share goes through a Kastalia server. A graph on a server is shared there; a local graph
-//! is shared from This Device, the app's own server (`crate::peers`). Either way the dialog mints a share
-//! code and hands out a link, `kastalia://connect/<code>/<server>`, that people open with File >
-//! File > Add Server…, and lists the people who joined.
+//
+// Every share goes through a server. A graph on a server is shared there; a local graph is shared from
+// This Device, the app's own server (`crate::peers`). Either way the graph's owner signs the list of
+// people and links, and hands out links, `kastalia://connect/<server>#<secret>`, that people open with
+// File > Add Server…
 
 /* === Imports === */
+
+// Standard Library Imports
+use std::path::Path;
+use std::rc::Rc;
+use std::time::Duration;
 
 // Third Party Imports
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, FontWeight, IntoElement, SharedString, Window, div, px};
-use kastalia_engine::sync::Role;
-use kastalia_protocol::server::v1 as pb;
+use gpui_kit::{AnyElement, App, Context, Entity, IntoElement, SharedString, WeakEntity, Window, div, px};
+use kastalia_crypto::link::LinkSecret;
+use kastalia_engine::sync::sharing::{self, Change, NewLink, OpenLink, Person, Pin, Pins, Shared};
+use kastalia_engine::sync::{Role, ShareLink, pin_at};
 use kastalia_registry::Auth;
 
 // Local Imports
 use crate::app::Outliner;
-use crate::components::{h_stack, icon, label, v_stack};
-use crate::connect::{accounts, share_link, status};
-use crate::service::runtime;
-use crate::theme::ui;
-
-/* === Type Aliases === */
-
-type Client = kastalia_protocol::server::v1::account_service_client::AccountServiceClient<kastalia_transport::web::Transport>;
+use crate::components::{LIST_ROW, ListRow, LongList, h_stack, icon, label, v_stack};
+use crate::connect::{Attempt, ServerSession};
+use crate::server_settings::{link_detail, now, role_name};
+use crate::theme::{mono_family, ui};
 
 /* === Constants === */
 
 /// How long a new share link lasts unless the person picks another expiry, in days.
 pub const LINK_DAYS: u32 = 7;
+
+/// How many people and links show before their lists scroll.
+const VISIBLE_PEOPLE: usize = 5;
+const VISIBLE_LINKS: usize = 3;
+
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /* === Structs === */
 
@@ -55,36 +64,35 @@ pub struct ShareForm {
     /// The latest link, shown until the dialog closes.
     pub last_link: Option<String>,
 
-    /// The people the graph is shared with, as the server last said.
-    pub people: Vec<Person>,
+    /// Who and what the graph is shared with, once the server has said it.
+    people: Rc<Vec<Person>>,
+    links: Rc<Vec<OpenLink>>,
+    mine: Option<Role>,
 
-    /// Whether the server has said who they are.
-    listed: bool,
+    /// The number to compare with the graph's owner, whose keys changed without their Recovery Phrase.
+    owner_number: Option<String>,
 
-    /// Whether a call to a remote server is under way.
-    pub busy: bool,
-
-    pub error: Option<String>,
+    /// The person or link whose Remove was pressed once and waits for a second press.
+    arming: Option<String>,
+    pub(crate) attempt: Attempt,
 }
 
-/// Someone a graph is shared with.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Person {
-    pub account: String,
-    pub name: String,
-    pub role: Role,
-}
-
-/// The server that shares the open graph, This Device or another, called as `account`.
+/// The server that shares the open graph, This Device or another.
 struct Target {
-    url: String,
-    token: String,
-    account: String,
+    session: ServerSession,
     graph: String,
 
     /// The address share links name, where others reach the server; `None` until This Device's
     /// tunnel is open.
     public: Option<String>,
+}
+
+/// What came of asking the server about the graph.
+enum Answer {
+    Shared(Box<Shared>),
+
+    /// The owner's keys changed, and this is the number to compare with them.
+    CheckOwner(String),
 }
 
 /* === Implementations === */
@@ -97,19 +105,48 @@ impl Default for ShareForm {
             days: LINK_DAYS,
             single_use: true,
             last_link: None,
-            people: Vec::new(),
-            listed: false,
-            busy: false,
-            error: None,
+            people: Rc::default(),
+            links: Rc::default(),
+            mine: None,
+            owner_number: None,
+            arming: None,
+            attempt: Attempt::default(),
         }
+    }
+}
+
+impl Target {
+    /// What the server says about the graph now, after `change` when there is one. The owner's device
+    /// also takes in whoever joined meanwhile. Returns how many links ended with the change, too.
+    async fn ask(self, pins: Pins, change: Option<Change>) -> kastalia_engine::Result<(Answer, usize)> {
+        let (address, identity, graph) = (self.session.address(), &self.session.identity, self.graph.as_str());
+        let ended = match &change {
+            Some(change) => sharing::change(&address, identity, graph, &pins, change).await?,
+            None => 0,
+        };
+        let shared = match sharing::read(&address, identity, graph, pins.get(graph), &[]).await {
+            Ok(shared) if shared.role == Role::Owner => sharing::settle(&address, identity, graph, pins.get(graph), &[]).await?,
+            Ok(shared) => shared,
+            Err(kastalia_engine::Error::Unconfirmed(who)) => {
+                let number = sharing::owner_number(&address, identity, graph, pins.get(graph)).await?;
+                let number = number.ok_or(kastalia_engine::Error::Unconfirmed(who))?;
+                return Ok((Answer::CheckOwner(number), ended));
+            }
+            Err(error) => return Err(error),
+        };
+        Ok((Answer::Shared(Box::new(shared)), ended))
     }
 }
 
 impl Outliner {
     /// Opens the Share dialog for the open graph.
     pub(crate) fn open_share(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.share = ShareForm::default();
-        self.load_people(cx);
+        self.share.attempt.give_up();
+        self.share = ShareForm {
+            attempt: std::mem::take(&mut self.share.attempt),
+            ..ShareForm::default()
+        };
+        self.load_people(window, cx);
         let outliner = cx.entity().downgrade();
         let title = format!("Share {}", self.graph_name);
         crate::dialog::open(window, cx, title, move |window, cx| {
@@ -127,201 +164,192 @@ impl Outliner {
 
     /// The server that shares the open graph, if any does.
     fn share_target(&self) -> Result<Option<Target>, String> {
-        let remote = self.share_remote();
-        if let Some(remote) = remote.filter(|remote| remote.auth == Auth::Token) {
+        let graph = self.workspace.store().graph_id().to_string();
+        if let Some(remote) = self.share_remote().filter(|remote| remote.auth == Auth::Token) {
             crate::policy::get().server(&remote.url)?;
-            let (url, token) = crate::connect::server_token(self, &remote).ok_or("Sign in to this graph's server again first.")?;
+            let session = self.account_session(&remote.url, &remote.account).ok_or("Sign in to this graph's server again first.")?;
             return Ok(Some(Target {
-                public: Some(url.clone()),
-                url,
-                token,
-                account: remote.account.clone(),
-                graph: self.workspace.store().graph_id().to_string(),
+                public: Some(session.url.clone()),
+                session,
+                graph,
             }));
         }
         if self.peers.hosting.is_none() {
             return Ok(None);
         }
-        let session = self.this_device().ok_or("This device's server is not running.")?;
         Ok(Some(Target {
             public: self.peers.tunnel_url().map(str::to_owned),
-            url: session.url,
-            token: session.token,
-            account: session.account,
-            graph: self.workspace.store().graph_id().to_string(),
+            session: self.this_device().ok_or("This device's server is not running.")?,
+            graph,
         }))
     }
 
     /// Asks the server who the open graph is shared with.
-    fn load_people(&mut self, cx: &mut Context<Self>) {
-        match self.share_target() {
-            Ok(None) => {}
-            Ok(Some(Target { url, token, graph, .. })) => {
-                let call = move |mut client: Client| async move {
-                    let listed = client.list_members(pb::ListMembersRequest { graph }).await.map_err(status)?.into_inner();
-                    Ok(listed.members)
-                };
-                self.remote_call(
-                    (url, token),
-                    call,
-                    |this, members: Vec<pb::Member>, _| {
-                        this.share.listed = true;
-                        this.share.people = members
-                            .into_iter()
-                            .filter_map(|member| {
-                                Some(Person {
-                                    role: Role::parse(&member.role)?,
-                                    account: member.account,
-                                    name: member.name,
-                                })
-                            })
-                            .collect();
-                    },
-                    cx,
-                );
-            }
-            Err(error) => self.share.error = Some(error),
-        }
+    pub(crate) fn load_people(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ask_sharing(None, window, cx, |_, _, _| {});
     }
 
-    /// Mints a share code for the open graph and copies its link.
-    fn create_share_link(&mut self, cx: &mut Context<Self>) {
-        let (role, days) = (self.share.role, self.share.days);
-        let uses = self.share.single_use.then_some(1);
-        match self.share_target() {
-            Ok(None) => {}
-            Ok(Some(Target { url, token, graph, public, .. })) => {
-                let Some(public) = public else {
-                    self.share.error = Some("Still getting online. Try again in a moment.".into());
-                    return cx.notify();
-                };
-                if let Err(error) = crate::policy::get().server(&public) {
-                    self.share.error = Some(error);
-                    return cx.notify();
-                }
-                // The Link Carries the Graph's Keys, So Whoever Opens It Reads the Graph Without
-                // Waiting for a Member to Come Online.
-                // This Device Serves Its Own Readable Copy, So There Are No Keys to Hand Out.
-                let keys = if crate::service::is_this_device(&url) { Ok(None) } else { self.link_keys() };
-                let (secret, sealed_keys) = match keys {
-                    Ok(Some((secret, sealed))) => (Some(secret), sealed),
-                    Ok(None) => (None, Vec::new()),
-                    Err(error) => {
-                        self.share.error = Some(error);
-                        return cx.notify();
-                    }
-                };
-                let request = pb::CreateShareCodeRequest {
-                    graph,
-                    role: role.as_str().to_owned(),
-                    uses: uses.unwrap_or(0),
-                    days,
-                    sealed_keys,
-                };
-                let call = move |mut client: Client| async move {
-                    let created = client.create_share_code(request).await.map_err(status)?.into_inner();
-                    created.code.map(|code| code.code).ok_or_else(|| "The server sent no code.".to_owned())
-                };
-                self.remote_call(
-                    (url, token),
-                    call,
-                    move |this, code: String, cx| this.share_link_ready(share_link(&public, &code, secret.as_ref()), cx),
-                    cx,
-                );
-            }
-            Err(error) => self.share.error = Some(error),
-        }
-        cx.notify();
-    }
-
-    /// Calls the open graph's server on the app's runtime, then hands the answer to `done` on this
-    /// window's thread, or shows what went wrong.
-    fn remote_call<T, F, Fut>(
-        &mut self, (url, token): (String, String), call: F, done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
-        cx: &mut Context<Self>,
-    ) where
-        T: Send + 'static,
-        F: FnOnce(Client) -> Fut,
-        Fut: Future<Output = Result<T, String>> + Send + 'static,
-    {
-        let call = runtime().map_err(|error| error.to_string()).and_then(|runtime| {
-            // The client's channel starts its worker on the runtime it is made in.
-            let _guard = runtime.enter();
-            Ok(runtime.spawn(call(accounts(&url, &token)?)))
-        });
-        let call = match call {
-            Ok(call) => call,
+    /// Changes who may open the graph when there is a `change`, shows who may then, and hands `done`
+    /// how many links ended with it.
+    fn ask_sharing(
+        &mut self, change: Option<Change>, window: &mut Window, cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, usize, &mut Context<Self>) + 'static,
+    ) {
+        self.share.arming = None;
+        let target = match self.share_target() {
+            Ok(Some(target)) => target,
+            Ok(None) => return cx.notify(),
             Err(error) => {
-                self.share.error = Some(error);
-                return;
+                self.share.attempt.error = Some(error);
+                return cx.notify();
             }
         };
-        self.share.busy = true;
-        cx.spawn(async move |this, cx| {
-            let answer = call.await.map_err(|error| error.to_string()).and_then(|answer| answer);
-            this.update(cx, |this, cx| {
-                this.share.busy = false;
+        let changes = change.is_some();
+        let database = self.workspace.path().map(Path::to_path_buf);
+        let asking = async move {
+            let ((url, account), graph) = (target.session.key(), target.graph.clone());
+            let pin = tokio::task::spawn_blocking(move || pin_at(&database?, &url, &account).ok().flatten());
+            let pins: Pins = pin.await.ok().flatten().map(|pin| (graph, pin)).into_iter().collect();
+            target.ask(pins, change).await
+        };
+        self.attempt(
+            |this| &mut this.share.attempt,
+            asking,
+            window,
+            cx,
+            move |this, (answer, ended), _, cx| {
                 match answer {
-                    Ok(answer) => done(this, answer, cx),
-                    Err(error) => this.share.error = Some(error),
+                    Answer::Shared(shared) => {
+                        let Shared { people, links, role, .. } = *shared;
+                        (this.share.people, this.share.links) = (Rc::new(people), Rc::new(links));
+                        (this.share.mine, this.share.owner_number) = (Some(role), None);
+                    }
+                    Answer::CheckOwner(number) => this.share.owner_number = Some(number),
                 }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+                if changes {
+                    this.forget_server_list();
+                }
+                done(this, ended, cx);
+            },
+        );
     }
 
-    /// The open graph's keys sealed for a share link, with the secret the link carries; `None` for
-    /// a graph that holds no keys.
-    fn link_keys(&self) -> Result<Option<(kastalia_crypto::Key, Vec<u8>)>, String> {
-        let store = self.workspace.store();
-        let keys = kastalia_engine::sync::sealed::keys_from_store(store.graph_keys().map_err(|error| error.to_string())?);
-        if keys.is_empty() {
-            return Ok(None);
-        }
-        kastalia_engine::sync::sealed::link_keys(store.graph_id(), &keys).map(Some).map_err(|error| error.to_string())
-    }
-
-    fn share_link_ready(&mut self, link: String, cx: &mut Context<Self>) {
-        self.forget_server_list();
-        crate::clipboard::copy(crate::clipboard::Copy::Text(link.clone()), cx).ok();
-        let keyed = link.contains('#');
-        self.share.last_link = Some(link);
-        self.share.error = None;
-        // A Link Carrying the Graph's Key Opens It for Whoever Holds It, So It Says So.
-        self.inform(match keyed {
-            true => "Share link copied. Anyone with it can read the graph, so send it privately.",
-            false => "Share link copied.",
+    /// Makes a share link for the open graph and copies it.
+    fn create_share_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let made = self.share_target().and_then(|target| {
+            let Some(target) = target else { return Ok(None) };
+            let public = target.public.ok_or("Still getting online. Try again in a moment.")?;
+            crate::policy::get().server(&public)?;
+            let secret = LinkSecret::generate(target.session.identity.keys.account).map_err(|error| error.to_string())?;
+            Ok(Some(ShareLink { url: public, secret }))
+        });
+        let link = match made {
+            Ok(Some(link)) => link,
+            Ok(None) => return,
+            Err(error) => {
+                self.share.attempt.error = Some(error);
+                return cx.notify();
+            }
+        };
+        let lasts = i64::from(self.share.days) * DAY.as_millis() as i64;
+        let change = Change {
+            new_link: Some(NewLink {
+                secret: link.secret.clone(),
+                role: self.share.role,
+                expires_at: now() as i64 * 1000 + lasts,
+                uses: self.share.single_use.then_some(1),
+            }),
+            ..Change::default()
+        };
+        self.ask_sharing(Some(change), window, cx, move |this, _, cx| {
+            let link = link.to_string();
+            crate::clipboard::copy(crate::clipboard::Copy::Text(link.clone()), cx).ok();
+            this.share.last_link = Some(link);
+            // The Link Carries What Opens the Graph, So Whoever Holds It Can Read It.
+            this.inform("Share link copied. Anyone with it can read the graph, so send it privately.");
         });
     }
 
-    /// Stops sharing the open graph with `account`.
-    fn remove_person(&mut self, account: String, cx: &mut Context<Self>) {
-        match self.share_target() {
-            Ok(None) => {}
-            Ok(Some(Target { url, token, account: me, graph, .. })) => {
-                let gone = account.clone();
-                let identity = self.stored_identity(&url, &me);
-                let call = move |mut client: Client| async move {
-                    let graph = kastalia_domain::NodeId::parse(&graph).ok_or("This graph has no valid id.")?;
-                    let removed = kastalia_engine::sync::sealed::remove_member(&mut client, identity.as_deref(), graph, &account).await;
-                    removed.map_err(|error| error.to_string())
-                };
-                self.remote_call(
-                    (url, token),
-                    call,
-                    move |this, removed, _| {
-                        this.share.people.retain(|person| person.account != gone);
-                        this.forget_server_list();
-                        this.inform(crate::connect::removed_text(removed));
-                    },
-                    cx,
-                );
-            }
-            Err(error) => self.share.error = Some(error),
+    /// Stops sharing the open graph with `account`, on the second press of Remove.
+    fn remove_person(&mut self, account: String, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.arm_share(&account, cx) {
+            return;
         }
+        let name = name.to_owned();
+        let change = Change {
+            remove: vec![account],
+            ..Change::default()
+        };
+        self.ask_sharing(Some(change), window, cx, move |this, ended, _| {
+            this.inform(match ended {
+                0 => format!("Removed {name}. The graph has a new key, so nothing new reaches them."),
+                _ => format!("Removed {name} and ended the share link they joined with. The graph has a new key."),
+            });
+        });
+    }
+
+    fn end_share_link(&mut self, link: String, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.arm_share(&link, cx) {
+            return;
+        }
+        let change = Change {
+            end_links: vec![link],
+            ..Change::default()
+        };
+        self.ask_sharing(Some(change), window, cx, |this, _, _| {
+            this.share.last_link = None;
+            this.inform("The share link no longer works.");
+        });
+    }
+
+    /// Whether `id`'s button was pressed before; the first press only asks for the second.
+    fn arm_share(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        let armed = self.share.arming.as_deref() == Some(id);
+        self.share.arming = (!armed).then(|| id.to_owned());
         cx.notify();
+        armed
+    }
+
+    fn set_person_role(&mut self, account: String, role: Role, window: &mut Window, cx: &mut Context<Self>) {
+        let change = Change {
+            roles: vec![(account, role)],
+            ..Change::default()
+        };
+        self.ask_sharing(Some(change), window, cx, |_, _, _| {});
+    }
+
+    /// Trusts someone's new keys once the person compared the number with them.
+    fn confirm_person(&mut self, account: String, window: &mut Window, cx: &mut Context<Self>) {
+        let change = Change {
+            confirm: vec![account],
+            ..Change::default()
+        };
+        self.ask_sharing(Some(change), window, cx, |_, _, _| {});
+    }
+
+    /// Trusts the new keys of the graph's owner once the person compared the number with them.
+    fn confirm_owner(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Ok(Some(Target { session, graph, .. })) = self.share_target() else { return };
+        let link = self.peers.link_of(&session.url, &session.account);
+        let pin = link.and_then(|link| self.workspace.store().pin(link).ok().flatten()).and_then(|pin| Pin::from_bytes(&pin));
+        let trusting = async move { sharing::trust_owner(&session.address(), &session.identity, &graph, pin.as_ref()).await };
+        self.attempt(
+            |this| &mut this.share.attempt,
+            trusting,
+            window,
+            cx,
+            move |this, pin, window, cx| {
+                if let Some(link) = link
+                    && let Err(error) = this.workspace.store_mut().set_pin(link, &pin.to_bytes())
+                {
+                    this.share.attempt.error = Some(error.to_string());
+                    return;
+                }
+                this.share.owner_number = None;
+                this.connect_peers(window, cx);
+                this.load_people(window, cx);
+            },
+        );
     }
 
     fn render_share(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -341,8 +369,6 @@ impl Outliner {
             return self.render_share_intro(cx).into_any_element();
         }
         let share = &self.share;
-        let online = !local || self.peers.tunnel_url().is_some();
-        let here: Vec<String> = self.peers.here.iter().filter(|presence| presence.online).map(|presence| presence.name.clone()).collect();
         let caption = match &remote {
             Some(remote) => format!("On {} as {}.", remote.url, remote.who()),
             None => {
@@ -353,18 +379,8 @@ impl Outliner {
                 )
             }
         };
-        let role_button = |id: &'static str, role: Role, selected: bool| {
-            Button::new(id).label(role_title(role)).small().outline().selected(selected).on_click(cx.listener(move |this, _, _, cx| {
-                this.share.role = role;
-                cx.notify();
-            }))
-        };
-        let create_label = match (online, share.busy) {
-            (false, _) => "Getting Online…",
-            (true, true) => "Working…",
-            (true, false) => "Create Link",
-        };
-        v_stack()
+        let error = share.attempt.error.clone();
+        let body = v_stack()
             .gap_2()
             .text_size(ui(14.))
             .child(div().text_size(ui(13.)).text_color(palette.muted).child(caption))
@@ -377,41 +393,151 @@ impl Outliner {
                         .small()
                         .outline()
                         .selected(remote.as_ref() == Some(r))
-                        .disabled(share.busy)
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .disabled(share.attempt.busy)
+                        .on_click(cx.listener(move |this, _, window, cx| {
                             this.share = ShareForm {
                                 selected: Some(key.clone()),
+                                attempt: std::mem::take(&mut this.share.attempt),
                                 ..ShareForm::default()
                             };
-                            this.load_people(cx);
-                            cx.notify();
+                            this.load_people(window, cx);
                         }))
                 }))
             })
-            // People
+            .children(share.owner_number.clone().map(|number| self.render_check("the graph's owner", number, None, cx)))
             .child(div().pt_1().child(label("People", &palette)))
-            .child(person_row(&format!("{} (You)", self.display_name()), Role::Owner, false, &palette))
-            .children(share.people.iter().map(|person| {
-                let account = person.account.clone();
-                h_stack().gap_2().child(person_row(&person.name, person.role, here.contains(&person.name), &palette).flex_1()).child(
-                    Button::new(SharedString::from(format!("remove-{account}")))
-                        .label("Remove")
+            .child(self.render_people(&cx.entity()))
+            .children(share.people.iter().filter_map(|person| {
+                let number = person.unconfirmed.clone().filter(|_| share.mine == Some(Role::Owner))?;
+                Some(self.render_check(&person.name, number, Some(person.account.clone()), cx))
+            }));
+        let body = match share.mine {
+            Some(Role::Owner) => self.render_new_link(body, local, cx),
+            Some(_) => body.child(div().text_size(ui(13.)).text_color(palette.muted).child("Only the graph's owner can share it.")),
+            None => body,
+        };
+        body.when(local, |stack| {
+            stack.child(
+                h_stack().pt_2().gap_2().child(div().flex_1()).child(
+                    Button::new("share-stop")
+                        .label("Stop Sharing")
                         .small()
                         .ghost()
-                        .on_click(cx.listener(move |this, _, _, cx| this.remove_person(account.clone(), cx))),
-                )
-            }))
-            .when(share.listed && share.people.is_empty(), |stack| {
-                stack.child(div().text_size(ui(13.)).text_color(palette.muted).child("Nobody else has access."))
+                        .on_click(cx.listener(|this, _, _, cx| this.stop_sharing(cx))),
+                ),
+            )
+        })
+        .when_some(error, |stack, error| stack.child(div().text_size(ui(13.)).text_color(palette.danger).child(error)))
+        .into_any_element()
+    }
+
+    /// Everyone who may open the graph, with their roles, which its owner can change.
+    fn render_people(&self, entity: &Entity<Self>) -> impl IntoElement + use<> {
+        let share = &self.share;
+        let (people, busy, arming) = (Rc::clone(&share.people), share.attempt.busy, share.arming.clone());
+        let owner = share.mine == Some(Role::Owner);
+        let here: Vec<String> = self.peers.here.iter().filter(|presence| presence.online).map(|presence| presence.name.clone()).collect();
+        let (palette, outliner) = (self.palette, entity.downgrade());
+        LongList::new("share-people", people.len(), LIST_ROW, move |range, _, _| {
+            range
+                .map(|index| {
+                    let person = &people[index];
+                    let present = !person.you && here.contains(&person.name);
+                    let row = ListRow::new(index, if person.you { format!("{} (You)", person.name) } else { person.name.clone() })
+                        .leading(icon("user", if present { palette.accent } else { palette.muted }, 14.));
+                    let row = if present { row.badge("Here Now") } else { row };
+                    match owner && !person.you {
+                        true => person_controls(row, index, person, busy, arming.as_deref(), &outliner),
+                        false => row.trailing(role_text(person.role, palette.muted)).into_any_element(),
+                    }
+                })
+                .collect()
+        })
+        .visible(VISIBLE_PEOPLE)
+        .empty(if busy { "Loading…" } else { "Nobody to show." })
+    }
+
+    /// Asks the person to compare a number with someone whose keys changed without their Recovery
+    /// Phrase: `account` on the graph, or its owner when there is none.
+    fn render_check(&self, name: &str, number: String, account: Option<String>, cx: &mut Context<Self>) -> AnyElement {
+        let palette = self.palette;
+        let id = SharedString::from(format!("share-check-{}", account.as_deref().unwrap_or("owner")));
+        v_stack()
+            .gap_1()
+            .p_3()
+            .rounded_md()
+            .border_1()
+            .border_color(palette.danger)
+            .child(div().child(format!(
+                "The keys of {name} changed without their Recovery Phrase. Call them, and compare this number with the one in their Settings > Server."
+            )))
+            .child(
+                h_stack()
+                    .gap_2()
+                    .child(div().flex_1().font_family(mono_family()).child(number))
+                    .child(Button::new(id).label("It Matches").small().outline().disabled(self.share.attempt.busy).on_click(cx.listener(
+                        move |this, _, window, cx| match account.clone() {
+                            Some(account) => this.confirm_person(account, window, cx),
+                            None => this.confirm_owner(window, cx),
+                        },
+                    ))),
+            )
+            .into_any_element()
+    }
+
+    /// The open share links and the fields of the next one.
+    fn render_new_link(&self, body: gpui_kit::Div, local: bool, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let palette = self.palette;
+        let share = &self.share;
+        let online = !local || self.peers.tunnel_url().is_some();
+        let links = {
+            let (links, busy, arming) = (Rc::clone(&share.links), share.attempt.busy, share.arming.clone());
+            let (now, outliner) = (now(), cx.entity().downgrade());
+            LongList::new("share-links", links.len(), LIST_ROW, move |range, _, _| {
+                range
+                    .map(|index| {
+                        let link = &links[index];
+                        let armed = arming.as_deref() == Some(link.id.as_str());
+                        let (outliner, id) = (outliner.clone(), link.id.clone());
+                        let end = Button::new(("share-link-end", index))
+                            .label(if armed { "Confirm End Link" } else { "End Link" })
+                            .small()
+                            .disabled(busy)
+                            .on_click(move |_, window, cx| {
+                                let id = id.clone();
+                                outliner.update(cx, |this, cx| this.end_share_link(id, window, cx)).ok();
+                            });
+                        let made = crate::updates::ago(now, crate::server_settings::ms(link.created_at));
+                        ListRow::new(index, format!("Made {made}"))
+                            .detail(link_detail(now, link))
+                            .trailing(if armed { end.danger() } else { end.ghost() })
+                            .into_any_element()
+                    })
+                    .collect()
             })
-            // Link
-            .child(div().pt_2().child(label("Share Link", &palette)))
+            .visible(VISIBLE_LINKS)
+        };
+        let role_button = |id: &'static str, role: Role| {
+            Button::new(id).label(role_name(role)).small().outline().selected(share.role == role).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.share.role = role;
+                    cx.notify();
+                },
+            ))
+        };
+        let create_label = match (online, share.attempt.busy) {
+            (false, _) => "Getting Online…",
+            (true, true) => "Working…",
+            (true, false) => "Create Link",
+        };
+        body.when(!share.links.is_empty(), |stack| stack.child(div().pt_2().child(label("Open Share Links", &palette))).child(links))
+            .child(div().pt_2().child(label("New Share Link", &palette)))
             .child(
                 h_stack()
                     .gap_2()
                     .child(div().w(px(64.)).text_color(palette.muted).child("Role"))
-                    .child(role_button("share-editor", Role::Editor, share.role == Role::Editor))
-                    .child(role_button("share-viewer", Role::Viewer, share.role == Role::Viewer)),
+                    .child(role_button("share-editor", Role::Editor))
+                    .child(role_button("share-viewer", Role::Viewer)),
             )
             .child(h_stack().gap_2().child(div().w(px(64.)).text_color(palette.muted).child("Expires")).children(
                 [("share-1", "1 Day", 1), ("share-7", "7 Days", LINK_DAYS), ("share-30", "30 Days", 30)].map(|(id, caption, days)| {
@@ -438,8 +564,8 @@ impl Outliner {
                             .label(create_label)
                             .small()
                             .primary()
-                            .disabled(!online || share.busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.create_share_link(cx))),
+                            .disabled(!online || share.attempt.busy)
+                            .on_click(cx.listener(|this, _, window, cx| this.create_share_link(window, cx))),
                     ),
             )
             .child(div().text_size(ui(13.)).text_color(palette.muted).child("People open the link with File > Add Server…"))
@@ -455,19 +581,6 @@ impl Outliner {
                         }))),
                 )
             })
-            .when(local, |stack| {
-                stack.child(
-                    h_stack().pt_2().gap_2().child(div().flex_1()).child(
-                        Button::new("share-stop")
-                            .label("Stop Sharing")
-                            .small()
-                            .ghost()
-                            .on_click(cx.listener(|this, _, _, cx| this.stop_sharing(cx))),
-                    ),
-                )
-            })
-            .when_some(share.error.clone(), |stack, error| stack.child(div().text_size(ui(13.)).text_color(palette.danger).child(error)))
-            .into_any_element()
     }
 
     /// A local graph nobody shares yet: share it from this device, or move it to a server.
@@ -483,7 +596,7 @@ impl Outliner {
                 h_stack()
                     .gap_2()
                     .justify_end()
-                    .child(Button::new("share-publish").label("Publish to Server").small().ghost().on_click(cx.listener(
+                    .child(Button::new("share-publish").label("Publish to Server…").small().ghost().on_click(cx.listener(
                         |this, _, window, cx| {
                             window.close_dialog(cx);
                             let name = this.graph_name.clone();
@@ -498,7 +611,7 @@ impl Outliner {
                             .on_click(cx.listener(|this, _, window, cx| this.share_from_this_pc(window, cx))),
                     ),
             )
-            .when_some(self.share.error.clone(), |stack, error| {
+            .when_some(self.share.attempt.error.clone(), |stack, error| {
                 stack.child(div().text_size(ui(13.)).text_color(palette.danger).child(error))
             })
     }
@@ -506,22 +619,39 @@ impl Outliner {
 
 /* === Private Functions === */
 
-fn role_title(role: Role) -> &'static str {
-    match role {
-        Role::Owner => "Owner",
-        Role::Editor => "Editor",
-        Role::Viewer => "Viewer",
-    }
+fn role_text(role: Role, color: gpui_kit::Hsla) -> gpui_kit::Div {
+    div().text_size(ui(13.)).text_color(color).child(role_name(role))
 }
 
-fn person_row(name: &str, role: Role, here: bool, palette: &crate::theme::Palette) -> gpui_kit::Div {
-    let name = match here {
-        true => format!("{name} · Here Now"),
-        false => name.to_owned(),
+/// The end of someone's row for the graph's owner: a menu with their role, and Remove.
+fn person_controls(
+    row: ListRow, index: usize, person: &Person, busy: bool, arming: Option<&str>, outliner: &WeakEntity<Outliner>,
+) -> AnyElement {
+    let role = {
+        let (outliner, account, current) = (outliner.clone(), person.account.clone(), person.role);
+        Button::new(("share-role", index)).label(role_name(current)).small().ghost().dropdown_caret(true).disabled(busy).dropdown_menu(
+            move |menu, _, _| {
+                [Role::Editor, Role::Viewer].into_iter().fold(menu, |menu, role| {
+                    let (outliner, account) = (outliner.clone(), account.clone());
+                    menu.item(PopupMenuItem::new(role_name(role)).checked(role == current).on_click(
+                        move |_, window: &mut Window, cx: &mut App| {
+                            let account = account.clone();
+                            outliner.update(cx, |this, cx| this.set_person_role(account, role, window, cx)).ok();
+                        },
+                    ))
+                })
+            },
+        )
     };
-    h_stack()
-        .gap_2()
-        .child(icon("user", if here { palette.accent } else { palette.muted }, 14.))
-        .child(div().flex_1().min_w_0().truncate().child(name))
-        .child(div().text_size(ui(13.)).font_weight(FontWeight::MEDIUM).text_color(palette.muted).child(role_title(role)))
+    let armed = arming == Some(person.account.as_str());
+    let remove = {
+        let (outliner, account, name) = (outliner.clone(), person.account.clone(), person.name.clone());
+        Button::new(("share-remove", index)).label(if armed { "Confirm Remove" } else { "Remove" }).small().disabled(busy).on_click(
+            move |_, window, cx| {
+                let account = account.clone();
+                outliner.update(cx, |this, cx| this.remove_person(account, &name, window, cx)).ok();
+            },
+        )
+    };
+    row.trailing(role).trailing(if armed { remove.danger() } else { remove.ghost() }).into_any_element()
 }

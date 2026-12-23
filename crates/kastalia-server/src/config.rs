@@ -53,8 +53,17 @@ pub struct Config {
     /// The name devices show for this server, such as "Dana's Kastalia".
     pub name: String,
 
-    /// A one-time code that creates the first operator, instead of one printed at start, or signs
-    /// back in as the owner of a server that has one.
+    /// A short readable name, such as "dana-notes", and what the server is for; empty when unset.
+    pub identifier: String,
+    pub description: String,
+
+    /// The server's public address, such as `https://notes.example.com`. Signing in with a Recovery
+    /// Phrase names the address the device connected to; without this setting, the server compares
+    /// it with the `Host` of the request.
+    pub url: Option<String>,
+
+    /// A one-time code that creates the first operator, instead of one printed at start, or
+    /// a new owner of a server that has one.
     pub owner_code: Option<String>,
 
     /// The ids of accounts that operate the server for as long as they are listed.
@@ -77,9 +86,20 @@ pub struct Config {
 struct File {
     address: Option<String>,
     server_name: Option<String>,
+    server: ServerFile,
     owner_code: Option<String>,
     admins: Vec<String>,
     backup: BackupFile,
+}
+
+/// The `[server]` table of `config.toml`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct ServerFile {
+    identifier: Option<String>,
+    label: Option<String>,
+    description: Option<String>,
+    url: Option<String>,
 }
 
 /// The `[backup]` table of `config.toml`.
@@ -97,7 +117,9 @@ struct BackupFile {
 impl Config {
     /// Settings from `KASTALIA_DATA` (default `./data`), the `config.toml` in it and the
     /// environment: `KASTALIA_ADDRESS` (default `0.0.0.0:$PORT`, or port 8080),
-    /// `KASTALIA_SERVER_NAME`, `KASTALIA_OWNER_CODE`, `KASTALIA_ADMINS` and the backup settings
+    /// `KASTALIA_SERVER_LABEL` (or its earlier name `KASTALIA_SERVER_NAME`),
+    /// `KASTALIA_SERVER_IDENTIFIER`, `KASTALIA_SERVER_DESCRIPTION`, `KASTALIA_SERVER_URL`,
+    /// `KASTALIA_OWNER_CODE`, `KASTALIA_ADMINS` and the backup settings
     /// `KASTALIA_BACKUP_RECIPIENTS`, `KASTALIA_BACKUP_TARGET`, `KASTALIA_BACKUP_INTERVAL` and
     /// `KASTALIA_BACKUP_KEEP`.
     pub fn from_env() -> Result<Self, String> {
@@ -138,7 +160,14 @@ impl Config {
             library: data.join("graphs"),
             data,
             address,
-            name: get("KASTALIA_SERVER_NAME").or(file.server_name).unwrap_or_else(|| "Kastalia Server".to_owned()),
+            name: get("KASTALIA_SERVER_LABEL")
+                .or_else(|| get("KASTALIA_SERVER_NAME"))
+                .or(file.server.label)
+                .or(file.server_name)
+                .unwrap_or_else(|| "Kastalia Server".to_owned()),
+            identifier: get("KASTALIA_SERVER_IDENTIFIER").or(file.server.identifier).unwrap_or_default(),
+            description: get("KASTALIA_SERVER_DESCRIPTION").or(file.server.description).unwrap_or_default(),
+            url: get("KASTALIA_SERVER_URL").or(file.server.url),
             owner_code,
             admins,
             device_idle: Duration::from_secs(90 * 24 * 60 * 60),
@@ -155,6 +184,9 @@ impl Config {
             library: PathBuf::new(),
             address: SocketAddr::from(([127, 0, 0, 1], 0)),
             name: name.to_owned(),
+            identifier: String::new(),
+            description: String::new(),
+            url: None,
             owner_code: None,
             admins: Vec::new(),
             device_idle: Duration::from_secs(90 * 24 * 60 * 60),
@@ -176,6 +208,9 @@ impl Config {
             data,
             address: SocketAddr::from(([127, 0, 0, 1], 0)),
             name: "Test Server".to_owned(),
+            identifier: String::new(),
+            description: String::new(),
+            url: None,
             owner_code: None,
             admins: Vec::new(),
             device_idle: Duration::from_secs(90 * 24 * 60 * 60),
@@ -207,8 +242,14 @@ fn backup_settings(
     }
     let recipients = recipients
         .iter()
-        .map(|text| {
-            BackupRecipient::decode(text).map_err(|_| format!("the backup recipient {text:?} is not a kastalia-backup-public- key"))
+        .map(|item| {
+            // A Post-Quantum Key Is About 2,000 Characters, so It May Come From a File.
+            let text = match std::fs::read_to_string(item) {
+                Ok(text) => text,
+                Err(_) => item.clone(),
+            };
+            BackupRecipient::decode(&text)
+                .map_err(|_| format!("the backup recipient {item:?} is neither a kastalia-backup-public- key nor a file with one"))
         })
         .collect::<Result<Vec<_>, _>>()?;
     let target = match target {
@@ -267,6 +308,12 @@ mod tests {
         let variables = [("KASTALIA_SERVER_NAME", "Env"), ("KASTALIA_ADMINS", "two, three,")];
         let env = resolve(data.path(), &variables).unwrap();
         assert_eq!((env.name.as_str(), env.admins), ("Env", vec!["two".to_owned(), "three".to_owned()]));
+
+        let text = "server_name = \"Old\"\n[server]\nlabel = \"Notes\"\nidentifier = \"dana-notes\"\nurl = \"https://notes.example.com\"\n";
+        std::fs::write(data.path().join(FILE), text).unwrap();
+        let table = resolve(data.path(), &[("KASTALIA_SERVER_DESCRIPTION", "Our notes")]).unwrap();
+        assert_eq!((table.name.as_str(), table.identifier.as_str(), table.description.as_str()), ("Notes", "dana-notes", "Our notes"));
+        assert_eq!(table.url.as_deref(), Some("https://notes.example.com"));
     }
 
     #[test]

@@ -18,23 +18,26 @@
 
 /* === Modules === */
 
+pub mod account;
 pub mod convert;
 pub mod links;
 pub mod replica;
 pub mod sealed;
 pub mod service;
+pub mod sharing;
 
 /* === Re-Exports === */
 
+pub use account::{Identity, reason, server_url};
 pub use kastalia_storage::Role;
 pub use kastalia_transport::web::ServerAddress;
-pub use links::{Destination, ServerGraph, all_graphs, follow_all, graphs_on};
+pub use links::{Destination, follow_all, pin_at, unsent};
 pub use replica::{
-    FollowState, Joined, Replica, ReplicaOptions, Stats, Status, follow_state, join_server, join_server_with_keys, publishable,
-    publishable_at, set_follow_state,
+    FollowState, Joined, Replica, ReplicaOptions, Stats, Status, follow_state, join_server, publishable, publishable_at, set_follow_state,
 };
-pub use sealed::{Identity, Sealer};
+pub use sealed::Sealer;
 pub use service::{Caller, Gate, HostService, Hosted, Presence};
+pub use sharing::{ServerGraph, ShareLink, all_graphs, graphs_on};
 
 /* === Constants === */
 

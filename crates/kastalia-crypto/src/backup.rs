@@ -11,13 +11,14 @@
 // stolen server or bucket cannot read old backups; the operator keeps the secret offline and
 // passes it only to a restore.
 //
-// Each archive gets a random key, sealed to every recipient with [`crate::seal::seal_to`], and its
+// Each archive gets a random key, sealed to every recipient with [`ExchangePublic::seal`], and its
 // bytes are sealed in chunks like a blob, so archives of any size stream with fixed memory.
 //
-// Format, version 1: `"KBK1" | recipient count (1) | per recipient: length (2, big-endian) |
+// Format, version 2: `"KBK2" | recipient count (1) | per recipient: length (2, big-endian) |
 // sealed archive key | blob-format chunks (see [`crate::blob`])`.
 //
-// Keys print as `kastalia-backup-public-<base32>` and `KASTALIA-BACKUP-SECRET-<base32>`.
+// Keys print as `kastalia-backup-public-<base32>`, about 2,000 characters, and
+// `KASTALIA-BACKUP-SECRET-<base32>`.
 
 /* === Imports === */
 
@@ -26,25 +27,24 @@ use std::io::{Read, Write};
 
 // Local Imports
 use crate::blob::{self, BlobKey};
-use crate::key::KEY_LEN;
-use crate::{Error, Key, Result};
+use crate::seal::{ExchangePublic, ExchangeSecret};
+use crate::{Error, Key, Result, base32};
 
 /* === Constants === */
 
-const MAGIC: &[u8; 4] = b"KBK1";
-const CONTEXT: &[u8] = b"kastalia backup v1";
+const MAGIC: &[u8; 4] = b"KBK2";
+const CONTEXT: &[u8] = b"kastalia backup v2";
 const PUBLIC_PREFIX: &str = "kastalia-backup-public-";
 const SECRET_PREFIX: &str = "KASTALIA-BACKUP-SECRET-";
-const BASE32: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
 
 /* === Structs === */
 
-/// An operator's backup secret: an X25519 private key.
+/// An operator's backup secret: the seed of an X-Wing private key.
 pub struct BackupSecret(Key);
 
 /// The public half, which the server's settings list as a recipient.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BackupRecipient([u8; KEY_LEN]);
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BackupRecipient(ExchangePublic);
 
 /* === Implementations === */
 
@@ -54,33 +54,33 @@ impl BackupSecret {
     }
 
     pub fn recipient(&self) -> BackupRecipient {
-        BackupRecipient(x25519_dalek::PublicKey::from(&self.private()).to_bytes())
+        BackupRecipient(self.private().public())
     }
 
-    fn private(&self) -> x25519_dalek::StaticSecret {
-        x25519_dalek::StaticSecret::from(*self.0.as_bytes())
+    fn private(&self) -> ExchangeSecret {
+        ExchangeSecret::from_seed(&self.0)
     }
 
     /// The secret as text, for the operator to keep.
     pub fn encode(&self) -> String {
-        format!("{SECRET_PREFIX}{}", base32(self.0.as_bytes()).to_uppercase())
+        format!("{SECRET_PREFIX}{}", base32::encode(self.0.as_bytes()).to_uppercase())
     }
 
     pub fn decode(text: &str) -> Result<Self> {
         let body = text.trim().strip_prefix(SECRET_PREFIX).ok_or(Error::Format("backup secret"))?;
-        Ok(Self(Key::from_slice(&unbase32(&body.to_lowercase()).ok_or(Error::Format("backup secret"))?)?))
+        Ok(Self(Key::from_slice(&base32::decode(&body.to_lowercase()).ok_or(Error::Format("backup secret"))?)?))
     }
 }
 
 impl BackupRecipient {
     pub fn encode(&self) -> String {
-        format!("{PUBLIC_PREFIX}{}", base32(&self.0))
+        format!("{PUBLIC_PREFIX}{}", base32::encode(self.0.as_bytes()))
     }
 
     pub fn decode(text: &str) -> Result<Self> {
         let body = text.trim().strip_prefix(PUBLIC_PREFIX).ok_or(Error::Format("backup recipient"))?;
-        let bytes = unbase32(body).ok_or(Error::Format("backup recipient"))?;
-        Ok(Self(bytes.try_into().map_err(|_| Error::Format("backup recipient"))?))
+        let bytes = base32::decode(body).ok_or(Error::Format("backup recipient"))?;
+        Ok(Self(ExchangePublic::from_slice(&bytes).map_err(|_| Error::Format("backup recipient"))?))
     }
 }
 
@@ -95,7 +95,7 @@ pub fn seal_stream(recipients: &[BackupRecipient], reader: impl Read, mut writer
     let mut header = MAGIC.to_vec();
     header.push(recipients.len() as u8);
     for recipient in recipients {
-        let sealed = crate::seal::seal_to(&recipient.0, key.as_bytes(), CONTEXT)?;
+        let sealed = recipient.0.seal(key.as_bytes(), CONTEXT)?;
         header.extend_from_slice(&(sealed.len() as u16).to_be_bytes());
         header.extend_from_slice(&sealed);
     }
@@ -118,43 +118,9 @@ pub fn open_stream(secret: &BackupSecret, mut reader: impl Read, writer: impl Wr
         let mut sealed = vec![0; usize::from(u16::from_be_bytes(length))];
         reader.read_exact(&mut sealed).map_err(|_| Error::Format("backup"))?;
         if key.is_none() {
-            key = crate::seal::open_with(&private, &sealed, CONTEXT).ok();
+            key = private.open(&sealed, CONTEXT).ok();
         }
     }
     let key = Key::from_slice(&key.ok_or(Error::Open)?)?;
     blob::open_stream(&BlobKey::from_key(&key)?, reader, writer)
-}
-
-/* === Private Functions === */
-
-fn base32(bytes: &[u8]) -> String {
-    let mut out = String::new();
-    let (mut buffer, mut bits) = (0u32, 0u32);
-    for byte in bytes {
-        buffer = (buffer << 8) | u32::from(*byte);
-        bits += 8;
-        while bits >= 5 {
-            bits -= 5;
-            out.push(BASE32[((buffer >> bits) & 31) as usize] as char);
-        }
-    }
-    if bits > 0 {
-        out.push(BASE32[((buffer << (5 - bits)) & 31) as usize] as char);
-    }
-    out
-}
-
-fn unbase32(text: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    let (mut buffer, mut bits) = (0u32, 0u32);
-    for character in text.bytes() {
-        let value = BASE32.iter().position(|candidate| *candidate == character)? as u32;
-        buffer = (buffer << 5) | value;
-        bits += 5;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((buffer >> bits) as u8);
-        }
-    }
-    Some(out)
 }

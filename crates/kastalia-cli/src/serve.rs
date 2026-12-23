@@ -38,7 +38,7 @@ Prints the address and writes graph.db.endpoint beside the graph, where the SDKs
 with Ctrl+C. The app already serves the graph it has open, so this is for graphs that are not.
 
 A graph that syncs with a server keeps syncing while it is served. One that is only on a server this
-device is signed in to is downloaded first, and kept.";
+device is logged in to is downloaded first, and kept.";
 
 /* === Structs === */
 
@@ -100,7 +100,7 @@ pub fn run(arguments: Arguments) -> Result<(), String> {
     let (host, thread) = Host::spawn(graph).map_err(|error| error.to_string())?;
     let host = host.exporting(crate::export::exporter()?);
     let destinations = match &target.registered {
-        Some(graph) if !arguments.no_sync && !arguments.read_only => servers.destinations(graph)?,
+        Some(graph) if !arguments.no_sync && !arguments.read_only => runtime.block_on(servers.destinations(graph))?,
         _ => Vec::new(),
     };
     let syncing = match &database {
@@ -145,7 +145,7 @@ async fn sync(host: &Host, database: &Path, destinations: &[Destination]) -> Res
     for (to, replica) in destinations.iter().zip(&replicas) {
         let server = to.name.clone();
         let Some(replica) = replica else {
-            tracing::warn!(server, "not syncing: this device is not signed in; sign in from the app");
+            tracing::warn!(server, "not syncing: this device is not logged in; use the app or `kastalia auth login`");
             continue;
         };
         let mut status = replica.status();
@@ -161,7 +161,7 @@ async fn sync(host: &Host, database: &Path, destinations: &[Destination]) -> Res
                     Status::Connecting => {}
                     Status::Online { .. } => tracing::info!(server, "syncing"),
                     Status::Waiting { reason, .. } | Status::Refused { reason } => tracing::warn!(server, reason, "not syncing"),
-                    Status::SignIn => tracing::warn!(server, "not syncing: sign in again from the app"),
+                    Status::SignIn => tracing::warn!(server, "not syncing: log in again, in the app or with `kastalia auth login`"),
                 }
             }
         });

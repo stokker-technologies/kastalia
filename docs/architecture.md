@@ -5,7 +5,7 @@ Kastalia is twenty-eight crates with dependencies pointing down the list, plus t
 | Crate | Owns |
 | --- | --- |
 | `kastalia-protocol` | Protobuf messages for the evolving parts of the format (property values and the change log), the gRPC graph service and plugin contracts |
-| `kastalia-crypto` | End-to-end encryption primitives: account, device and graph keys, sealed envelopes, chunked encrypted blobs, signatures and password unlock ([sync.md](sync.md#end-to-end-encryption)) |
+| `kastalia-crypto` | End-to-end encryption primitives: account, device and graph keys, the Recovery Phrase, the code exchange between devices, member lists, sealed envelopes, chunked encrypted blobs and signatures ([sync.md](sync.md#end-to-end-encryption)) |
 | `kastalia-domain` | The `Graph` of nodes, the inline markup parser and the `Edit` transaction |
 | `kastalia-storage` | The SQLite schema, its migrations and the `Store` that mirrors the graph |
 | `kastalia-blobs` | Content-addressed stores for attached files' bytes: a local folder, or an S3 bucket behind the `s3` feature |
@@ -26,7 +26,7 @@ Kastalia is twenty-eight crates with dependencies pointing down the list, plus t
 | `kastalia-transport` | Peer transport for graph sync over iroh |
 | `kastalia-engine` | The call-level `Graph` API over a workspace, the gRPC `GraphServer` and its host queue, and, with the `export` feature, exporting pages |
 | `kastalia-plugins` | Plugin manifests and, with the optional `runtime` feature, local packages, device grants and Harmos guests ([plugins](plugins.md)) |
-| `kastalia-server` | The sync server: accounts signed in with one-time codes, device tokens, and graphs hosted per account over gRPC and gRPC-Web ([server.md](server.md)) |
+| `kastalia-server` | The sync server: accounts whose keys stay on their devices, device tokens, signed member lists, and graphs hosted per account over gRPC and gRPC-Web ([server.md](server.md)) |
 | `kastalia-mcp` | MCP tools and page resources for agents, as a client of the graph service: stdio and streamable HTTP servers, and `AgentRoutes`, the `/mcp` route the app's embedded server mounts with a token per agent |
 | `kastalia-cli` | The `kastalia` command line: `serve`, `mcp`, `export`, `import` and `graphs`, and finding the graph a command names, on this device or on a server it is signed in to ([Command Line](cli.md)) |
 | `kastalia-update` | Self-update: the signed release feed, minisign checks while downloading, telling installs apart and replacing the app in place ([Updates](updates.md)) |
@@ -602,7 +602,11 @@ unchanged.
 | `pack` | The organization pack: finding the installed `organization/` folder, its label, organization, logos, icon, themes, fonts, radii and update policy, and the compiled-in fallback |
 | `menu` | The menu bar's commands; `Menus::add` extends a menu for later contributions such as plugins |
 | `keymap` | Binds named commands to keys from the shipped `keybindings/default.toml` and the user's `user.toml`; menus show the bound keys |
-| `share` | The Share dialog and `Sharing`, the client's view of a server's members and links; `Offline` stands in until the server exists |
+| `share` | The Share dialog: who may open the graph, their roles, and its links |
+| `sign_in` | The first screen and Add Server: setup codes, invites, share links, the code a new device shows and the Recovery Phrase |
+| `phrase` | Showing, saving, printing and typing a Recovery Phrase |
+| `account` | Dialogs about one account: adding and signing out devices, Report as Lost, a new phrase, logging out, deleting |
+| `connect` | The servers this device is signed in to, and copying their graphs here |
 | `clipboard` | Copies text, and images as PNG (with a bitmap on Windows for chat and office apps); `HoverTools` in `components` puts a Copy button on images and later on diagrams, code and math |
 | `graphs` | The Graphs view: registered graphs, opening and removing them, and their remotes |
 | `image_board` | An image file over the whole window in full screen, on the board diagrams and drawings use: Copy Image, Open, Download, Annotate and the view tools |

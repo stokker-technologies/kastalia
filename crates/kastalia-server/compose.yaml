@@ -24,7 +24,7 @@ services:
     ports:
       - "8080:8080"
     environment:
-      KASTALIA_SERVER_NAME: "Kastalia"
+      KASTALIA_SERVER_LABEL: "Kastalia"
       # KASTALIA_OWNER_CODE: "pick-a-long-random-code"   # signs in as the owner, once; change it to get back in
       # KASTALIA_ADMINS: "<account id>,<account id>"     # more accounts that operate the server
     volumes:

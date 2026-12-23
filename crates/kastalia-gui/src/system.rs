@@ -24,6 +24,10 @@ use std::path::{Path, PathBuf};
 
 /* === Constants === */
 
+/// Keeps a program the app starts from opening a console window.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 /* === Macros === */
 
 /* === Type Aliases === */
@@ -93,6 +97,31 @@ pub fn open(path: &Path) -> Opening {
         Ok(status) if status.success() => Opening::Done,
         Ok(_) => Opening::NoApp,
         Err(_) => Opening::Failed,
+    }
+}
+
+/// Sends `text` to the default printer without writing it to a file. This blocks, so call it only
+/// off the main thread.
+pub fn print(text: &str) -> Result<(), String> {
+    use std::process::{Command, Stdio};
+    let failed = |_| "This computer has no printer to use.".to_owned();
+    #[cfg(windows)]
+    let mut command = {
+        use std::os::windows::process::CommandExt as _;
+        let mut command = Command::new("powershell");
+        command.args(["-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference = 'Stop'; $input | Out-Printer"]);
+        command.creation_flags(CREATE_NO_WINDOW);
+        command
+    };
+    #[cfg(not(windows))]
+    let mut command = Command::new("lp");
+    let mut printing = command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(failed)?;
+    if let Some(mut input) = printing.stdin.take() {
+        std::io::Write::write_all(&mut input, text.as_bytes()).map_err(failed)?;
+    }
+    match printing.wait().map_err(failed)?.success() {
+        true => Ok(()),
+        false => Err("The printer did not take the page.".to_owned()),
     }
 }
 

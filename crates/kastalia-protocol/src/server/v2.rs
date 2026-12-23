@@ -3,83 +3,108 @@
 #[allow(clippy::all)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GetServerInfoRequest {}
-/// What the server is and how to sign in.
+/// What the server is.
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GetServerInfoResponse {
-    /// The deployment's name, such as "Dana's Notes".
+    /// The server's permanent id. A renamed or moved server keeps it.
     #[prost(string, tag = "1")]
-    pub name: ::prost::alloc::string::String,
-    /// The server's version, such as "0.1.5".
+    pub id: ::prost::alloc::string::String,
+    /// Its short readable name, such as "dana-notes"; empty when none is set.
     #[prost(string, tag = "2")]
+    pub identifier: ::prost::alloc::string::String,
+    /// Its name for people, such as "Dana's Notes".
+    #[prost(string, tag = "3")]
+    pub label: ::prost::alloc::string::String,
+    /// What it is for, in a sentence; empty when none is set.
+    #[prost(string, tag = "4")]
+    pub description: ::prost::alloc::string::String,
+    /// The server's version, such as "0.2.0".
+    #[prost(string, tag = "5")]
     pub version: ::prost::alloc::string::String,
-    /// The `kastalia.sync.v1` revision the server speaks.
-    #[prost(uint32, tag = "3")]
-    pub protocol: u32,
-    /// How people can sign in: "code" always, "oidc" when an issuer is configured.
-    #[prost(string, repeated, tag = "4")]
-    pub sign_in: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// Whether it runs inside the app on someone's device. Accounts there have no Recovery Phrase.
+    #[prost(bool, tag = "6")]
+    pub device: bool,
 }
-/// A code to trade for a device token.
+/// Asks what a code is for.
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct RedeemCodeRequest {
-    /// The code, as printed or shown; case, spaces and dashes do not matter.
+pub struct CheckCodeRequest {
+    /// The code as typed, or the code of a share link.
     #[prost(string, tag = "1")]
     pub code: ::prost::alloc::string::String,
-    /// The device's name, such as "Dana's Laptop".
-    #[prost(string, tag = "2")]
-    pub device_name: ::prost::alloc::string::String,
-    /// The person's name, for an account a share code creates; empty keeps the code's own name.
-    #[prost(string, tag = "3")]
-    pub name: ::prost::alloc::string::String,
 }
-/// The device the code signed in.
+/// What a code is for.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct CheckCodeResponse {
+    /// The code's kind.
+    #[prost(enumeration = "CodeKind", tag = "1")]
+    pub kind: i32,
+    /// For a share link: the graph it opens.
+    #[prost(message, optional, tag = "2")]
+    pub invitation: ::core::option::Option<Invitation>,
+}
+/// Makes an account.
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct RedeemCodeResponse {
-    /// The new device and its token.
+pub struct CreateAccountRequest {
+    /// The setup code, invite, or code of a share link.
+    #[prost(string, tag = "1")]
+    pub code: ::prost::alloc::string::String,
+    /// The account's id, 32 random hexadecimal digits the device chose.
+    #[prost(string, tag = "2")]
+    pub account: ::prost::alloc::string::String,
+    /// The account's public keys.
+    #[prost(message, optional, tag = "3")]
+    pub keys: ::core::option::Option<AccountKeys>,
+    /// The account key locked with the Recovery Phrase.
+    #[prost(bytes = "vec", tag = "4")]
+    pub locked_key: ::prost::alloc::vec::Vec<u8>,
+    /// The person's name, sealed for the account's own devices.
+    #[prost(bytes = "vec", tag = "5")]
+    pub sealed_profile: ::prost::alloc::vec::Vec<u8>,
+    /// The device to sign in.
+    #[prost(message, optional, tag = "6")]
+    pub device: ::core::option::Option<NewDevice>,
+    /// For a share link: joins its graph in the same step.
+    #[prost(message, optional, tag = "7")]
+    pub join: ::core::option::Option<Join>,
+}
+/// The new account's first device.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CreateAccountResponse {
+    /// The device's token and account.
     #[prost(message, optional, tag = "1")]
     pub signed_in: ::core::option::Option<SignedIn>,
-    /// For a share code: the graph it joined.
-    #[prost(string, tag = "2")]
-    pub graph: ::prost::alloc::string::String,
-    /// For a share code: the graph keys its link carries, sealed under the link's secret.
-    #[prost(bytes = "vec", tag = "3")]
-    pub sealed_keys: ::prost::alloc::vec::Vec<u8>,
 }
-/// Starts a sign-in approved elsewhere.
+/// Starts a sign-in.
 #[allow(clippy::all)]
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct BeginSignInRequest {
-    /// The device's name, shown to the person who approves it.
-    #[prost(string, tag = "1")]
-    pub device_name: ::prost::alloc::string::String,
-    /// A one-time X25519 public key the approving device seals the account key to.
-    #[prost(bytes = "vec", tag = "2")]
-    pub request_key: ::prost::alloc::vec::Vec<u8>,
-}
-/// What the new device shows and polls with.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BeginSignInRequest {}
+/// A sign-in that waits.
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct BeginSignInResponse {
-    /// The secret the new device polls with.
+    /// The secret the device names the sign-in with.
     #[prost(string, tag = "1")]
     pub request: ::prost::alloc::string::String,
-    /// The short code a person types on a signed-in device, such as "WDJB-MJHT".
+    /// The four letters that find the device. It adds four of its own, which it never sends, and shows
+    /// both as one code.
     #[prost(string, tag = "2")]
-    pub user_code: ::prost::alloc::string::String,
-    /// Seconds until the request expires.
+    pub locator: ::prost::alloc::string::String,
+    /// Seconds until the sign-in expires.
     #[prost(uint32, tag = "3")]
     pub expires_in: u32,
     /// Seconds to wait between polls.
     #[prost(uint32, tag = "4")]
     pub interval: u32,
 }
-/// Polls a sign-in.
+/// Asks where a sign-in stands.
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct CompleteSignInRequest {
+pub struct PollSignInRequest {
     /// The secret `BeginSignIn` returned.
     #[prost(string, tag = "1")]
     pub request: ::prost::alloc::string::String,
@@ -87,39 +112,147 @@ pub struct CompleteSignInRequest {
 /// Where a sign-in stands.
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct CompleteSignInResponse {
-    /// Where the sign-in stands.
+pub struct PollSignInResponse {
+    /// Where it stands.
     #[prost(enumeration = "SignInState", tag = "1")]
     pub state: i32,
-    /// The new device and its token, once, when the state is approved.
-    #[prost(message, optional, tag = "2")]
-    pub signed_in: ::core::option::Option<SignedIn>,
-    /// The account key sealed to the request key, once, when the approving device sent it.
+    /// When asked: the approving device's share.
+    #[prost(bytes = "vec", tag = "2")]
+    pub share: ::prost::alloc::vec::Vec<u8>,
+    /// When granted: the account key sealed for this device by the approving one.
     #[prost(bytes = "vec", tag = "3")]
-    pub sealed_account_key: ::prost::alloc::vec::Vec<u8>,
+    pub grant: ::prost::alloc::vec::Vec<u8>,
 }
-/// Approves or denies a waiting sign-in.
+/// The waiting device's answer.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct AnswerSignInRequest {
+    /// The secret `BeginSignIn` returned.
+    #[prost(string, tag = "1")]
+    pub request: ::prost::alloc::string::String,
+    /// Its share, one-time key, sealed details and proof.
+    #[prost(bytes = "vec", tag = "2")]
+    pub answer: ::prost::alloc::vec::Vec<u8>,
+}
+/// The answer was passed on.
+#[allow(clippy::all)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct AnswerSignInResponse {}
+/// Proves the Recovery Phrase.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ProveSignInRequest {
+    /// The secret `BeginSignIn` returned.
+    #[prost(string, tag = "1")]
+    pub request: ::prost::alloc::string::String,
+    /// The fingerprint of the phrase's signing key on this server.
+    #[prost(bytes = "vec", tag = "2")]
+    pub key: ::prost::alloc::vec::Vec<u8>,
+    /// The address the device connected to, so a server cannot pass the proof on to another.
+    #[prost(string, tag = "3")]
+    pub address: ::prost::alloc::string::String,
+    /// The phrase's signature over the request and the address.
+    #[prost(bytes = "vec", tag = "4")]
+    pub signature: ::prost::alloc::vec::Vec<u8>,
+}
+/// What a proven phrase opens.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ProveSignInResponse {
+    /// The account's id.
+    #[prost(string, tag = "1")]
+    pub account: ::prost::alloc::string::String,
+    /// The account's public keys as they are now.
+    #[prost(message, optional, tag = "2")]
+    pub keys: ::core::option::Option<AccountKeys>,
+    /// The account key locked with this phrase. After a change that did not come from the phrase, the
+    /// old phrase still gets the old key for 7 days.
+    #[prost(bytes = "vec", tag = "3")]
+    pub locked_key: ::prost::alloc::vec::Vec<u8>,
+    /// The sealed profile.
+    #[prost(bytes = "vec", tag = "4")]
+    pub sealed_profile: ::prost::alloc::vec::Vec<u8>,
+    /// Whether the account's keys were changed without this phrase, which can take them back.
+    #[prost(bool, tag = "5")]
+    pub replaced: bool,
+    /// The signed changes of the account's keys, oldest first.
+    #[prost(bytes = "vec", repeated, tag = "6")]
+    pub changes: ::prost::alloc::vec::Vec<::prost::alloc::vec::Vec<u8>>,
+    /// The account's signed-in devices.
+    #[prost(message, repeated, tag = "7")]
+    pub devices: ::prost::alloc::vec::Vec<Device>,
+    /// The account's copies of its graph keys that the locked key opens.
+    #[prost(message, repeated, tag = "8")]
+    pub graph_keys: ::prost::alloc::vec::Vec<GraphKey>,
+    /// What the account's devices remember about graphs of others, which the locked key opens.
+    #[prost(message, repeated, tag = "9")]
+    pub pins: ::prost::alloc::vec::Vec<SealedPin>,
+}
+/// Enrolls the device.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct FinishSignInRequest {
+    /// The secret `BeginSignIn` returned.
+    #[prost(string, tag = "1")]
+    pub request: ::prost::alloc::string::String,
+    /// The device to sign in.
+    #[prost(message, optional, tag = "2")]
+    pub device: ::core::option::Option<NewDevice>,
+}
+/// The device is signed in.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct FinishSignInResponse {
+    /// The device's token and account.
+    #[prost(message, optional, tag = "1")]
+    pub signed_in: ::core::option::Option<SignedIn>,
+}
+/// Starts approving a waiting device.
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ApproveSignInRequest {
-    /// The code the waiting device shows.
+    /// The first half of the code the device shows. The second half is never sent.
     #[prost(string, tag = "1")]
-    pub user_code: ::prost::alloc::string::String,
-    /// Whether to approve it; false denies it.
-    #[prost(bool, tag = "2")]
-    pub approve: bool,
-    /// The account key sealed to the waiting device's request key, when approving.
-    #[prost(bytes = "vec", tag = "3")]
-    pub sealed_account_key: ::prost::alloc::vec::Vec<u8>,
+    pub locator: ::prost::alloc::string::String,
+    /// The approving device's share.
+    #[prost(bytes = "vec", tag = "2")]
+    pub share: ::prost::alloc::vec::Vec<u8>,
 }
-/// The sign-in that was approved or denied.
+/// The share was passed on.
+#[allow(clippy::all)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ApproveSignInResponse {}
+/// Asks for the waiting device's answer.
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct ApproveSignInResponse {
-    /// The name the waiting device gave.
+pub struct GetSignInAnswerRequest {
+    /// The first half of the code.
     #[prost(string, tag = "1")]
-    pub device_name: ::prost::alloc::string::String,
+    pub locator: ::prost::alloc::string::String,
 }
+/// The waiting device's answer.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GetSignInAnswerResponse {
+    /// The answer; empty while there is none.
+    #[prost(bytes = "vec", tag = "1")]
+    pub answer: ::prost::alloc::vec::Vec<u8>,
+}
+/// Decides about a waiting device.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DecideSignInRequest {
+    /// The first half of the code.
+    #[prost(string, tag = "1")]
+    pub locator: ::prost::alloc::string::String,
+    /// The account key sealed for the device; empty turns it away.
+    #[prost(bytes = "vec", tag = "2")]
+    pub grant: ::prost::alloc::vec::Vec<u8>,
+}
+/// The decision was passed on.
+#[allow(clippy::all)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DecideSignInResponse {}
 /// Asks for the caller's account.
 #[allow(clippy::all)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -128,55 +261,134 @@ pub struct WhoAmIRequest {}
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct WhoAmIResponse {
-    /// The caller's account.
+    /// The account.
     #[prost(message, optional, tag = "1")]
     pub account: ::core::option::Option<Account>,
     /// The calling device's id.
     #[prost(string, tag = "2")]
     pub device: ::prost::alloc::string::String,
+    /// The signed changes of the account's keys, oldest first.
+    #[prost(bytes = "vec", repeated, tag = "3")]
+    pub changes: ::prost::alloc::vec::Vec<::prost::alloc::vec::Vec<u8>>,
+    /// The account key sealed to the calling device, when the key changed since it signed in.
+    #[prost(bytes = "vec", tag = "4")]
+    pub sealed_key: ::prost::alloc::vec::Vec<u8>,
 }
-/// Asks for a pairing code.
+/// Replaces an account's keys.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ChangeKeysRequest {
+    /// A sign-in proven with the phrase, when the caller has no token.
+    #[prost(string, tag = "1")]
+    pub request: ::prost::alloc::string::String,
+    /// The signed change.
+    #[prost(bytes = "vec", tag = "2")]
+    pub change: ::prost::alloc::vec::Vec<u8>,
+    /// The account's keys from now on.
+    #[prost(message, optional, tag = "3")]
+    pub keys: ::core::option::Option<AccountKeys>,
+    /// The new account key locked with the phrase in use from now on.
+    #[prost(bytes = "vec", tag = "4")]
+    pub locked_key: ::prost::alloc::vec::Vec<u8>,
+    /// The profile, sealed again when the account key is new.
+    #[prost(bytes = "vec", tag = "5")]
+    pub sealed_profile: ::prost::alloc::vec::Vec<u8>,
+    /// The devices that stay signed in, when the account key is new; every other one is signed out.
+    #[prost(message, repeated, tag = "6")]
+    pub devices: ::prost::alloc::vec::Vec<DeviceCopy>,
+    /// The account's copies of its graph keys, sealed again when the account key is new.
+    #[prost(message, repeated, tag = "7")]
+    pub graph_keys: ::prost::alloc::vec::Vec<GraphKey>,
+    /// The device to sign in, when the caller has no token.
+    #[prost(message, optional, tag = "8")]
+    pub device: ::core::option::Option<NewDevice>,
+    /// What the account's devices remember about graphs of others, sealed again when the account key is
+    /// new.
+    #[prost(message, repeated, tag = "9")]
+    pub pins: ::prost::alloc::vec::Vec<SealedPin>,
+}
+/// The keys were replaced.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ChangeKeysResponse {
+    /// The new device's token and account, when the caller had no token.
+    #[prost(message, optional, tag = "1")]
+    pub signed_in: ::core::option::Option<SignedIn>,
+}
+/// Replaces the profile.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetProfileRequest {
+    /// The person's name, sealed for the account's own devices.
+    #[prost(bytes = "vec", tag = "1")]
+    pub sealed_profile: ::prost::alloc::vec::Vec<u8>,
+}
+/// The profile was replaced.
 #[allow(clippy::all)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct CreatePairingCodeRequest {}
-/// A pairing code for the caller's account.
+pub struct SetProfileResponse {}
+/// Deletes the caller's account.
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct CreatePairingCodeResponse {
-    /// The one-time code.
-    #[prost(message, optional, tag = "1")]
-    pub code: ::core::option::Option<Code>,
-}
-/// Asks for an invite that creates an account.
-#[allow(clippy::all)]
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct CreateInviteRequest {
-    /// The new account's name.
+pub struct DeleteAccountRequest {
+    /// A sign-in proven with the phrase, to delete at once; empty to wait 30 days.
     #[prost(string, tag = "1")]
-    pub name: ::prost::alloc::string::String,
+    pub request: ::prost::alloc::string::String,
+}
+/// The account is deleted, or waits to be.
+#[allow(clippy::all)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DeleteAccountResponse {
+    /// When it will be gone, in Unix milliseconds; 0 when it is gone already.
+    #[prost(int64, tag = "1")]
+    pub deleted_at: i64,
+}
+/// Brings an account back.
+#[allow(clippy::all)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct RestoreAccountRequest {}
+/// The account is back.
+#[allow(clippy::all)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct RestoreAccountResponse {}
+/// Asks for an invite.
+#[allow(clippy::all)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CreateInviteRequest {
     /// Whether the new account operates the server.
-    #[prost(bool, tag = "2")]
+    #[prost(bool, tag = "1")]
     pub operator: bool,
 }
-/// An invite code.
+/// An invite.
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct CreateInviteResponse {
-    /// The one-time code.
-    #[prost(message, optional, tag = "1")]
-    pub code: ::core::option::Option<Code>,
+    /// The one-time code, such as "K7QF2-M9XPL".
+    #[prost(string, tag = "1")]
+    pub code: ::prost::alloc::string::String,
+    /// When it expires, in Unix milliseconds.
+    #[prost(int64, tag = "2")]
+    pub expires_at: i64,
 }
-/// Asks for the caller's devices.
+/// Changes whether an account operates the server.
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct ListDevicesRequest {
-    /// The most devices to return; 0 asks for the server's default, and the server caps it.
-    #[prost(uint32, tag = "1")]
-    pub page_size: u32,
-    /// The next_page_token of the previous page; empty for the first page.
-    #[prost(string, tag = "2")]
-    pub page_token: ::prost::alloc::string::String,
+pub struct SetOperatorRequest {
+    /// The account's id.
+    #[prost(string, tag = "1")]
+    pub account: ::prost::alloc::string::String,
+    /// Whether it should be an operator.
+    #[prost(bool, tag = "2")]
+    pub operator: bool,
 }
+/// The account is an operator, or is one no more.
+#[allow(clippy::all)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetOperatorResponse {}
+/// Asks for the caller's devices.
+#[allow(clippy::all)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ListDevicesRequest {}
 /// The caller's devices.
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -184,9 +396,6 @@ pub struct ListDevicesResponse {
     /// The signed-in devices, newest first.
     #[prost(message, repeated, tag = "1")]
     pub devices: ::prost::alloc::vec::Vec<Device>,
-    /// Asks for the next page; empty on the last page.
-    #[prost(string, tag = "2")]
-    pub next_page_token: ::prost::alloc::string::String,
 }
 /// Signs a device out.
 #[allow(clippy::all)]
@@ -215,32 +424,66 @@ pub struct ListGraphsRequest {
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ListGraphsResponse {
-    /// The graphs, by name.
+    /// The graphs, oldest first.
     #[prost(message, repeated, tag = "1")]
     pub graphs: ::prost::alloc::vec::Vec<Graph>,
     /// Asks for the next page; empty on the last page.
     #[prost(string, tag = "2")]
     pub next_page_token: ::prost::alloc::string::String,
 }
-/// Creates a graph.
+/// Asks for a graph's member list.
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct CreateGraphRequest {
-    /// The graph's name.
+pub struct GetGraphRequest {
+    /// The graph's id.
     #[prost(string, tag = "1")]
-    pub name: ::prost::alloc::string::String,
-    /// The graph id to adopt, from a local graph; empty for a new id.
-    #[prost(string, tag = "2")]
-    pub id: ::prost::alloc::string::String,
+    pub graph: ::prost::alloc::string::String,
 }
-/// The created graph.
+/// A graph's member list and what goes with it.
 #[allow(clippy::all)]
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct CreateGraphResponse {
-    /// The created graph.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct GetGraphResponse {
+    /// The graph.
     #[prost(message, optional, tag = "1")]
     pub graph: ::core::option::Option<Graph>,
+    /// The member list its owner signed; empty before the first one.
+    #[prost(bytes = "vec", tag = "2")]
+    pub signed_list: ::prost::alloc::vec::Vec<u8>,
+    /// The owner's keys and their changes.
+    #[prost(message, optional, tag = "3")]
+    pub owner: ::core::option::Option<Holder>,
+    /// The other members, for the owner only.
+    #[prost(message, repeated, tag = "4")]
+    pub members: ::prost::alloc::vec::Vec<Holder>,
+    /// The open share links, for the owner only.
+    #[prost(message, repeated, tag = "5")]
+    pub links: ::prost::alloc::vec::Vec<Link>,
 }
+/// Puts a graph on the server.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct CreateGraphRequest {
+    /// The graph's id, its first member list, its sealed name and its keys.
+    #[prost(message, optional, tag = "1")]
+    pub graph: ::core::option::Option<GraphUpdate>,
+}
+/// The graph is on the server.
+#[allow(clippy::all)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CreateGraphResponse {}
+/// Changes graphs.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct UpdateGraphsRequest {
+    /// The changes. Either all of them happen or none; the call is refused as aborted when a list does
+    /// not follow the one the server has, or a new key misses someone who stays.
+    #[prost(message, repeated, tag = "1")]
+    pub graphs: ::prost::alloc::vec::Vec<GraphUpdate>,
+}
+/// The graphs were changed.
+#[allow(clippy::all)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct UpdateGraphsResponse {}
 /// Deletes a graph.
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -253,275 +496,22 @@ pub struct DeleteGraphRequest {
 #[allow(clippy::all)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct DeleteGraphResponse {}
-/// Asks for a code that shares a graph.
+/// Joins a graph.
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct CreateShareCodeRequest {
-    /// The graph's id.
+pub struct JoinGraphRequest {
+    /// The share link's code.
     #[prost(string, tag = "1")]
-    pub graph: ::prost::alloc::string::String,
-    /// The role the code grants: "editor" or "viewer".
-    #[prost(string, tag = "2")]
-    pub role: ::prost::alloc::string::String,
-    /// How many people can use it; 0 for any number until it expires.
-    #[prost(uint32, tag = "3")]
-    pub uses: u32,
-    /// Days until it expires; 0 for the server's default of 7.
-    #[prost(uint32, tag = "4")]
-    pub days: u32,
-    /// The graph's keys, sealed under a secret only the share link carries; the server keeps them
-    /// with the code and hands them to whoever redeems it. At most 16 KiB.
-    #[prost(bytes = "vec", tag = "5")]
-    pub sealed_keys: ::prost::alloc::vec::Vec<u8>,
+    pub code: ::prost::alloc::string::String,
+    /// The link's word for the caller.
+    #[prost(message, optional, tag = "2")]
+    pub join: ::core::option::Option<Join>,
 }
-/// The new share code.
-#[allow(clippy::all)]
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct CreateShareCodeResponse {
-    /// The one-time code.
-    #[prost(message, optional, tag = "1")]
-    pub code: ::core::option::Option<Code>,
-}
-/// Asks who a graph is shared with.
-#[allow(clippy::all)]
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct ListMembersRequest {
-    /// The graph's id.
-    #[prost(string, tag = "1")]
-    pub graph: ::prost::alloc::string::String,
-}
-/// The people a graph is shared with, by name, the owner not included.
-#[allow(clippy::all)]
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct ListMembersResponse {
-    /// The members.
-    #[prost(message, repeated, tag = "1")]
-    pub members: ::prost::alloc::vec::Vec<Member>,
-}
-/// Asks to stop sharing a graph with someone.
-#[allow(clippy::all)]
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct RemoveMemberRequest {
-    /// The graph's id.
-    #[prost(string, tag = "1")]
-    pub graph: ::prost::alloc::string::String,
-    /// The member's account id.
-    #[prost(string, tag = "2")]
-    pub account: ::prost::alloc::string::String,
-    /// The graph's next key, sealed to everyone who remains and has public keys. Refused as aborted,
-    /// with nothing changed, when it misses someone or is not newer than the graph's keys. Empty for a
-    /// graph without keys, or from a device that cannot open it.
-    #[prost(message, repeated, tag = "3")]
-    pub keys: ::prost::alloc::vec::Vec<WrappedGraphKey>,
-}
-/// The graph is no longer shared with them.
+/// The caller may open the graph.
 #[allow(clippy::all)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct RemoveMemberResponse {
-    /// Whether the graph moved to the key the request carried.
-    #[prost(bool, tag = "1")]
-    pub rekeyed: bool,
-    /// How many share codes ended because the member had redeemed them.
-    #[prost(uint32, tag = "2")]
-    pub links_ended: u32,
-}
-/// Asks who the caller shares its graphs with.
-#[allow(clippy::all)]
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct ListPeopleRequest {
-    /// The most people to return; 0 asks for the server's default, and the server caps it.
-    #[prost(uint32, tag = "1")]
-    pub page_size: u32,
-    /// The next_page_token of the previous page; empty for the first page.
-    #[prost(string, tag = "2")]
-    pub page_token: ::prost::alloc::string::String,
-    /// Keeps only people whose name or email contains this text, case ignored; empty keeps everyone.
-    /// A page token belongs to the query it was read with.
-    #[prost(string, tag = "3")]
-    pub query: ::prost::alloc::string::String,
-}
-/// The people the caller shares its graphs with.
-#[allow(clippy::all)]
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct ListPeopleResponse {
-    /// The people, by name.
-    #[prost(message, repeated, tag = "1")]
-    pub people: ::prost::alloc::vec::Vec<Person>,
-    /// Asks for the next page; empty on the last page.
-    #[prost(string, tag = "2")]
-    pub next_page_token: ::prost::alloc::string::String,
-}
-/// Asks to stop sharing all of the caller's graphs with someone.
-#[allow(clippy::all)]
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct RemovePersonRequest {
-    /// Their account id.
-    #[prost(string, tag = "1")]
-    pub account: ::prost::alloc::string::String,
-    /// The next key of each graph they lose, under the rules of `RemoveMemberRequest.keys`.
-    #[prost(message, repeated, tag = "2")]
-    pub rekeys: ::prost::alloc::vec::Vec<GraphRekey>,
-}
-/// None of the caller's graphs is shared with them any more.
-#[allow(clippy::all)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct RemovePersonResponse {
-    /// Whether the graphs moved to the keys the request carried.
-    #[prost(bool, tag = "1")]
-    pub rekeyed: bool,
-    /// How many share codes ended because they had redeemed them.
-    #[prost(uint32, tag = "2")]
-    pub links_ended: u32,
-}
-/// Asks to change whether an account operates the server.
-#[allow(clippy::all)]
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct SetOperatorRequest {
-    /// The account's id.
-    #[prost(string, tag = "1")]
-    pub account: ::prost::alloc::string::String,
-    /// Whether it should be an operator.
-    #[prost(bool, tag = "2")]
-    pub operator: bool,
-}
-/// The account is an operator, or is one no more.
-#[allow(clippy::all)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct SetOperatorResponse {}
-/// Asks for the caller's live share codes.
-#[allow(clippy::all)]
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct ListShareCodesRequest {
-    /// The most codes to return; 0 asks for the server's default, and the server caps it.
-    #[prost(uint32, tag = "1")]
-    pub page_size: u32,
-    /// The next_page_token of the previous page; empty for the first page.
-    #[prost(string, tag = "2")]
-    pub page_token: ::prost::alloc::string::String,
-    /// Keeps only codes whose graph name contains this text, case ignored; empty keeps all of them.
-    /// A page token belongs to the query it was read with.
-    #[prost(string, tag = "3")]
-    pub query: ::prost::alloc::string::String,
-}
-/// The caller's live share codes.
-#[allow(clippy::all)]
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct ListShareCodesResponse {
-    /// The codes, newest first.
-    #[prost(message, repeated, tag = "1")]
-    pub share_codes: ::prost::alloc::vec::Vec<ShareCode>,
-    /// Asks for the next page; empty on the last page.
-    #[prost(string, tag = "2")]
-    pub next_page_token: ::prost::alloc::string::String,
-}
-/// Withdraws a share code.
-#[allow(clippy::all)]
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct RevokeShareCodeRequest {
-    /// The code's id, from `ShareCode.id`.
-    #[prost(string, tag = "1")]
-    pub id: ::prost::alloc::string::String,
-}
-/// The share code no longer works.
-#[allow(clippy::all)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct RevokeShareCodeResponse {}
-/// Asks for a waiting sign-in.
-#[allow(clippy::all)]
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct GetSignInRequest {
-    /// The code the waiting device shows.
-    #[prost(string, tag = "1")]
-    pub user_code: ::prost::alloc::string::String,
-}
-/// A waiting sign-in.
-#[allow(clippy::all)]
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct GetSignInResponse {
-    /// The name the waiting device gave.
-    #[prost(string, tag = "1")]
-    pub device_name: ::prost::alloc::string::String,
-    /// The waiting device's one-time public key; empty when it sent none.
-    #[prost(bytes = "vec", tag = "2")]
-    pub request_key: ::prost::alloc::vec::Vec<u8>,
-}
-/// The caller's account keys.
-#[allow(clippy::all)]
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct SetAccountKeysRequest {
-    /// The account's public keys. They are set once and cannot change.
-    #[prost(message, optional, tag = "1")]
-    pub public_keys: ::core::option::Option<AccountPublicKeys>,
-    /// Wrapped copies of the account key to add or replace, one per recovery method.
-    #[prost(message, repeated, tag = "2")]
-    pub wrapped: ::prost::alloc::vec::Vec<WrappedAccountKey>,
-}
-/// The account keys were stored.
-#[allow(clippy::all)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct SetAccountKeysResponse {}
-/// Asks for the caller's account keys.
-#[allow(clippy::all)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct GetAccountKeysRequest {}
-/// The caller's account keys.
-#[allow(clippy::all)]
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct GetAccountKeysResponse {
-    /// The account's public keys; unset before the account has any.
-    #[prost(message, optional, tag = "1")]
-    pub public_keys: ::core::option::Option<AccountPublicKeys>,
-    /// The wrapped copies of the account key.
-    #[prost(message, repeated, tag = "2")]
-    pub wrapped: ::prost::alloc::vec::Vec<WrappedAccountKey>,
-}
-/// Removes a wrapped copy of the caller's account key.
-#[allow(clippy::all)]
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct DeleteAccountKeyRequest {
-    /// The recovery method whose copy to remove.
-    #[prost(string, tag = "1")]
-    pub method: ::prost::alloc::string::String,
-}
-/// The copy was removed.
-#[allow(clippy::all)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct DeleteAccountKeyResponse {}
-/// Asks for the public keys of a graph's members.
-#[allow(clippy::all)]
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct GetMemberKeysRequest {
-    /// The graph's id.
-    #[prost(string, tag = "1")]
-    pub graph: ::prost::alloc::string::String,
-}
-/// The public keys of a graph's owner and members.
-#[allow(clippy::all)]
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct GetMemberKeysResponse {
-    /// One entry per account that has public keys; members without keys are left out.
-    #[prost(message, repeated, tag = "1")]
-    pub members: ::prost::alloc::vec::Vec<MemberKeys>,
-    /// The graph's latest key epoch on the server; 0 before it has a key.
-    #[prost(uint32, tag = "2")]
-    pub epoch: u32,
-}
-/// Stores sealed graph keys.
-#[allow(clippy::all)]
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct PutGraphKeysRequest {
-    /// The graph's id.
-    #[prost(string, tag = "1")]
-    pub graph: ::prost::alloc::string::String,
-    /// The graph key sealed to member accounts.
-    #[prost(message, repeated, tag = "2")]
-    pub keys: ::prost::alloc::vec::Vec<WrappedGraphKey>,
-}
-/// The graph keys were stored.
-#[allow(clippy::all)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct PutGraphKeysResponse {}
-/// Asks for the caller's graph keys.
+pub struct JoinGraphResponse {}
+/// Asks for the caller's copies of a graph's keys.
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GetGraphKeysRequest {
@@ -529,29 +519,65 @@ pub struct GetGraphKeysRequest {
     #[prost(string, tag = "1")]
     pub graph: ::prost::alloc::string::String,
 }
-/// The caller's sealed graph keys.
+/// The caller's copies of a graph's keys.
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct GetGraphKeysResponse {
-    /// The caller's copies, oldest epoch first.
+    /// The copies, oldest epoch first.
     #[prost(message, repeated, tag = "1")]
-    pub keys: ::prost::alloc::vec::Vec<WrappedGraphKey>,
+    pub keys: ::prost::alloc::vec::Vec<GraphKey>,
 }
-/// Enrolls the calling device's signing key.
+/// Keeps copies of graph keys for the caller's account.
 #[allow(clippy::all)]
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct EnrollDeviceRequest {
-    /// The device's Ed25519 public key.
-    #[prost(bytes = "vec", tag = "1")]
-    pub signing_key: ::prost::alloc::vec::Vec<u8>,
-    /// The account signing key's signature over the device id and its signing key.
-    #[prost(bytes = "vec", tag = "2")]
-    pub enrollment: ::prost::alloc::vec::Vec<u8>,
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PutGraphKeysRequest {
+    /// The graph's id.
+    #[prost(string, tag = "1")]
+    pub graph: ::prost::alloc::string::String,
+    /// The copies. One the server has already is left as it is.
+    #[prost(message, repeated, tag = "2")]
+    pub keys: ::prost::alloc::vec::Vec<GraphKey>,
+    /// The owner and the newest member list the caller trusts, sealed for its own devices.
+    #[prost(bytes = "vec", tag = "3")]
+    pub sealed_pin: ::prost::alloc::vec::Vec<u8>,
 }
-/// The device's signing key was recorded.
+/// The copies are kept.
 #[allow(clippy::all)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct EnrollDeviceResponse {}
+pub struct PutGraphKeysResponse {}
+/// An account's public keys.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct AccountKeys {
+    /// The X-Wing key graph keys are sealed to, then the Ed25519 and ML-DSA-65 keys that verify what
+    /// the account signs.
+    #[prost(bytes = "vec", tag = "1")]
+    pub account: ::prost::alloc::vec::Vec<u8>,
+    /// The Ed25519 and ML-DSA-65 keys that verify what the Recovery Phrase signs; empty for an account
+    /// without one.
+    #[prost(bytes = "vec", tag = "2")]
+    pub phrase: ::prost::alloc::vec::Vec<u8>,
+}
+/// A device that signs in, as it describes itself.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct NewDevice {
+    /// The device's id, 32 random hexadecimal digits it chose.
+    #[prost(string, tag = "1")]
+    pub id: ::prost::alloc::string::String,
+    /// The Ed25519 key that verifies what it writes.
+    #[prost(bytes = "vec", tag = "2")]
+    pub signing_key: ::prost::alloc::vec::Vec<u8>,
+    /// The X-Wing key a new account key is sealed to.
+    #[prost(bytes = "vec", tag = "3")]
+    pub exchange_key: ::prost::alloc::vec::Vec<u8>,
+    /// The account key's signature over the id and both keys.
+    #[prost(bytes = "vec", tag = "4")]
+    pub enrollment: ::prost::alloc::vec::Vec<u8>,
+    /// Its name, sealed for the account's own devices.
+    #[prost(bytes = "vec", tag = "5")]
+    pub sealed_name: ::prost::alloc::vec::Vec<u8>,
+}
 /// A signed-in device and its token.
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -562,40 +588,29 @@ pub struct SignedIn {
     /// The account the device belongs to.
     #[prost(message, optional, tag = "2")]
     pub account: ::core::option::Option<Account>,
-    /// The new device's id.
-    #[prost(string, tag = "3")]
-    pub device: ::prost::alloc::string::String,
 }
-/// A person on the server.
+/// A person or machine on the server.
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct Account {
     /// The account's id.
     #[prost(string, tag = "1")]
     pub id: ::prost::alloc::string::String,
-    /// The account's display name.
-    #[prost(string, tag = "2")]
-    pub name: ::prost::alloc::string::String,
-    /// The account's email, when an issuer gave one.
-    #[prost(string, tag = "3")]
-    pub email: ::prost::alloc::string::String,
-    /// Whether the account operates the server.
+    /// Its public keys.
+    #[prost(message, optional, tag = "2")]
+    pub keys: ::core::option::Option<AccountKeys>,
+    /// Its profile, sealed for its own devices.
+    #[prost(bytes = "vec", tag = "3")]
+    pub sealed_profile: ::prost::alloc::vec::Vec<u8>,
+    /// Whether it operates the server.
     #[prost(bool, tag = "4")]
     pub operator: bool,
-    /// Whether the account owns the server, and so decides who operates it.
+    /// Whether it owns the server, and so decides who operates it.
     #[prost(bool, tag = "5")]
     pub owner: bool,
-}
-/// A one-time code.
-#[allow(clippy::all)]
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct Code {
-    /// The code, such as "K7QF-2M9X-PL4D".
-    #[prost(string, tag = "1")]
-    pub code: ::prost::alloc::string::String,
-    /// When it expires, in Unix milliseconds.
-    #[prost(int64, tag = "2")]
-    pub expires_at: i64,
+    /// When it will be deleted, in Unix milliseconds; 0 when it stays.
+    #[prost(int64, tag = "6")]
+    pub deleted_at: i64,
 }
 /// A signed-in device.
 #[allow(clippy::all)]
@@ -604,9 +619,9 @@ pub struct Device {
     /// The device's id.
     #[prost(string, tag = "1")]
     pub id: ::prost::alloc::string::String,
-    /// The device's name.
-    #[prost(string, tag = "2")]
-    pub name: ::prost::alloc::string::String,
+    /// Its name, sealed for the account's own devices.
+    #[prost(bytes = "vec", tag = "2")]
+    pub sealed_name: ::prost::alloc::vec::Vec<u8>,
     /// When it signed in, in Unix milliseconds.
     #[prost(int64, tag = "3")]
     pub created_at: i64,
@@ -616,167 +631,345 @@ pub struct Device {
     /// Whether this is the calling device.
     #[prost(bool, tag = "5")]
     pub current: bool,
+    /// The key that verifies what it writes.
+    #[prost(bytes = "vec", tag = "6")]
+    pub signing_key: ::prost::alloc::vec::Vec<u8>,
+    /// The key a new account key is sealed to.
+    #[prost(bytes = "vec", tag = "7")]
+    pub exchange_key: ::prost::alloc::vec::Vec<u8>,
+    /// The account key's signature over the id and both keys.
+    #[prost(bytes = "vec", tag = "8")]
+    pub enrollment: ::prost::alloc::vec::Vec<u8>,
+}
+/// What a device keeps when its account's key is replaced.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DeviceCopy {
+    /// The device's id.
+    #[prost(string, tag = "1")]
+    pub id: ::prost::alloc::string::String,
+    /// The new account key sealed to the device's exchange key.
+    #[prost(bytes = "vec", tag = "2")]
+    pub sealed_key: ::prost::alloc::vec::Vec<u8>,
+    /// The new account key's enrollment of the device.
+    #[prost(bytes = "vec", tag = "3")]
+    pub enrollment: ::prost::alloc::vec::Vec<u8>,
+    /// The device's name, sealed again.
+    #[prost(bytes = "vec", tag = "4")]
+    pub sealed_name: ::prost::alloc::vec::Vec<u8>,
 }
 /// A graph on the server.
 #[allow(clippy::all)]
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Graph {
     /// The graph's id.
     #[prost(string, tag = "1")]
     pub id: ::prost::alloc::string::String,
-    /// The graph's name.
-    #[prost(string, tag = "2")]
-    pub name: ::prost::alloc::string::String,
+    /// The graph's name, sealed under the graph's key.
+    #[prost(bytes = "vec", tag = "2")]
+    pub sealed_name: ::prost::alloc::vec::Vec<u8>,
     /// When it was created, in Unix milliseconds.
     #[prost(int64, tag = "3")]
     pub created_at: i64,
-    /// The caller's role on it: "owner", "editor" or "viewer".
-    #[prost(string, tag = "4")]
-    pub role: ::prost::alloc::string::String,
+    /// The caller's role on it.
+    #[prost(enumeration = "Role", tag = "4")]
+    pub role: i32,
+    /// The account that owns it.
+    #[prost(string, tag = "5")]
+    pub owner: ::prost::alloc::string::String,
+    /// The version of its member list.
+    #[prost(uint64, tag = "6")]
+    pub version: u64,
+    /// How many people joined through links since that list was written, for the owner only.
+    #[prost(uint32, tag = "7")]
+    pub joined: u32,
+    /// The caller's copies of the graph's keys, oldest epoch first.
+    #[prost(message, repeated, tag = "8")]
+    pub keys: ::prost::alloc::vec::Vec<GraphKey>,
+    /// The owner and the newest member list the caller trusts, sealed for its own devices.
+    #[prost(bytes = "vec", tag = "9")]
+    pub sealed_pin: ::prost::alloc::vec::Vec<u8>,
 }
-/// Someone a graph is shared with.
+/// What an account trusts about a graph someone else owns, sealed for its own devices.
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct Member {
-    /// Their account id.
-    #[prost(string, tag = "1")]
-    pub account: ::prost::alloc::string::String,
-    /// Their account's name.
-    #[prost(string, tag = "2")]
-    pub name: ::prost::alloc::string::String,
-    /// Their role: "editor" or "viewer".
-    #[prost(string, tag = "3")]
-    pub role: ::prost::alloc::string::String,
-}
-/// Someone the caller shares graphs with, across all of them.
-#[allow(clippy::all)]
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct Person {
-    /// Their account id.
-    #[prost(string, tag = "1")]
-    pub account: ::prost::alloc::string::String,
-    /// Their account's name.
-    #[prost(string, tag = "2")]
-    pub name: ::prost::alloc::string::String,
-    /// Their account's email, when an issuer gave one.
-    #[prost(string, tag = "3")]
-    pub email: ::prost::alloc::string::String,
-    /// Their best role on any of the caller's graphs: "editor" or "viewer".
-    #[prost(string, tag = "4")]
-    pub role: ::prost::alloc::string::String,
-    /// How many of the caller's graphs they can open.
-    #[prost(uint32, tag = "5")]
-    pub graphs: u32,
-    /// When the first of those graphs was shared with them, in Unix milliseconds.
-    #[prost(int64, tag = "6")]
-    pub since: i64,
-    /// Whether they operate the server.
-    #[prost(bool, tag = "7")]
-    pub operator: bool,
-    /// Whether the server's settings make them an operator, which SetOperator cannot change.
-    #[prost(bool, tag = "8")]
-    pub operator_locked: bool,
-}
-/// A share code that can still be redeemed. The code itself is shown only when it is made; the
-/// server keeps only an id for it.
-#[allow(clippy::all)]
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct ShareCode {
-    /// The code's id, to withdraw it with.
-    #[prost(string, tag = "1")]
-    pub id: ::prost::alloc::string::String,
-    /// The id of the graph it shares.
-    #[prost(string, tag = "2")]
-    pub graph: ::prost::alloc::string::String,
-    /// The name of the graph it shares.
-    #[prost(string, tag = "3")]
-    pub graph_name: ::prost::alloc::string::String,
-    /// The role it grants: "editor" or "viewer".
-    #[prost(string, tag = "4")]
-    pub role: ::prost::alloc::string::String,
-    /// When it was made, in Unix milliseconds.
-    #[prost(int64, tag = "5")]
-    pub created_at: i64,
-    /// When it expires, in Unix milliseconds.
-    #[prost(int64, tag = "6")]
-    pub expires_at: i64,
-    /// How many more people can use it; unset for any number until it expires.
-    #[prost(uint32, optional, tag = "7")]
-    pub uses_left: ::core::option::Option<u32>,
-}
-/// An account's public keys.
-#[allow(clippy::all)]
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct AccountPublicKeys {
-    /// The X25519 key graph keys are sealed to.
-    #[prost(bytes = "vec", tag = "1")]
-    pub exchange: ::prost::alloc::vec::Vec<u8>,
-    /// The Ed25519 key that enrolls the account's devices.
-    #[prost(bytes = "vec", tag = "2")]
-    pub signing: ::prost::alloc::vec::Vec<u8>,
-}
-/// The account key wrapped by one recovery method.
-#[allow(clippy::all)]
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct WrappedAccountKey {
-    /// The method: "password", "passkey" or "recovery_kit".
-    #[prost(string, tag = "1")]
-    pub method: ::prost::alloc::string::String,
-    /// The wrapped account key.
-    #[prost(bytes = "vec", tag = "2")]
-    pub wrapped: ::prost::alloc::vec::Vec<u8>,
-}
-/// A member's public keys.
-#[allow(clippy::all)]
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct MemberKeys {
-    /// The member's account id.
-    #[prost(string, tag = "1")]
-    pub account: ::prost::alloc::string::String,
-    /// Their public keys.
-    #[prost(message, optional, tag = "2")]
-    pub public_keys: ::core::option::Option<AccountPublicKeys>,
-}
-/// A graph key sealed to one account for one epoch.
-#[allow(clippy::all)]
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct WrappedGraphKey {
-    /// The account it is sealed to.
-    #[prost(string, tag = "1")]
-    pub account: ::prost::alloc::string::String,
-    /// The key's epoch.
-    #[prost(uint32, tag = "2")]
-    pub epoch: u32,
-    /// The sealed key.
-    #[prost(bytes = "vec", tag = "3")]
-    pub wrapped: ::prost::alloc::vec::Vec<u8>,
-}
-/// A graph's next key, sealed to everyone who keeps access.
-#[allow(clippy::all)]
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct GraphRekey {
+pub struct SealedPin {
     /// The graph's id.
     #[prost(string, tag = "1")]
     pub graph: ::prost::alloc::string::String,
-    /// The new key, one copy per account, all of one epoch.
-    #[prost(message, repeated, tag = "2")]
-    pub keys: ::prost::alloc::vec::Vec<WrappedGraphKey>,
+    /// The owner and the newest member list the account trusts, sealed.
+    #[prost(bytes = "vec", tag = "2")]
+    pub sealed: ::prost::alloc::vec::Vec<u8>,
 }
-/// Where a sign-in started with `BeginSignIn` stands.
+/// A graph key of one epoch, sealed to one holder.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GraphKey {
+    /// The graph's id.
+    #[prost(string, tag = "1")]
+    pub graph: ::prost::alloc::string::String,
+    /// The account or share link it is sealed to.
+    #[prost(string, tag = "2")]
+    pub holder: ::prost::alloc::string::String,
+    /// The key's epoch.
+    #[prost(uint32, tag = "3")]
+    pub epoch: u32,
+    /// The sealed key.
+    #[prost(bytes = "vec", tag = "4")]
+    pub sealed_key: ::prost::alloc::vec::Vec<u8>,
+}
+/// A change of one graph.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct GraphUpdate {
+    /// The graph's id.
+    #[prost(string, tag = "1")]
+    pub graph: ::prost::alloc::string::String,
+    /// The next member list, signed by the owner; empty changes the name only.
+    #[prost(bytes = "vec", tag = "2")]
+    pub signed_list: ::prost::alloc::vec::Vec<u8>,
+    /// The name, sealed under the graph's newest key; empty leaves it.
+    #[prost(bytes = "vec", tag = "3")]
+    pub sealed_name: ::prost::alloc::vec::Vec<u8>,
+    /// Keys sealed to the owner, members and links. A new key needs a copy for each of them, and so
+    /// does every key for a new link or member.
+    #[prost(message, repeated, tag = "4")]
+    pub keys: ::prost::alloc::vec::Vec<GraphKey>,
+    /// The public keys of the links that are new on the list.
+    #[prost(message, repeated, tag = "5")]
+    pub links: ::prost::alloc::vec::Vec<Link>,
+    /// Accounts that joined through a link and stay off the list. The call is refused as aborted when
+    /// someone joined whom neither this nor the list names.
+    #[prost(string, repeated, tag = "6")]
+    pub removed: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+}
+/// Someone who holds a graph's keys.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Holder {
+    /// The account's id.
+    #[prost(string, tag = "1")]
+    pub account: ::prost::alloc::string::String,
+    /// Its public keys as they are now.
+    #[prost(message, optional, tag = "2")]
+    pub keys: ::core::option::Option<AccountKeys>,
+    /// The signed changes that led to them, oldest first.
+    #[prost(bytes = "vec", repeated, tag = "3")]
+    pub changes: ::prost::alloc::vec::Vec<::prost::alloc::vec::Vec<u8>>,
+    /// How they joined, when the member list does not name them yet.
+    #[prost(message, optional, tag = "4")]
+    pub join: ::core::option::Option<Join>,
+    /// Whether they operate the server.
+    #[prost(bool, tag = "5")]
+    pub operator: bool,
+    /// Whether the server's settings make them an operator, which SetOperator cannot change.
+    #[prost(bool, tag = "6")]
+    pub operator_locked: bool,
+    /// The open share link they joined with, which ends when they are removed.
+    #[prost(string, tag = "7")]
+    pub link: ::prost::alloc::string::String,
+}
+/// A share link's word that an account joined with it.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Join {
+    /// The graph's id.
+    #[prost(string, tag = "1")]
+    pub graph: ::prost::alloc::string::String,
+    /// The link's id.
+    #[prost(string, tag = "2")]
+    pub link: ::prost::alloc::string::String,
+    /// The link key's signature over the graph, the account's id and its keys.
+    #[prost(bytes = "vec", tag = "3")]
+    pub signature: ::prost::alloc::vec::Vec<u8>,
+    /// The person's name, sealed under the graph's key.
+    #[prost(bytes = "vec", tag = "4")]
+    pub sealed_name: ::prost::alloc::vec::Vec<u8>,
+    /// When they joined, in Unix milliseconds, which the server fills in.
+    #[prost(int64, tag = "5")]
+    pub joined_at: i64,
+    /// The link's public key, which the server fills in: a used-up link is gone by then. The member list
+    /// names its fingerprint.
+    #[prost(bytes = "vec", tag = "6")]
+    pub link_key: ::prost::alloc::vec::Vec<u8>,
+}
+/// An open share link.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Link {
+    /// The link's id, a hash of its code.
+    #[prost(string, tag = "1")]
+    pub id: ::prost::alloc::string::String,
+    /// The link's public key, to seal the graph's keys to and to check who joined with it.
+    #[prost(bytes = "vec", tag = "2")]
+    pub public_key: ::prost::alloc::vec::Vec<u8>,
+    /// How many more people may join with it; unset for any number.
+    #[prost(uint32, optional, tag = "3")]
+    pub uses_left: ::core::option::Option<u32>,
+    /// When it was made, in Unix milliseconds, which the server fills in.
+    #[prost(int64, tag = "4")]
+    pub created_at: i64,
+}
+/// What a share link opens.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Invitation {
+    /// The graph.
+    #[prost(message, optional, tag = "1")]
+    pub graph: ::core::option::Option<Graph>,
+    /// The member list, which names the link.
+    #[prost(bytes = "vec", tag = "2")]
+    pub signed_list: ::prost::alloc::vec::Vec<u8>,
+    /// The owner's public keys.
+    #[prost(message, optional, tag = "3")]
+    pub owner: ::core::option::Option<AccountKeys>,
+    /// The graph's keys sealed to the link, oldest epoch first.
+    #[prost(message, repeated, tag = "4")]
+    pub keys: ::prost::alloc::vec::Vec<GraphKey>,
+}
+/// What a sealed profile holds.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Profile {
+    /// The person's name.
+    #[prost(string, tag = "1")]
+    pub name: ::prost::alloc::string::String,
+    /// The fingerprint of the account key before the current one, whose member lists count until the
+    /// owner's device has signed them again.
+    #[prost(bytes = "vec", tag = "2")]
+    pub previous_key: ::prost::alloc::vec::Vec<u8>,
+}
+/// An account as one device hands it to another, and as a device keeps it in its keychain.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct AccountSecrets {
+    /// The server's permanent id.
+    #[prost(string, tag = "1")]
+    pub server: ::prost::alloc::string::String,
+    /// The account's id.
+    #[prost(string, tag = "2")]
+    pub account: ::prost::alloc::string::String,
+    /// The account key's seed.
+    #[prost(bytes = "vec", tag = "3")]
+    pub account_key: ::prost::alloc::vec::Vec<u8>,
+    /// The fingerprints of the account's keys, and how often they changed.
+    #[prost(bytes = "vec", tag = "4")]
+    pub keys: ::prost::alloc::vec::Vec<u8>,
+    /// The device's id; only in its own keychain.
+    #[prost(string, tag = "5")]
+    pub device: ::prost::alloc::string::String,
+    /// The device key's seed; only in its own keychain.
+    #[prost(bytes = "vec", tag = "6")]
+    pub device_key: ::prost::alloc::vec::Vec<u8>,
+}
+/// What a member's devices remember about a graph, so no server can show them another owner or an
+/// older member list.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Pin {
+    /// The owner's account id.
+    #[prost(string, tag = "1")]
+    pub owner: ::prost::alloc::string::String,
+    /// The fingerprints of the owner's keys.
+    #[prost(bytes = "vec", tag = "2")]
+    pub keys: ::prost::alloc::vec::Vec<u8>,
+    /// The version of the newest member list seen.
+    #[prost(uint64, tag = "3")]
+    pub version: u64,
+}
+/// What a code is for.
+#[allow(clippy::all)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum CodeKind {
+    /// Not set.
+    Unspecified = 0,
+    /// Creates the account that owns the server.
+    Setup = 1,
+    /// Creates an account.
+    Invite = 2,
+    /// Opens a graph, for an account or a new one.
+    Share = 3,
+}
+impl CodeKind {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "CODE_KIND_UNSPECIFIED",
+            Self::Setup => "CODE_KIND_SETUP",
+            Self::Invite => "CODE_KIND_INVITE",
+            Self::Share => "CODE_KIND_SHARE",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "CODE_KIND_UNSPECIFIED" => Some(Self::Unspecified),
+            "CODE_KIND_SETUP" => Some(Self::Setup),
+            "CODE_KIND_INVITE" => Some(Self::Invite),
+            "CODE_KIND_SHARE" => Some(Self::Share),
+            _ => None,
+        }
+    }
+}
+/// What someone may do with a graph.
+#[allow(clippy::all)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum Role {
+    /// Not set.
+    Unspecified = 0,
+    /// Reads.
+    Viewer = 1,
+    /// Reads and writes.
+    Editor = 2,
+    /// Also decides who else may.
+    Owner = 3,
+}
+impl Role {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "ROLE_UNSPECIFIED",
+            Self::Viewer => "ROLE_VIEWER",
+            Self::Editor => "ROLE_EDITOR",
+            Self::Owner => "ROLE_OWNER",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "ROLE_UNSPECIFIED" => Some(Self::Unspecified),
+            "ROLE_VIEWER" => Some(Self::Viewer),
+            "ROLE_EDITOR" => Some(Self::Editor),
+            "ROLE_OWNER" => Some(Self::Owner),
+            _ => None,
+        }
+    }
+}
+/// Where a sign-in stands.
 #[allow(clippy::all)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
 #[repr(i32)]
 pub enum SignInState {
     /// Not set.
     Unspecified = 0,
-    /// Waiting for a signed-in device to approve it.
-    Pending = 1,
-    /// Approved; the response carries the token.
-    Approved = 2,
-    /// Denied by the person asked.
-    Denied = 3,
-    /// Expired, or already completed.
-    Expired = 4,
+    /// Nobody typed the code yet.
+    Waiting = 1,
+    /// Someone typed the code; the response carries the approving device's share.
+    Asked = 2,
+    /// Approved; the response carries the sealed account key.
+    Granted = 3,
+    /// Turned away: the code was wrong, or the person said no.
+    Denied = 4,
+    /// Expired or finished.
+    Expired = 5,
 }
 impl SignInState {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -786,8 +979,9 @@ impl SignInState {
     pub fn as_str_name(&self) -> &'static str {
         match self {
             Self::Unspecified => "SIGN_IN_STATE_UNSPECIFIED",
-            Self::Pending => "SIGN_IN_STATE_PENDING",
-            Self::Approved => "SIGN_IN_STATE_APPROVED",
+            Self::Waiting => "SIGN_IN_STATE_WAITING",
+            Self::Asked => "SIGN_IN_STATE_ASKED",
+            Self::Granted => "SIGN_IN_STATE_GRANTED",
             Self::Denied => "SIGN_IN_STATE_DENIED",
             Self::Expired => "SIGN_IN_STATE_EXPIRED",
         }
@@ -796,8 +990,9 @@ impl SignInState {
     pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
         match value {
             "SIGN_IN_STATE_UNSPECIFIED" => Some(Self::Unspecified),
-            "SIGN_IN_STATE_PENDING" => Some(Self::Pending),
-            "SIGN_IN_STATE_APPROVED" => Some(Self::Approved),
+            "SIGN_IN_STATE_WAITING" => Some(Self::Waiting),
+            "SIGN_IN_STATE_ASKED" => Some(Self::Asked),
+            "SIGN_IN_STATE_GRANTED" => Some(Self::Granted),
             "SIGN_IN_STATE_DENIED" => Some(Self::Denied),
             "SIGN_IN_STATE_EXPIRED" => Some(Self::Expired),
             _ => None,
@@ -816,7 +1011,7 @@ pub mod account_service_client {
     )]
     use tonic::codegen::*;
     use tonic::codegen::http::Uri;
-    /// Accounts, devices, codes and graphs on a server.
+    /// Accounts, devices, sign-ins and shared graphs on a server.
     #[derive(Debug, Clone)]
     pub struct AccountServiceClient<T> {
         inner: tonic::client::Grpc<T>,
@@ -886,7 +1081,7 @@ pub mod account_service_client {
             self.inner = self.inner.max_encoding_message_size(limit);
             self
         }
-        /// Says what the server is and how people sign in to it. Needs no token.
+        /// Says what the server is. Needs no token.
         pub async fn get_server_info(
             &mut self,
             request: impl tonic::IntoRequest<super::GetServerInfoRequest>,
@@ -904,22 +1099,21 @@ pub mod account_service_client {
                 })?;
             let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
-                "/kastalia.server.v1.AccountService/GetServerInfo",
+                "/kastalia.server.v2.AccountService/GetServerInfo",
             );
             let mut req = request.into_request();
             req.extensions_mut()
                 .insert(
-                    GrpcMethod::new("kastalia.server.v1.AccountService", "GetServerInfo"),
+                    GrpcMethod::new("kastalia.server.v2.AccountService", "GetServerInfo"),
                 );
             self.inner.unary(req, path, codec).await
         }
-        /// Trades a setup, invite, pairing or share code for a device token. A share code redeemed with a
-        /// token adds the graph to the caller's account instead of making a new one.
-        pub async fn redeem_code(
+        /// Says what a setup code, an invite or a share link is for, without using it. Needs no token.
+        pub async fn check_code(
             &mut self,
-            request: impl tonic::IntoRequest<super::RedeemCodeRequest>,
+            request: impl tonic::IntoRequest<super::CheckCodeRequest>,
         ) -> std::result::Result<
-            tonic::Response<super::RedeemCodeResponse>,
+            tonic::Response<super::CheckCodeResponse>,
             tonic::Status,
         > {
             self.inner
@@ -932,16 +1126,45 @@ pub mod account_service_client {
                 })?;
             let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
-                "/kastalia.server.v1.AccountService/RedeemCode",
+                "/kastalia.server.v2.AccountService/CheckCode",
             );
             let mut req = request.into_request();
             req.extensions_mut()
                 .insert(
-                    GrpcMethod::new("kastalia.server.v1.AccountService", "RedeemCode"),
+                    GrpcMethod::new("kastalia.server.v2.AccountService", "CheckCode"),
                 );
             self.inner.unary(req, path, codec).await
         }
-        /// Starts a sign-in that a signed-in device approves with the returned user code.
+        /// Makes an account from keys the device made, with a setup code, an invite or a share link, and
+        /// signs the device in. Needs no token.
+        pub async fn create_account(
+            &mut self,
+            request: impl tonic::IntoRequest<super::CreateAccountRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::CreateAccountResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/kastalia.server.v2.AccountService/CreateAccount",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new("kastalia.server.v2.AccountService", "CreateAccount"),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        /// Starts signing a device in to an existing account: with a code typed on another device, or with
+        /// the Recovery Phrase. Needs no token.
         pub async fn begin_sign_in(
             &mut self,
             request: impl tonic::IntoRequest<super::BeginSignInRequest>,
@@ -959,21 +1182,21 @@ pub mod account_service_client {
                 })?;
             let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
-                "/kastalia.server.v1.AccountService/BeginSignIn",
+                "/kastalia.server.v2.AccountService/BeginSignIn",
             );
             let mut req = request.into_request();
             req.extensions_mut()
                 .insert(
-                    GrpcMethod::new("kastalia.server.v1.AccountService", "BeginSignIn"),
+                    GrpcMethod::new("kastalia.server.v2.AccountService", "BeginSignIn"),
                 );
             self.inner.unary(req, path, codec).await
         }
-        /// Polls a sign-in that `BeginSignIn` started.
-        pub async fn complete_sign_in(
+        /// Asks where a sign-in stands. Needs only its request.
+        pub async fn poll_sign_in(
             &mut self,
-            request: impl tonic::IntoRequest<super::CompleteSignInRequest>,
+            request: impl tonic::IntoRequest<super::PollSignInRequest>,
         ) -> std::result::Result<
-            tonic::Response<super::CompleteSignInResponse>,
+            tonic::Response<super::PollSignInResponse>,
             tonic::Status,
         > {
             self.inner
@@ -986,19 +1209,98 @@ pub mod account_service_client {
                 })?;
             let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
-                "/kastalia.server.v1.AccountService/CompleteSignIn",
+                "/kastalia.server.v2.AccountService/PollSignIn",
             );
             let mut req = request.into_request();
             req.extensions_mut()
                 .insert(
-                    GrpcMethod::new(
-                        "kastalia.server.v1.AccountService",
-                        "CompleteSignIn",
-                    ),
+                    GrpcMethod::new("kastalia.server.v2.AccountService", "PollSignIn"),
                 );
             self.inner.unary(req, path, codec).await
         }
-        /// Approves or denies a waiting sign-in for the caller's account.
+        /// Answers the approving device once. Needs only the sign-in's request.
+        pub async fn answer_sign_in(
+            &mut self,
+            request: impl tonic::IntoRequest<super::AnswerSignInRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::AnswerSignInResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/kastalia.server.v2.AccountService/AnswerSignIn",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new("kastalia.server.v2.AccountService", "AnswerSignIn"),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        /// Proves the Recovery Phrase and returns what it opens. Needs only the sign-in's request.
+        pub async fn prove_sign_in(
+            &mut self,
+            request: impl tonic::IntoRequest<super::ProveSignInRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ProveSignInResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/kastalia.server.v2.AccountService/ProveSignIn",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new("kastalia.server.v2.AccountService", "ProveSignIn"),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        /// Enrolls the device with the account key it received and returns its token. Needs only the
+        /// sign-in's request.
+        pub async fn finish_sign_in(
+            &mut self,
+            request: impl tonic::IntoRequest<super::FinishSignInRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::FinishSignInResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/kastalia.server.v2.AccountService/FinishSignIn",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new("kastalia.server.v2.AccountService", "FinishSignIn"),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        /// Sends the approving device's share to the device that waits with a code.
         pub async fn approve_sign_in(
             &mut self,
             request: impl tonic::IntoRequest<super::ApproveSignInRequest>,
@@ -1016,16 +1318,73 @@ pub mod account_service_client {
                 })?;
             let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
-                "/kastalia.server.v1.AccountService/ApproveSignIn",
+                "/kastalia.server.v2.AccountService/ApproveSignIn",
             );
             let mut req = request.into_request();
             req.extensions_mut()
                 .insert(
-                    GrpcMethod::new("kastalia.server.v1.AccountService", "ApproveSignIn"),
+                    GrpcMethod::new("kastalia.server.v2.AccountService", "ApproveSignIn"),
                 );
             self.inner.unary(req, path, codec).await
         }
-        /// Reads the caller's account.
+        /// Reads the waiting device's answer, once it is there.
+        pub async fn get_sign_in_answer(
+            &mut self,
+            request: impl tonic::IntoRequest<super::GetSignInAnswerRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::GetSignInAnswerResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/kastalia.server.v2.AccountService/GetSignInAnswer",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "kastalia.server.v2.AccountService",
+                        "GetSignInAnswer",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        /// Hands the waiting device the sealed account key, or turns it away.
+        pub async fn decide_sign_in(
+            &mut self,
+            request: impl tonic::IntoRequest<super::DecideSignInRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::DecideSignInResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/kastalia.server.v2.AccountService/DecideSignIn",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new("kastalia.server.v2.AccountService", "DecideSignIn"),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        /// Reads the caller's account and its keys.
         pub async fn who_am_i(
             &mut self,
             request: impl tonic::IntoRequest<super::WhoAmIRequest>,
@@ -1040,19 +1399,20 @@ pub mod account_service_client {
                 })?;
             let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
-                "/kastalia.server.v1.AccountService/WhoAmI",
+                "/kastalia.server.v2.AccountService/WhoAmI",
             );
             let mut req = request.into_request();
             req.extensions_mut()
-                .insert(GrpcMethod::new("kastalia.server.v1.AccountService", "WhoAmI"));
+                .insert(GrpcMethod::new("kastalia.server.v2.AccountService", "WhoAmI"));
             self.inner.unary(req, path, codec).await
         }
-        /// Makes a one-time code that pairs another device with the caller's account.
-        pub async fn create_pairing_code(
+        /// Replaces the account's keys, signed by the Recovery Phrase or by the old account key. A device
+        /// that gets no copy of the new account key is signed out in the same step.
+        pub async fn change_keys(
             &mut self,
-            request: impl tonic::IntoRequest<super::CreatePairingCodeRequest>,
+            request: impl tonic::IntoRequest<super::ChangeKeysRequest>,
         ) -> std::result::Result<
-            tonic::Response<super::CreatePairingCodeResponse>,
+            tonic::Response<super::ChangeKeysResponse>,
             tonic::Status,
         > {
             self.inner
@@ -1065,14 +1425,96 @@ pub mod account_service_client {
                 })?;
             let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
-                "/kastalia.server.v1.AccountService/CreatePairingCode",
+                "/kastalia.server.v2.AccountService/ChangeKeys",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new("kastalia.server.v2.AccountService", "ChangeKeys"),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        /// Replaces the caller's sealed profile.
+        pub async fn set_profile(
+            &mut self,
+            request: impl tonic::IntoRequest<super::SetProfileRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::SetProfileResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/kastalia.server.v2.AccountService/SetProfile",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new("kastalia.server.v2.AccountService", "SetProfile"),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        /// Deletes the caller's account and its graphs: at once with the Recovery Phrase, otherwise after
+        /// 30 days in which any of its devices or the phrase brings it back.
+        pub async fn delete_account(
+            &mut self,
+            request: impl tonic::IntoRequest<super::DeleteAccountRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::DeleteAccountResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/kastalia.server.v2.AccountService/DeleteAccount",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new("kastalia.server.v2.AccountService", "DeleteAccount"),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        /// Brings back an account that waits to be deleted.
+        pub async fn restore_account(
+            &mut self,
+            request: impl tonic::IntoRequest<super::RestoreAccountRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::RestoreAccountResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/kastalia.server.v2.AccountService/RestoreAccount",
             );
             let mut req = request.into_request();
             req.extensions_mut()
                 .insert(
                     GrpcMethod::new(
-                        "kastalia.server.v1.AccountService",
-                        "CreatePairingCode",
+                        "kastalia.server.v2.AccountService",
+                        "RestoreAccount",
                     ),
                 );
             self.inner.unary(req, path, codec).await
@@ -1095,287 +1537,12 @@ pub mod account_service_client {
                 })?;
             let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
-                "/kastalia.server.v1.AccountService/CreateInvite",
+                "/kastalia.server.v2.AccountService/CreateInvite",
             );
             let mut req = request.into_request();
             req.extensions_mut()
                 .insert(
-                    GrpcMethod::new("kastalia.server.v1.AccountService", "CreateInvite"),
-                );
-            self.inner.unary(req, path, codec).await
-        }
-        /// Lists the caller's signed-in devices.
-        pub async fn list_devices(
-            &mut self,
-            request: impl tonic::IntoRequest<super::ListDevicesRequest>,
-        ) -> std::result::Result<
-            tonic::Response<super::ListDevicesResponse>,
-            tonic::Status,
-        > {
-            self.inner
-                .ready()
-                .await
-                .map_err(|e| {
-                    tonic::Status::unknown(
-                        format!("Service was not ready: {}", e.into()),
-                    )
-                })?;
-            let codec = tonic_prost::ProstCodec::default();
-            let path = http::uri::PathAndQuery::from_static(
-                "/kastalia.server.v1.AccountService/ListDevices",
-            );
-            let mut req = request.into_request();
-            req.extensions_mut()
-                .insert(
-                    GrpcMethod::new("kastalia.server.v1.AccountService", "ListDevices"),
-                );
-            self.inner.unary(req, path, codec).await
-        }
-        /// Signs one of the caller's devices out, the calling device included.
-        pub async fn revoke_device(
-            &mut self,
-            request: impl tonic::IntoRequest<super::RevokeDeviceRequest>,
-        ) -> std::result::Result<
-            tonic::Response<super::RevokeDeviceResponse>,
-            tonic::Status,
-        > {
-            self.inner
-                .ready()
-                .await
-                .map_err(|e| {
-                    tonic::Status::unknown(
-                        format!("Service was not ready: {}", e.into()),
-                    )
-                })?;
-            let codec = tonic_prost::ProstCodec::default();
-            let path = http::uri::PathAndQuery::from_static(
-                "/kastalia.server.v1.AccountService/RevokeDevice",
-            );
-            let mut req = request.into_request();
-            req.extensions_mut()
-                .insert(
-                    GrpcMethod::new("kastalia.server.v1.AccountService", "RevokeDevice"),
-                );
-            self.inner.unary(req, path, codec).await
-        }
-        /// Lists the graphs the caller owns or that are shared with it, with its role on each.
-        pub async fn list_graphs(
-            &mut self,
-            request: impl tonic::IntoRequest<super::ListGraphsRequest>,
-        ) -> std::result::Result<
-            tonic::Response<super::ListGraphsResponse>,
-            tonic::Status,
-        > {
-            self.inner
-                .ready()
-                .await
-                .map_err(|e| {
-                    tonic::Status::unknown(
-                        format!("Service was not ready: {}", e.into()),
-                    )
-                })?;
-            let codec = tonic_prost::ProstCodec::default();
-            let path = http::uri::PathAndQuery::from_static(
-                "/kastalia.server.v1.AccountService/ListGraphs",
-            );
-            let mut req = request.into_request();
-            req.extensions_mut()
-                .insert(
-                    GrpcMethod::new("kastalia.server.v1.AccountService", "ListGraphs"),
-                );
-            self.inner.unary(req, path, codec).await
-        }
-        /// Creates a graph on the server, or adopts a local graph's id so it uploads as itself.
-        pub async fn create_graph(
-            &mut self,
-            request: impl tonic::IntoRequest<super::CreateGraphRequest>,
-        ) -> std::result::Result<
-            tonic::Response<super::CreateGraphResponse>,
-            tonic::Status,
-        > {
-            self.inner
-                .ready()
-                .await
-                .map_err(|e| {
-                    tonic::Status::unknown(
-                        format!("Service was not ready: {}", e.into()),
-                    )
-                })?;
-            let codec = tonic_prost::ProstCodec::default();
-            let path = http::uri::PathAndQuery::from_static(
-                "/kastalia.server.v1.AccountService/CreateGraph",
-            );
-            let mut req = request.into_request();
-            req.extensions_mut()
-                .insert(
-                    GrpcMethod::new("kastalia.server.v1.AccountService", "CreateGraph"),
-                );
-            self.inner.unary(req, path, codec).await
-        }
-        /// Deletes one of the caller's graphs on the server. Replicas keep their copies.
-        pub async fn delete_graph(
-            &mut self,
-            request: impl tonic::IntoRequest<super::DeleteGraphRequest>,
-        ) -> std::result::Result<
-            tonic::Response<super::DeleteGraphResponse>,
-            tonic::Status,
-        > {
-            self.inner
-                .ready()
-                .await
-                .map_err(|e| {
-                    tonic::Status::unknown(
-                        format!("Service was not ready: {}", e.into()),
-                    )
-                })?;
-            let codec = tonic_prost::ProstCodec::default();
-            let path = http::uri::PathAndQuery::from_static(
-                "/kastalia.server.v1.AccountService/DeleteGraph",
-            );
-            let mut req = request.into_request();
-            req.extensions_mut()
-                .insert(
-                    GrpcMethod::new("kastalia.server.v1.AccountService", "DeleteGraph"),
-                );
-            self.inner.unary(req, path, codec).await
-        }
-        /// Makes a code that shares one of the caller's graphs with a role. Whoever redeems it signs in,
-        /// with a new account when they have none here, and can open the graph. Owners only.
-        pub async fn create_share_code(
-            &mut self,
-            request: impl tonic::IntoRequest<super::CreateShareCodeRequest>,
-        ) -> std::result::Result<
-            tonic::Response<super::CreateShareCodeResponse>,
-            tonic::Status,
-        > {
-            self.inner
-                .ready()
-                .await
-                .map_err(|e| {
-                    tonic::Status::unknown(
-                        format!("Service was not ready: {}", e.into()),
-                    )
-                })?;
-            let codec = tonic_prost::ProstCodec::default();
-            let path = http::uri::PathAndQuery::from_static(
-                "/kastalia.server.v1.AccountService/CreateShareCode",
-            );
-            let mut req = request.into_request();
-            req.extensions_mut()
-                .insert(
-                    GrpcMethod::new(
-                        "kastalia.server.v1.AccountService",
-                        "CreateShareCode",
-                    ),
-                );
-            self.inner.unary(req, path, codec).await
-        }
-        /// Lists the people a graph is shared with. Owners only.
-        pub async fn list_members(
-            &mut self,
-            request: impl tonic::IntoRequest<super::ListMembersRequest>,
-        ) -> std::result::Result<
-            tonic::Response<super::ListMembersResponse>,
-            tonic::Status,
-        > {
-            self.inner
-                .ready()
-                .await
-                .map_err(|e| {
-                    tonic::Status::unknown(
-                        format!("Service was not ready: {}", e.into()),
-                    )
-                })?;
-            let codec = tonic_prost::ProstCodec::default();
-            let path = http::uri::PathAndQuery::from_static(
-                "/kastalia.server.v1.AccountService/ListMembers",
-            );
-            let mut req = request.into_request();
-            req.extensions_mut()
-                .insert(
-                    GrpcMethod::new("kastalia.server.v1.AccountService", "ListMembers"),
-                );
-            self.inner.unary(req, path, codec).await
-        }
-        /// Stops sharing a graph with someone and moves it to a new key in the same step. Their open
-        /// streams end, and so do the share codes they redeemed. Owners only.
-        pub async fn remove_member(
-            &mut self,
-            request: impl tonic::IntoRequest<super::RemoveMemberRequest>,
-        ) -> std::result::Result<
-            tonic::Response<super::RemoveMemberResponse>,
-            tonic::Status,
-        > {
-            self.inner
-                .ready()
-                .await
-                .map_err(|e| {
-                    tonic::Status::unknown(
-                        format!("Service was not ready: {}", e.into()),
-                    )
-                })?;
-            let codec = tonic_prost::ProstCodec::default();
-            let path = http::uri::PathAndQuery::from_static(
-                "/kastalia.server.v1.AccountService/RemoveMember",
-            );
-            let mut req = request.into_request();
-            req.extensions_mut()
-                .insert(
-                    GrpcMethod::new("kastalia.server.v1.AccountService", "RemoveMember"),
-                );
-            self.inner.unary(req, path, codec).await
-        }
-        /// Lists everyone the caller shares any of its graphs with, by name, one entry per person.
-        pub async fn list_people(
-            &mut self,
-            request: impl tonic::IntoRequest<super::ListPeopleRequest>,
-        ) -> std::result::Result<
-            tonic::Response<super::ListPeopleResponse>,
-            tonic::Status,
-        > {
-            self.inner
-                .ready()
-                .await
-                .map_err(|e| {
-                    tonic::Status::unknown(
-                        format!("Service was not ready: {}", e.into()),
-                    )
-                })?;
-            let codec = tonic_prost::ProstCodec::default();
-            let path = http::uri::PathAndQuery::from_static(
-                "/kastalia.server.v1.AccountService/ListPeople",
-            );
-            let mut req = request.into_request();
-            req.extensions_mut()
-                .insert(
-                    GrpcMethod::new("kastalia.server.v1.AccountService", "ListPeople"),
-                );
-            self.inner.unary(req, path, codec).await
-        }
-        /// Stops sharing every one of the caller's graphs with someone, as `RemoveMember` does for one.
-        pub async fn remove_person(
-            &mut self,
-            request: impl tonic::IntoRequest<super::RemovePersonRequest>,
-        ) -> std::result::Result<
-            tonic::Response<super::RemovePersonResponse>,
-            tonic::Status,
-        > {
-            self.inner
-                .ready()
-                .await
-                .map_err(|e| {
-                    tonic::Status::unknown(
-                        format!("Service was not ready: {}", e.into()),
-                    )
-                })?;
-            let codec = tonic_prost::ProstCodec::default();
-            let path = http::uri::PathAndQuery::from_static(
-                "/kastalia.server.v1.AccountService/RemovePerson",
-            );
-            let mut req = request.into_request();
-            req.extensions_mut()
-                .insert(
-                    GrpcMethod::new("kastalia.server.v1.AccountService", "RemovePerson"),
+                    GrpcMethod::new("kastalia.server.v2.AccountService", "CreateInvite"),
                 );
             self.inner.unary(req, path, codec).await
         }
@@ -1397,21 +1564,21 @@ pub mod account_service_client {
                 })?;
             let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
-                "/kastalia.server.v1.AccountService/SetOperator",
+                "/kastalia.server.v2.AccountService/SetOperator",
             );
             let mut req = request.into_request();
             req.extensions_mut()
                 .insert(
-                    GrpcMethod::new("kastalia.server.v1.AccountService", "SetOperator"),
+                    GrpcMethod::new("kastalia.server.v2.AccountService", "SetOperator"),
                 );
             self.inner.unary(req, path, codec).await
         }
-        /// Lists the share codes for the caller's graphs that can still be redeemed, newest first.
-        pub async fn list_share_codes(
+        /// Lists the caller's signed-in devices.
+        pub async fn list_devices(
             &mut self,
-            request: impl tonic::IntoRequest<super::ListShareCodesRequest>,
+            request: impl tonic::IntoRequest<super::ListDevicesRequest>,
         ) -> std::result::Result<
-            tonic::Response<super::ListShareCodesResponse>,
+            tonic::Response<super::ListDevicesResponse>,
             tonic::Status,
         > {
             self.inner
@@ -1424,24 +1591,21 @@ pub mod account_service_client {
                 })?;
             let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
-                "/kastalia.server.v1.AccountService/ListShareCodes",
+                "/kastalia.server.v2.AccountService/ListDevices",
             );
             let mut req = request.into_request();
             req.extensions_mut()
                 .insert(
-                    GrpcMethod::new(
-                        "kastalia.server.v1.AccountService",
-                        "ListShareCodes",
-                    ),
+                    GrpcMethod::new("kastalia.server.v2.AccountService", "ListDevices"),
                 );
             self.inner.unary(req, path, codec).await
         }
-        /// Withdraws one of the caller's share codes, so nobody can redeem it any more.
-        pub async fn revoke_share_code(
+        /// Signs one of the caller's devices out, the calling device included.
+        pub async fn revoke_device(
             &mut self,
-            request: impl tonic::IntoRequest<super::RevokeShareCodeRequest>,
+            request: impl tonic::IntoRequest<super::RevokeDeviceRequest>,
         ) -> std::result::Result<
-            tonic::Response<super::RevokeShareCodeResponse>,
+            tonic::Response<super::RevokeDeviceResponse>,
             tonic::Status,
         > {
             self.inner
@@ -1454,25 +1618,21 @@ pub mod account_service_client {
                 })?;
             let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
-                "/kastalia.server.v1.AccountService/RevokeShareCode",
+                "/kastalia.server.v2.AccountService/RevokeDevice",
             );
             let mut req = request.into_request();
             req.extensions_mut()
                 .insert(
-                    GrpcMethod::new(
-                        "kastalia.server.v1.AccountService",
-                        "RevokeShareCode",
-                    ),
+                    GrpcMethod::new("kastalia.server.v2.AccountService", "RevokeDevice"),
                 );
             self.inner.unary(req, path, codec).await
         }
-        /// Shows a waiting sign-in's device name and request key, so the approving device can show the
-        /// matching code and seal the account key to it.
-        pub async fn get_sign_in(
+        /// Lists the graphs the caller owns or that are shared with it.
+        pub async fn list_graphs(
             &mut self,
-            request: impl tonic::IntoRequest<super::GetSignInRequest>,
+            request: impl tonic::IntoRequest<super::ListGraphsRequest>,
         ) -> std::result::Result<
-            tonic::Response<super::GetSignInResponse>,
+            tonic::Response<super::ListGraphsResponse>,
             tonic::Status,
         > {
             self.inner
@@ -1485,21 +1645,22 @@ pub mod account_service_client {
                 })?;
             let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
-                "/kastalia.server.v1.AccountService/GetSignIn",
+                "/kastalia.server.v2.AccountService/ListGraphs",
             );
             let mut req = request.into_request();
             req.extensions_mut()
                 .insert(
-                    GrpcMethod::new("kastalia.server.v1.AccountService", "GetSignIn"),
+                    GrpcMethod::new("kastalia.server.v2.AccountService", "ListGraphs"),
                 );
             self.inner.unary(req, path, codec).await
         }
-        /// Records the caller's account public keys, once, and stores wrapped copies of its account key.
-        pub async fn set_account_keys(
+        /// Reads a graph's signed member list and what is needed to check it. Its owner also gets
+        /// everyone's public keys and who joined since the list was written.
+        pub async fn get_graph(
             &mut self,
-            request: impl tonic::IntoRequest<super::SetAccountKeysRequest>,
+            request: impl tonic::IntoRequest<super::GetGraphRequest>,
         ) -> std::result::Result<
-            tonic::Response<super::SetAccountKeysResponse>,
+            tonic::Response<super::GetGraphResponse>,
             tonic::Status,
         > {
             self.inner
@@ -1512,24 +1673,21 @@ pub mod account_service_client {
                 })?;
             let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
-                "/kastalia.server.v1.AccountService/SetAccountKeys",
+                "/kastalia.server.v2.AccountService/GetGraph",
             );
             let mut req = request.into_request();
             req.extensions_mut()
                 .insert(
-                    GrpcMethod::new(
-                        "kastalia.server.v1.AccountService",
-                        "SetAccountKeys",
-                    ),
+                    GrpcMethod::new("kastalia.server.v2.AccountService", "GetGraph"),
                 );
             self.inner.unary(req, path, codec).await
         }
-        /// Reads the caller's account public keys and the wrapped copies of its account key.
-        pub async fn get_account_keys(
+        /// Puts a graph on the server under the id it has on the device.
+        pub async fn create_graph(
             &mut self,
-            request: impl tonic::IntoRequest<super::GetAccountKeysRequest>,
+            request: impl tonic::IntoRequest<super::CreateGraphRequest>,
         ) -> std::result::Result<
-            tonic::Response<super::GetAccountKeysResponse>,
+            tonic::Response<super::CreateGraphResponse>,
             tonic::Status,
         > {
             self.inner
@@ -1542,24 +1700,21 @@ pub mod account_service_client {
                 })?;
             let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
-                "/kastalia.server.v1.AccountService/GetAccountKeys",
+                "/kastalia.server.v2.AccountService/CreateGraph",
             );
             let mut req = request.into_request();
             req.extensions_mut()
                 .insert(
-                    GrpcMethod::new(
-                        "kastalia.server.v1.AccountService",
-                        "GetAccountKeys",
-                    ),
+                    GrpcMethod::new("kastalia.server.v2.AccountService", "CreateGraph"),
                 );
             self.inner.unary(req, path, codec).await
         }
-        /// Removes one wrapped copy of the caller's account key, such as a replaced recovery password.
-        pub async fn delete_account_key(
+        /// Changes who may open graphs, their links, keys and names, all in one step. Owners only.
+        pub async fn update_graphs(
             &mut self,
-            request: impl tonic::IntoRequest<super::DeleteAccountKeyRequest>,
+            request: impl tonic::IntoRequest<super::UpdateGraphsRequest>,
         ) -> std::result::Result<
-            tonic::Response<super::DeleteAccountKeyResponse>,
+            tonic::Response<super::UpdateGraphsResponse>,
             tonic::Status,
         > {
             self.inner
@@ -1572,24 +1727,21 @@ pub mod account_service_client {
                 })?;
             let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
-                "/kastalia.server.v1.AccountService/DeleteAccountKey",
+                "/kastalia.server.v2.AccountService/UpdateGraphs",
             );
             let mut req = request.into_request();
             req.extensions_mut()
                 .insert(
-                    GrpcMethod::new(
-                        "kastalia.server.v1.AccountService",
-                        "DeleteAccountKey",
-                    ),
+                    GrpcMethod::new("kastalia.server.v2.AccountService", "UpdateGraphs"),
                 );
             self.inner.unary(req, path, codec).await
         }
-        /// Reads the public keys of a graph's owner and members, to seal its graph key to them.
-        pub async fn get_member_keys(
+        /// Deletes one of the caller's graphs on the server. Replicas keep their copies.
+        pub async fn delete_graph(
             &mut self,
-            request: impl tonic::IntoRequest<super::GetMemberKeysRequest>,
+            request: impl tonic::IntoRequest<super::DeleteGraphRequest>,
         ) -> std::result::Result<
-            tonic::Response<super::GetMemberKeysResponse>,
+            tonic::Response<super::DeleteGraphResponse>,
             tonic::Status,
         > {
             self.inner
@@ -1602,21 +1754,21 @@ pub mod account_service_client {
                 })?;
             let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
-                "/kastalia.server.v1.AccountService/GetMemberKeys",
+                "/kastalia.server.v2.AccountService/DeleteGraph",
             );
             let mut req = request.into_request();
             req.extensions_mut()
                 .insert(
-                    GrpcMethod::new("kastalia.server.v1.AccountService", "GetMemberKeys"),
+                    GrpcMethod::new("kastalia.server.v2.AccountService", "DeleteGraph"),
                 );
             self.inner.unary(req, path, codec).await
         }
-        /// Stores a graph's key sealed to member accounts; an existing copy is never replaced.
-        pub async fn put_graph_keys(
+        /// Joins a graph through a share link with the caller's account.
+        pub async fn join_graph(
             &mut self,
-            request: impl tonic::IntoRequest<super::PutGraphKeysRequest>,
+            request: impl tonic::IntoRequest<super::JoinGraphRequest>,
         ) -> std::result::Result<
-            tonic::Response<super::PutGraphKeysResponse>,
+            tonic::Response<super::JoinGraphResponse>,
             tonic::Status,
         > {
             self.inner
@@ -1629,12 +1781,12 @@ pub mod account_service_client {
                 })?;
             let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
-                "/kastalia.server.v1.AccountService/PutGraphKeys",
+                "/kastalia.server.v2.AccountService/JoinGraph",
             );
             let mut req = request.into_request();
             req.extensions_mut()
                 .insert(
-                    GrpcMethod::new("kastalia.server.v1.AccountService", "PutGraphKeys"),
+                    GrpcMethod::new("kastalia.server.v2.AccountService", "JoinGraph"),
                 );
             self.inner.unary(req, path, codec).await
         }
@@ -1656,21 +1808,21 @@ pub mod account_service_client {
                 })?;
             let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
-                "/kastalia.server.v1.AccountService/GetGraphKeys",
+                "/kastalia.server.v2.AccountService/GetGraphKeys",
             );
             let mut req = request.into_request();
             req.extensions_mut()
                 .insert(
-                    GrpcMethod::new("kastalia.server.v1.AccountService", "GetGraphKeys"),
+                    GrpcMethod::new("kastalia.server.v2.AccountService", "GetGraphKeys"),
                 );
             self.inner.unary(req, path, codec).await
         }
-        /// Records the calling device's signing key, enrolled by its account key.
-        pub async fn enroll_device(
+        /// Keeps copies of a graph's keys that the caller sealed to its own account.
+        pub async fn put_graph_keys(
             &mut self,
-            request: impl tonic::IntoRequest<super::EnrollDeviceRequest>,
+            request: impl tonic::IntoRequest<super::PutGraphKeysRequest>,
         ) -> std::result::Result<
-            tonic::Response<super::EnrollDeviceResponse>,
+            tonic::Response<super::PutGraphKeysResponse>,
             tonic::Status,
         > {
             self.inner
@@ -1683,12 +1835,12 @@ pub mod account_service_client {
                 })?;
             let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
-                "/kastalia.server.v1.AccountService/EnrollDevice",
+                "/kastalia.server.v2.AccountService/PutGraphKeys",
             );
             let mut req = request.into_request();
             req.extensions_mut()
                 .insert(
-                    GrpcMethod::new("kastalia.server.v1.AccountService", "EnrollDevice"),
+                    GrpcMethod::new("kastalia.server.v2.AccountService", "PutGraphKeys"),
                 );
             self.inner.unary(req, path, codec).await
         }
@@ -1708,7 +1860,7 @@ pub mod account_service_server {
     /// Generated trait containing gRPC methods that should be implemented for use with AccountServiceServer.
     #[async_trait]
     pub trait AccountService: std::marker::Send + std::marker::Sync + 'static {
-        /// Says what the server is and how people sign in to it. Needs no token.
+        /// Says what the server is. Needs no token.
         async fn get_server_info(
             &self,
             request: tonic::Request<super::GetServerInfoRequest>,
@@ -1716,16 +1868,25 @@ pub mod account_service_server {
             tonic::Response<super::GetServerInfoResponse>,
             tonic::Status,
         >;
-        /// Trades a setup, invite, pairing or share code for a device token. A share code redeemed with a
-        /// token adds the graph to the caller's account instead of making a new one.
-        async fn redeem_code(
+        /// Says what a setup code, an invite or a share link is for, without using it. Needs no token.
+        async fn check_code(
             &self,
-            request: tonic::Request<super::RedeemCodeRequest>,
+            request: tonic::Request<super::CheckCodeRequest>,
         ) -> std::result::Result<
-            tonic::Response<super::RedeemCodeResponse>,
+            tonic::Response<super::CheckCodeResponse>,
             tonic::Status,
         >;
-        /// Starts a sign-in that a signed-in device approves with the returned user code.
+        /// Makes an account from keys the device made, with a setup code, an invite or a share link, and
+        /// signs the device in. Needs no token.
+        async fn create_account(
+            &self,
+            request: tonic::Request<super::CreateAccountRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::CreateAccountResponse>,
+            tonic::Status,
+        >;
+        /// Starts signing a device in to an existing account: with a code typed on another device, or with
+        /// the Recovery Phrase. Needs no token.
         async fn begin_sign_in(
             &self,
             request: tonic::Request<super::BeginSignInRequest>,
@@ -1733,15 +1894,40 @@ pub mod account_service_server {
             tonic::Response<super::BeginSignInResponse>,
             tonic::Status,
         >;
-        /// Polls a sign-in that `BeginSignIn` started.
-        async fn complete_sign_in(
+        /// Asks where a sign-in stands. Needs only its request.
+        async fn poll_sign_in(
             &self,
-            request: tonic::Request<super::CompleteSignInRequest>,
+            request: tonic::Request<super::PollSignInRequest>,
         ) -> std::result::Result<
-            tonic::Response<super::CompleteSignInResponse>,
+            tonic::Response<super::PollSignInResponse>,
             tonic::Status,
         >;
-        /// Approves or denies a waiting sign-in for the caller's account.
+        /// Answers the approving device once. Needs only the sign-in's request.
+        async fn answer_sign_in(
+            &self,
+            request: tonic::Request<super::AnswerSignInRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::AnswerSignInResponse>,
+            tonic::Status,
+        >;
+        /// Proves the Recovery Phrase and returns what it opens. Needs only the sign-in's request.
+        async fn prove_sign_in(
+            &self,
+            request: tonic::Request<super::ProveSignInRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ProveSignInResponse>,
+            tonic::Status,
+        >;
+        /// Enrolls the device with the account key it received and returns its token. Needs only the
+        /// sign-in's request.
+        async fn finish_sign_in(
+            &self,
+            request: tonic::Request<super::FinishSignInRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::FinishSignInResponse>,
+            tonic::Status,
+        >;
+        /// Sends the approving device's share to the device that waits with a code.
         async fn approve_sign_in(
             &self,
             request: tonic::Request<super::ApproveSignInRequest>,
@@ -1749,17 +1935,59 @@ pub mod account_service_server {
             tonic::Response<super::ApproveSignInResponse>,
             tonic::Status,
         >;
-        /// Reads the caller's account.
+        /// Reads the waiting device's answer, once it is there.
+        async fn get_sign_in_answer(
+            &self,
+            request: tonic::Request<super::GetSignInAnswerRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::GetSignInAnswerResponse>,
+            tonic::Status,
+        >;
+        /// Hands the waiting device the sealed account key, or turns it away.
+        async fn decide_sign_in(
+            &self,
+            request: tonic::Request<super::DecideSignInRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::DecideSignInResponse>,
+            tonic::Status,
+        >;
+        /// Reads the caller's account and its keys.
         async fn who_am_i(
             &self,
             request: tonic::Request<super::WhoAmIRequest>,
         ) -> std::result::Result<tonic::Response<super::WhoAmIResponse>, tonic::Status>;
-        /// Makes a one-time code that pairs another device with the caller's account.
-        async fn create_pairing_code(
+        /// Replaces the account's keys, signed by the Recovery Phrase or by the old account key. A device
+        /// that gets no copy of the new account key is signed out in the same step.
+        async fn change_keys(
             &self,
-            request: tonic::Request<super::CreatePairingCodeRequest>,
+            request: tonic::Request<super::ChangeKeysRequest>,
         ) -> std::result::Result<
-            tonic::Response<super::CreatePairingCodeResponse>,
+            tonic::Response<super::ChangeKeysResponse>,
+            tonic::Status,
+        >;
+        /// Replaces the caller's sealed profile.
+        async fn set_profile(
+            &self,
+            request: tonic::Request<super::SetProfileRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::SetProfileResponse>,
+            tonic::Status,
+        >;
+        /// Deletes the caller's account and its graphs: at once with the Recovery Phrase, otherwise after
+        /// 30 days in which any of its devices or the phrase brings it back.
+        async fn delete_account(
+            &self,
+            request: tonic::Request<super::DeleteAccountRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::DeleteAccountResponse>,
+            tonic::Status,
+        >;
+        /// Brings back an account that waits to be deleted.
+        async fn restore_account(
+            &self,
+            request: tonic::Request<super::RestoreAccountRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::RestoreAccountResponse>,
             tonic::Status,
         >;
         /// Makes a one-time code that creates a new account. Operators only.
@@ -1768,6 +1996,14 @@ pub mod account_service_server {
             request: tonic::Request<super::CreateInviteRequest>,
         ) -> std::result::Result<
             tonic::Response<super::CreateInviteResponse>,
+            tonic::Status,
+        >;
+        /// Makes an account an operator of the server, or a member again. Only the server's owner may.
+        async fn set_operator(
+            &self,
+            request: tonic::Request<super::SetOperatorRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::SetOperatorResponse>,
             tonic::Status,
         >;
         /// Lists the caller's signed-in devices.
@@ -1786,7 +2022,7 @@ pub mod account_service_server {
             tonic::Response<super::RevokeDeviceResponse>,
             tonic::Status,
         >;
-        /// Lists the graphs the caller owns or that are shared with it, with its role on each.
+        /// Lists the graphs the caller owns or that are shared with it.
         async fn list_graphs(
             &self,
             request: tonic::Request<super::ListGraphsRequest>,
@@ -1794,12 +2030,29 @@ pub mod account_service_server {
             tonic::Response<super::ListGraphsResponse>,
             tonic::Status,
         >;
-        /// Creates a graph on the server, or adopts a local graph's id so it uploads as itself.
+        /// Reads a graph's signed member list and what is needed to check it. Its owner also gets
+        /// everyone's public keys and who joined since the list was written.
+        async fn get_graph(
+            &self,
+            request: tonic::Request<super::GetGraphRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::GetGraphResponse>,
+            tonic::Status,
+        >;
+        /// Puts a graph on the server under the id it has on the device.
         async fn create_graph(
             &self,
             request: tonic::Request<super::CreateGraphRequest>,
         ) -> std::result::Result<
             tonic::Response<super::CreateGraphResponse>,
+            tonic::Status,
+        >;
+        /// Changes who may open graphs, their links, keys and names, all in one step. Owners only.
+        async fn update_graphs(
+            &self,
+            request: tonic::Request<super::UpdateGraphsRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::UpdateGraphsResponse>,
             tonic::Status,
         >;
         /// Deletes one of the caller's graphs on the server. Replicas keep their copies.
@@ -1810,119 +2063,12 @@ pub mod account_service_server {
             tonic::Response<super::DeleteGraphResponse>,
             tonic::Status,
         >;
-        /// Makes a code that shares one of the caller's graphs with a role. Whoever redeems it signs in,
-        /// with a new account when they have none here, and can open the graph. Owners only.
-        async fn create_share_code(
+        /// Joins a graph through a share link with the caller's account.
+        async fn join_graph(
             &self,
-            request: tonic::Request<super::CreateShareCodeRequest>,
+            request: tonic::Request<super::JoinGraphRequest>,
         ) -> std::result::Result<
-            tonic::Response<super::CreateShareCodeResponse>,
-            tonic::Status,
-        >;
-        /// Lists the people a graph is shared with. Owners only.
-        async fn list_members(
-            &self,
-            request: tonic::Request<super::ListMembersRequest>,
-        ) -> std::result::Result<
-            tonic::Response<super::ListMembersResponse>,
-            tonic::Status,
-        >;
-        /// Stops sharing a graph with someone and moves it to a new key in the same step. Their open
-        /// streams end, and so do the share codes they redeemed. Owners only.
-        async fn remove_member(
-            &self,
-            request: tonic::Request<super::RemoveMemberRequest>,
-        ) -> std::result::Result<
-            tonic::Response<super::RemoveMemberResponse>,
-            tonic::Status,
-        >;
-        /// Lists everyone the caller shares any of its graphs with, by name, one entry per person.
-        async fn list_people(
-            &self,
-            request: tonic::Request<super::ListPeopleRequest>,
-        ) -> std::result::Result<
-            tonic::Response<super::ListPeopleResponse>,
-            tonic::Status,
-        >;
-        /// Stops sharing every one of the caller's graphs with someone, as `RemoveMember` does for one.
-        async fn remove_person(
-            &self,
-            request: tonic::Request<super::RemovePersonRequest>,
-        ) -> std::result::Result<
-            tonic::Response<super::RemovePersonResponse>,
-            tonic::Status,
-        >;
-        /// Makes an account an operator of the server, or a member again. Only the server's owner may.
-        async fn set_operator(
-            &self,
-            request: tonic::Request<super::SetOperatorRequest>,
-        ) -> std::result::Result<
-            tonic::Response<super::SetOperatorResponse>,
-            tonic::Status,
-        >;
-        /// Lists the share codes for the caller's graphs that can still be redeemed, newest first.
-        async fn list_share_codes(
-            &self,
-            request: tonic::Request<super::ListShareCodesRequest>,
-        ) -> std::result::Result<
-            tonic::Response<super::ListShareCodesResponse>,
-            tonic::Status,
-        >;
-        /// Withdraws one of the caller's share codes, so nobody can redeem it any more.
-        async fn revoke_share_code(
-            &self,
-            request: tonic::Request<super::RevokeShareCodeRequest>,
-        ) -> std::result::Result<
-            tonic::Response<super::RevokeShareCodeResponse>,
-            tonic::Status,
-        >;
-        /// Shows a waiting sign-in's device name and request key, so the approving device can show the
-        /// matching code and seal the account key to it.
-        async fn get_sign_in(
-            &self,
-            request: tonic::Request<super::GetSignInRequest>,
-        ) -> std::result::Result<
-            tonic::Response<super::GetSignInResponse>,
-            tonic::Status,
-        >;
-        /// Records the caller's account public keys, once, and stores wrapped copies of its account key.
-        async fn set_account_keys(
-            &self,
-            request: tonic::Request<super::SetAccountKeysRequest>,
-        ) -> std::result::Result<
-            tonic::Response<super::SetAccountKeysResponse>,
-            tonic::Status,
-        >;
-        /// Reads the caller's account public keys and the wrapped copies of its account key.
-        async fn get_account_keys(
-            &self,
-            request: tonic::Request<super::GetAccountKeysRequest>,
-        ) -> std::result::Result<
-            tonic::Response<super::GetAccountKeysResponse>,
-            tonic::Status,
-        >;
-        /// Removes one wrapped copy of the caller's account key, such as a replaced recovery password.
-        async fn delete_account_key(
-            &self,
-            request: tonic::Request<super::DeleteAccountKeyRequest>,
-        ) -> std::result::Result<
-            tonic::Response<super::DeleteAccountKeyResponse>,
-            tonic::Status,
-        >;
-        /// Reads the public keys of a graph's owner and members, to seal its graph key to them.
-        async fn get_member_keys(
-            &self,
-            request: tonic::Request<super::GetMemberKeysRequest>,
-        ) -> std::result::Result<
-            tonic::Response<super::GetMemberKeysResponse>,
-            tonic::Status,
-        >;
-        /// Stores a graph's key sealed to member accounts; an existing copy is never replaced.
-        async fn put_graph_keys(
-            &self,
-            request: tonic::Request<super::PutGraphKeysRequest>,
-        ) -> std::result::Result<
-            tonic::Response<super::PutGraphKeysResponse>,
+            tonic::Response<super::JoinGraphResponse>,
             tonic::Status,
         >;
         /// Reads the caller's sealed copies of a graph's keys, every epoch.
@@ -1933,16 +2079,16 @@ pub mod account_service_server {
             tonic::Response<super::GetGraphKeysResponse>,
             tonic::Status,
         >;
-        /// Records the calling device's signing key, enrolled by its account key.
-        async fn enroll_device(
+        /// Keeps copies of a graph's keys that the caller sealed to its own account.
+        async fn put_graph_keys(
             &self,
-            request: tonic::Request<super::EnrollDeviceRequest>,
+            request: tonic::Request<super::PutGraphKeysRequest>,
         ) -> std::result::Result<
-            tonic::Response<super::EnrollDeviceResponse>,
+            tonic::Response<super::PutGraphKeysResponse>,
             tonic::Status,
         >;
     }
-    /// Accounts, devices, codes and graphs on a server.
+    /// Accounts, devices, sign-ins and shared graphs on a server.
     #[derive(Debug)]
     pub struct AccountServiceServer<T> {
         inner: Arc<T>,
@@ -2019,7 +2165,7 @@ pub mod account_service_server {
         }
         fn call(&mut self, req: http::Request<B>) -> Self::Future {
             match req.uri().path() {
-                "/kastalia.server.v1.AccountService/GetServerInfo" => {
+                "/kastalia.server.v2.AccountService/GetServerInfo" => {
                     #[allow(non_camel_case_types)]
                     struct GetServerInfoSvc<T: AccountService>(pub Arc<T>);
                     impl<
@@ -2065,25 +2211,25 @@ pub mod account_service_server {
                     };
                     Box::pin(fut)
                 }
-                "/kastalia.server.v1.AccountService/RedeemCode" => {
+                "/kastalia.server.v2.AccountService/CheckCode" => {
                     #[allow(non_camel_case_types)]
-                    struct RedeemCodeSvc<T: AccountService>(pub Arc<T>);
+                    struct CheckCodeSvc<T: AccountService>(pub Arc<T>);
                     impl<
                         T: AccountService,
-                    > tonic::server::UnaryService<super::RedeemCodeRequest>
-                    for RedeemCodeSvc<T> {
-                        type Response = super::RedeemCodeResponse;
+                    > tonic::server::UnaryService<super::CheckCodeRequest>
+                    for CheckCodeSvc<T> {
+                        type Response = super::CheckCodeResponse;
                         type Future = BoxFuture<
                             tonic::Response<Self::Response>,
                             tonic::Status,
                         >;
                         fn call(
                             &mut self,
-                            request: tonic::Request<super::RedeemCodeRequest>,
+                            request: tonic::Request<super::CheckCodeRequest>,
                         ) -> Self::Future {
                             let inner = Arc::clone(&self.0);
                             let fut = async move {
-                                <T as AccountService>::redeem_code(&inner, request).await
+                                <T as AccountService>::check_code(&inner, request).await
                             };
                             Box::pin(fut)
                         }
@@ -2094,7 +2240,7 @@ pub mod account_service_server {
                     let max_encoding_message_size = self.max_encoding_message_size;
                     let inner = self.inner.clone();
                     let fut = async move {
-                        let method = RedeemCodeSvc(inner);
+                        let method = CheckCodeSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(
@@ -2110,7 +2256,52 @@ pub mod account_service_server {
                     };
                     Box::pin(fut)
                 }
-                "/kastalia.server.v1.AccountService/BeginSignIn" => {
+                "/kastalia.server.v2.AccountService/CreateAccount" => {
+                    #[allow(non_camel_case_types)]
+                    struct CreateAccountSvc<T: AccountService>(pub Arc<T>);
+                    impl<
+                        T: AccountService,
+                    > tonic::server::UnaryService<super::CreateAccountRequest>
+                    for CreateAccountSvc<T> {
+                        type Response = super::CreateAccountResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::CreateAccountRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as AccountService>::create_account(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = CreateAccountSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/kastalia.server.v2.AccountService/BeginSignIn" => {
                     #[allow(non_camel_case_types)]
                     struct BeginSignInSvc<T: AccountService>(pub Arc<T>);
                     impl<
@@ -2155,26 +2346,25 @@ pub mod account_service_server {
                     };
                     Box::pin(fut)
                 }
-                "/kastalia.server.v1.AccountService/CompleteSignIn" => {
+                "/kastalia.server.v2.AccountService/PollSignIn" => {
                     #[allow(non_camel_case_types)]
-                    struct CompleteSignInSvc<T: AccountService>(pub Arc<T>);
+                    struct PollSignInSvc<T: AccountService>(pub Arc<T>);
                     impl<
                         T: AccountService,
-                    > tonic::server::UnaryService<super::CompleteSignInRequest>
-                    for CompleteSignInSvc<T> {
-                        type Response = super::CompleteSignInResponse;
+                    > tonic::server::UnaryService<super::PollSignInRequest>
+                    for PollSignInSvc<T> {
+                        type Response = super::PollSignInResponse;
                         type Future = BoxFuture<
                             tonic::Response<Self::Response>,
                             tonic::Status,
                         >;
                         fn call(
                             &mut self,
-                            request: tonic::Request<super::CompleteSignInRequest>,
+                            request: tonic::Request<super::PollSignInRequest>,
                         ) -> Self::Future {
                             let inner = Arc::clone(&self.0);
                             let fut = async move {
-                                <T as AccountService>::complete_sign_in(&inner, request)
-                                    .await
+                                <T as AccountService>::poll_sign_in(&inner, request).await
                             };
                             Box::pin(fut)
                         }
@@ -2185,7 +2375,7 @@ pub mod account_service_server {
                     let max_encoding_message_size = self.max_encoding_message_size;
                     let inner = self.inner.clone();
                     let fut = async move {
-                        let method = CompleteSignInSvc(inner);
+                        let method = PollSignInSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(
@@ -2201,7 +2391,142 @@ pub mod account_service_server {
                     };
                     Box::pin(fut)
                 }
-                "/kastalia.server.v1.AccountService/ApproveSignIn" => {
+                "/kastalia.server.v2.AccountService/AnswerSignIn" => {
+                    #[allow(non_camel_case_types)]
+                    struct AnswerSignInSvc<T: AccountService>(pub Arc<T>);
+                    impl<
+                        T: AccountService,
+                    > tonic::server::UnaryService<super::AnswerSignInRequest>
+                    for AnswerSignInSvc<T> {
+                        type Response = super::AnswerSignInResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::AnswerSignInRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as AccountService>::answer_sign_in(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = AnswerSignInSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/kastalia.server.v2.AccountService/ProveSignIn" => {
+                    #[allow(non_camel_case_types)]
+                    struct ProveSignInSvc<T: AccountService>(pub Arc<T>);
+                    impl<
+                        T: AccountService,
+                    > tonic::server::UnaryService<super::ProveSignInRequest>
+                    for ProveSignInSvc<T> {
+                        type Response = super::ProveSignInResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::ProveSignInRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as AccountService>::prove_sign_in(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = ProveSignInSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/kastalia.server.v2.AccountService/FinishSignIn" => {
+                    #[allow(non_camel_case_types)]
+                    struct FinishSignInSvc<T: AccountService>(pub Arc<T>);
+                    impl<
+                        T: AccountService,
+                    > tonic::server::UnaryService<super::FinishSignInRequest>
+                    for FinishSignInSvc<T> {
+                        type Response = super::FinishSignInResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::FinishSignInRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as AccountService>::finish_sign_in(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = FinishSignInSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/kastalia.server.v2.AccountService/ApproveSignIn" => {
                     #[allow(non_camel_case_types)]
                     struct ApproveSignInSvc<T: AccountService>(pub Arc<T>);
                     impl<
@@ -2247,7 +2572,98 @@ pub mod account_service_server {
                     };
                     Box::pin(fut)
                 }
-                "/kastalia.server.v1.AccountService/WhoAmI" => {
+                "/kastalia.server.v2.AccountService/GetSignInAnswer" => {
+                    #[allow(non_camel_case_types)]
+                    struct GetSignInAnswerSvc<T: AccountService>(pub Arc<T>);
+                    impl<
+                        T: AccountService,
+                    > tonic::server::UnaryService<super::GetSignInAnswerRequest>
+                    for GetSignInAnswerSvc<T> {
+                        type Response = super::GetSignInAnswerResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::GetSignInAnswerRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as AccountService>::get_sign_in_answer(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = GetSignInAnswerSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/kastalia.server.v2.AccountService/DecideSignIn" => {
+                    #[allow(non_camel_case_types)]
+                    struct DecideSignInSvc<T: AccountService>(pub Arc<T>);
+                    impl<
+                        T: AccountService,
+                    > tonic::server::UnaryService<super::DecideSignInRequest>
+                    for DecideSignInSvc<T> {
+                        type Response = super::DecideSignInResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::DecideSignInRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as AccountService>::decide_sign_in(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = DecideSignInSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/kastalia.server.v2.AccountService/WhoAmI" => {
                     #[allow(non_camel_case_types)]
                     struct WhoAmISvc<T: AccountService>(pub Arc<T>);
                     impl<
@@ -2292,26 +2708,25 @@ pub mod account_service_server {
                     };
                     Box::pin(fut)
                 }
-                "/kastalia.server.v1.AccountService/CreatePairingCode" => {
+                "/kastalia.server.v2.AccountService/ChangeKeys" => {
                     #[allow(non_camel_case_types)]
-                    struct CreatePairingCodeSvc<T: AccountService>(pub Arc<T>);
+                    struct ChangeKeysSvc<T: AccountService>(pub Arc<T>);
                     impl<
                         T: AccountService,
-                    > tonic::server::UnaryService<super::CreatePairingCodeRequest>
-                    for CreatePairingCodeSvc<T> {
-                        type Response = super::CreatePairingCodeResponse;
+                    > tonic::server::UnaryService<super::ChangeKeysRequest>
+                    for ChangeKeysSvc<T> {
+                        type Response = super::ChangeKeysResponse;
                         type Future = BoxFuture<
                             tonic::Response<Self::Response>,
                             tonic::Status,
                         >;
                         fn call(
                             &mut self,
-                            request: tonic::Request<super::CreatePairingCodeRequest>,
+                            request: tonic::Request<super::ChangeKeysRequest>,
                         ) -> Self::Future {
                             let inner = Arc::clone(&self.0);
                             let fut = async move {
-                                <T as AccountService>::create_pairing_code(&inner, request)
-                                    .await
+                                <T as AccountService>::change_keys(&inner, request).await
                             };
                             Box::pin(fut)
                         }
@@ -2322,7 +2737,7 @@ pub mod account_service_server {
                     let max_encoding_message_size = self.max_encoding_message_size;
                     let inner = self.inner.clone();
                     let fut = async move {
-                        let method = CreatePairingCodeSvc(inner);
+                        let method = ChangeKeysSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(
@@ -2338,7 +2753,143 @@ pub mod account_service_server {
                     };
                     Box::pin(fut)
                 }
-                "/kastalia.server.v1.AccountService/CreateInvite" => {
+                "/kastalia.server.v2.AccountService/SetProfile" => {
+                    #[allow(non_camel_case_types)]
+                    struct SetProfileSvc<T: AccountService>(pub Arc<T>);
+                    impl<
+                        T: AccountService,
+                    > tonic::server::UnaryService<super::SetProfileRequest>
+                    for SetProfileSvc<T> {
+                        type Response = super::SetProfileResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::SetProfileRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as AccountService>::set_profile(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = SetProfileSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/kastalia.server.v2.AccountService/DeleteAccount" => {
+                    #[allow(non_camel_case_types)]
+                    struct DeleteAccountSvc<T: AccountService>(pub Arc<T>);
+                    impl<
+                        T: AccountService,
+                    > tonic::server::UnaryService<super::DeleteAccountRequest>
+                    for DeleteAccountSvc<T> {
+                        type Response = super::DeleteAccountResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::DeleteAccountRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as AccountService>::delete_account(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = DeleteAccountSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/kastalia.server.v2.AccountService/RestoreAccount" => {
+                    #[allow(non_camel_case_types)]
+                    struct RestoreAccountSvc<T: AccountService>(pub Arc<T>);
+                    impl<
+                        T: AccountService,
+                    > tonic::server::UnaryService<super::RestoreAccountRequest>
+                    for RestoreAccountSvc<T> {
+                        type Response = super::RestoreAccountResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::RestoreAccountRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as AccountService>::restore_account(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = RestoreAccountSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/kastalia.server.v2.AccountService/CreateInvite" => {
                     #[allow(non_camel_case_types)]
                     struct CreateInviteSvc<T: AccountService>(pub Arc<T>);
                     impl<
@@ -2383,458 +2934,7 @@ pub mod account_service_server {
                     };
                     Box::pin(fut)
                 }
-                "/kastalia.server.v1.AccountService/ListDevices" => {
-                    #[allow(non_camel_case_types)]
-                    struct ListDevicesSvc<T: AccountService>(pub Arc<T>);
-                    impl<
-                        T: AccountService,
-                    > tonic::server::UnaryService<super::ListDevicesRequest>
-                    for ListDevicesSvc<T> {
-                        type Response = super::ListDevicesResponse;
-                        type Future = BoxFuture<
-                            tonic::Response<Self::Response>,
-                            tonic::Status,
-                        >;
-                        fn call(
-                            &mut self,
-                            request: tonic::Request<super::ListDevicesRequest>,
-                        ) -> Self::Future {
-                            let inner = Arc::clone(&self.0);
-                            let fut = async move {
-                                <T as AccountService>::list_devices(&inner, request).await
-                            };
-                            Box::pin(fut)
-                        }
-                    }
-                    let accept_compression_encodings = self.accept_compression_encodings;
-                    let send_compression_encodings = self.send_compression_encodings;
-                    let max_decoding_message_size = self.max_decoding_message_size;
-                    let max_encoding_message_size = self.max_encoding_message_size;
-                    let inner = self.inner.clone();
-                    let fut = async move {
-                        let method = ListDevicesSvc(inner);
-                        let codec = tonic_prost::ProstCodec::default();
-                        let mut grpc = tonic::server::Grpc::new(codec)
-                            .apply_compression_config(
-                                accept_compression_encodings,
-                                send_compression_encodings,
-                            )
-                            .apply_max_message_size_config(
-                                max_decoding_message_size,
-                                max_encoding_message_size,
-                            );
-                        let res = grpc.unary(method, req).await;
-                        Ok(res)
-                    };
-                    Box::pin(fut)
-                }
-                "/kastalia.server.v1.AccountService/RevokeDevice" => {
-                    #[allow(non_camel_case_types)]
-                    struct RevokeDeviceSvc<T: AccountService>(pub Arc<T>);
-                    impl<
-                        T: AccountService,
-                    > tonic::server::UnaryService<super::RevokeDeviceRequest>
-                    for RevokeDeviceSvc<T> {
-                        type Response = super::RevokeDeviceResponse;
-                        type Future = BoxFuture<
-                            tonic::Response<Self::Response>,
-                            tonic::Status,
-                        >;
-                        fn call(
-                            &mut self,
-                            request: tonic::Request<super::RevokeDeviceRequest>,
-                        ) -> Self::Future {
-                            let inner = Arc::clone(&self.0);
-                            let fut = async move {
-                                <T as AccountService>::revoke_device(&inner, request).await
-                            };
-                            Box::pin(fut)
-                        }
-                    }
-                    let accept_compression_encodings = self.accept_compression_encodings;
-                    let send_compression_encodings = self.send_compression_encodings;
-                    let max_decoding_message_size = self.max_decoding_message_size;
-                    let max_encoding_message_size = self.max_encoding_message_size;
-                    let inner = self.inner.clone();
-                    let fut = async move {
-                        let method = RevokeDeviceSvc(inner);
-                        let codec = tonic_prost::ProstCodec::default();
-                        let mut grpc = tonic::server::Grpc::new(codec)
-                            .apply_compression_config(
-                                accept_compression_encodings,
-                                send_compression_encodings,
-                            )
-                            .apply_max_message_size_config(
-                                max_decoding_message_size,
-                                max_encoding_message_size,
-                            );
-                        let res = grpc.unary(method, req).await;
-                        Ok(res)
-                    };
-                    Box::pin(fut)
-                }
-                "/kastalia.server.v1.AccountService/ListGraphs" => {
-                    #[allow(non_camel_case_types)]
-                    struct ListGraphsSvc<T: AccountService>(pub Arc<T>);
-                    impl<
-                        T: AccountService,
-                    > tonic::server::UnaryService<super::ListGraphsRequest>
-                    for ListGraphsSvc<T> {
-                        type Response = super::ListGraphsResponse;
-                        type Future = BoxFuture<
-                            tonic::Response<Self::Response>,
-                            tonic::Status,
-                        >;
-                        fn call(
-                            &mut self,
-                            request: tonic::Request<super::ListGraphsRequest>,
-                        ) -> Self::Future {
-                            let inner = Arc::clone(&self.0);
-                            let fut = async move {
-                                <T as AccountService>::list_graphs(&inner, request).await
-                            };
-                            Box::pin(fut)
-                        }
-                    }
-                    let accept_compression_encodings = self.accept_compression_encodings;
-                    let send_compression_encodings = self.send_compression_encodings;
-                    let max_decoding_message_size = self.max_decoding_message_size;
-                    let max_encoding_message_size = self.max_encoding_message_size;
-                    let inner = self.inner.clone();
-                    let fut = async move {
-                        let method = ListGraphsSvc(inner);
-                        let codec = tonic_prost::ProstCodec::default();
-                        let mut grpc = tonic::server::Grpc::new(codec)
-                            .apply_compression_config(
-                                accept_compression_encodings,
-                                send_compression_encodings,
-                            )
-                            .apply_max_message_size_config(
-                                max_decoding_message_size,
-                                max_encoding_message_size,
-                            );
-                        let res = grpc.unary(method, req).await;
-                        Ok(res)
-                    };
-                    Box::pin(fut)
-                }
-                "/kastalia.server.v1.AccountService/CreateGraph" => {
-                    #[allow(non_camel_case_types)]
-                    struct CreateGraphSvc<T: AccountService>(pub Arc<T>);
-                    impl<
-                        T: AccountService,
-                    > tonic::server::UnaryService<super::CreateGraphRequest>
-                    for CreateGraphSvc<T> {
-                        type Response = super::CreateGraphResponse;
-                        type Future = BoxFuture<
-                            tonic::Response<Self::Response>,
-                            tonic::Status,
-                        >;
-                        fn call(
-                            &mut self,
-                            request: tonic::Request<super::CreateGraphRequest>,
-                        ) -> Self::Future {
-                            let inner = Arc::clone(&self.0);
-                            let fut = async move {
-                                <T as AccountService>::create_graph(&inner, request).await
-                            };
-                            Box::pin(fut)
-                        }
-                    }
-                    let accept_compression_encodings = self.accept_compression_encodings;
-                    let send_compression_encodings = self.send_compression_encodings;
-                    let max_decoding_message_size = self.max_decoding_message_size;
-                    let max_encoding_message_size = self.max_encoding_message_size;
-                    let inner = self.inner.clone();
-                    let fut = async move {
-                        let method = CreateGraphSvc(inner);
-                        let codec = tonic_prost::ProstCodec::default();
-                        let mut grpc = tonic::server::Grpc::new(codec)
-                            .apply_compression_config(
-                                accept_compression_encodings,
-                                send_compression_encodings,
-                            )
-                            .apply_max_message_size_config(
-                                max_decoding_message_size,
-                                max_encoding_message_size,
-                            );
-                        let res = grpc.unary(method, req).await;
-                        Ok(res)
-                    };
-                    Box::pin(fut)
-                }
-                "/kastalia.server.v1.AccountService/DeleteGraph" => {
-                    #[allow(non_camel_case_types)]
-                    struct DeleteGraphSvc<T: AccountService>(pub Arc<T>);
-                    impl<
-                        T: AccountService,
-                    > tonic::server::UnaryService<super::DeleteGraphRequest>
-                    for DeleteGraphSvc<T> {
-                        type Response = super::DeleteGraphResponse;
-                        type Future = BoxFuture<
-                            tonic::Response<Self::Response>,
-                            tonic::Status,
-                        >;
-                        fn call(
-                            &mut self,
-                            request: tonic::Request<super::DeleteGraphRequest>,
-                        ) -> Self::Future {
-                            let inner = Arc::clone(&self.0);
-                            let fut = async move {
-                                <T as AccountService>::delete_graph(&inner, request).await
-                            };
-                            Box::pin(fut)
-                        }
-                    }
-                    let accept_compression_encodings = self.accept_compression_encodings;
-                    let send_compression_encodings = self.send_compression_encodings;
-                    let max_decoding_message_size = self.max_decoding_message_size;
-                    let max_encoding_message_size = self.max_encoding_message_size;
-                    let inner = self.inner.clone();
-                    let fut = async move {
-                        let method = DeleteGraphSvc(inner);
-                        let codec = tonic_prost::ProstCodec::default();
-                        let mut grpc = tonic::server::Grpc::new(codec)
-                            .apply_compression_config(
-                                accept_compression_encodings,
-                                send_compression_encodings,
-                            )
-                            .apply_max_message_size_config(
-                                max_decoding_message_size,
-                                max_encoding_message_size,
-                            );
-                        let res = grpc.unary(method, req).await;
-                        Ok(res)
-                    };
-                    Box::pin(fut)
-                }
-                "/kastalia.server.v1.AccountService/CreateShareCode" => {
-                    #[allow(non_camel_case_types)]
-                    struct CreateShareCodeSvc<T: AccountService>(pub Arc<T>);
-                    impl<
-                        T: AccountService,
-                    > tonic::server::UnaryService<super::CreateShareCodeRequest>
-                    for CreateShareCodeSvc<T> {
-                        type Response = super::CreateShareCodeResponse;
-                        type Future = BoxFuture<
-                            tonic::Response<Self::Response>,
-                            tonic::Status,
-                        >;
-                        fn call(
-                            &mut self,
-                            request: tonic::Request<super::CreateShareCodeRequest>,
-                        ) -> Self::Future {
-                            let inner = Arc::clone(&self.0);
-                            let fut = async move {
-                                <T as AccountService>::create_share_code(&inner, request)
-                                    .await
-                            };
-                            Box::pin(fut)
-                        }
-                    }
-                    let accept_compression_encodings = self.accept_compression_encodings;
-                    let send_compression_encodings = self.send_compression_encodings;
-                    let max_decoding_message_size = self.max_decoding_message_size;
-                    let max_encoding_message_size = self.max_encoding_message_size;
-                    let inner = self.inner.clone();
-                    let fut = async move {
-                        let method = CreateShareCodeSvc(inner);
-                        let codec = tonic_prost::ProstCodec::default();
-                        let mut grpc = tonic::server::Grpc::new(codec)
-                            .apply_compression_config(
-                                accept_compression_encodings,
-                                send_compression_encodings,
-                            )
-                            .apply_max_message_size_config(
-                                max_decoding_message_size,
-                                max_encoding_message_size,
-                            );
-                        let res = grpc.unary(method, req).await;
-                        Ok(res)
-                    };
-                    Box::pin(fut)
-                }
-                "/kastalia.server.v1.AccountService/ListMembers" => {
-                    #[allow(non_camel_case_types)]
-                    struct ListMembersSvc<T: AccountService>(pub Arc<T>);
-                    impl<
-                        T: AccountService,
-                    > tonic::server::UnaryService<super::ListMembersRequest>
-                    for ListMembersSvc<T> {
-                        type Response = super::ListMembersResponse;
-                        type Future = BoxFuture<
-                            tonic::Response<Self::Response>,
-                            tonic::Status,
-                        >;
-                        fn call(
-                            &mut self,
-                            request: tonic::Request<super::ListMembersRequest>,
-                        ) -> Self::Future {
-                            let inner = Arc::clone(&self.0);
-                            let fut = async move {
-                                <T as AccountService>::list_members(&inner, request).await
-                            };
-                            Box::pin(fut)
-                        }
-                    }
-                    let accept_compression_encodings = self.accept_compression_encodings;
-                    let send_compression_encodings = self.send_compression_encodings;
-                    let max_decoding_message_size = self.max_decoding_message_size;
-                    let max_encoding_message_size = self.max_encoding_message_size;
-                    let inner = self.inner.clone();
-                    let fut = async move {
-                        let method = ListMembersSvc(inner);
-                        let codec = tonic_prost::ProstCodec::default();
-                        let mut grpc = tonic::server::Grpc::new(codec)
-                            .apply_compression_config(
-                                accept_compression_encodings,
-                                send_compression_encodings,
-                            )
-                            .apply_max_message_size_config(
-                                max_decoding_message_size,
-                                max_encoding_message_size,
-                            );
-                        let res = grpc.unary(method, req).await;
-                        Ok(res)
-                    };
-                    Box::pin(fut)
-                }
-                "/kastalia.server.v1.AccountService/RemoveMember" => {
-                    #[allow(non_camel_case_types)]
-                    struct RemoveMemberSvc<T: AccountService>(pub Arc<T>);
-                    impl<
-                        T: AccountService,
-                    > tonic::server::UnaryService<super::RemoveMemberRequest>
-                    for RemoveMemberSvc<T> {
-                        type Response = super::RemoveMemberResponse;
-                        type Future = BoxFuture<
-                            tonic::Response<Self::Response>,
-                            tonic::Status,
-                        >;
-                        fn call(
-                            &mut self,
-                            request: tonic::Request<super::RemoveMemberRequest>,
-                        ) -> Self::Future {
-                            let inner = Arc::clone(&self.0);
-                            let fut = async move {
-                                <T as AccountService>::remove_member(&inner, request).await
-                            };
-                            Box::pin(fut)
-                        }
-                    }
-                    let accept_compression_encodings = self.accept_compression_encodings;
-                    let send_compression_encodings = self.send_compression_encodings;
-                    let max_decoding_message_size = self.max_decoding_message_size;
-                    let max_encoding_message_size = self.max_encoding_message_size;
-                    let inner = self.inner.clone();
-                    let fut = async move {
-                        let method = RemoveMemberSvc(inner);
-                        let codec = tonic_prost::ProstCodec::default();
-                        let mut grpc = tonic::server::Grpc::new(codec)
-                            .apply_compression_config(
-                                accept_compression_encodings,
-                                send_compression_encodings,
-                            )
-                            .apply_max_message_size_config(
-                                max_decoding_message_size,
-                                max_encoding_message_size,
-                            );
-                        let res = grpc.unary(method, req).await;
-                        Ok(res)
-                    };
-                    Box::pin(fut)
-                }
-                "/kastalia.server.v1.AccountService/ListPeople" => {
-                    #[allow(non_camel_case_types)]
-                    struct ListPeopleSvc<T: AccountService>(pub Arc<T>);
-                    impl<
-                        T: AccountService,
-                    > tonic::server::UnaryService<super::ListPeopleRequest>
-                    for ListPeopleSvc<T> {
-                        type Response = super::ListPeopleResponse;
-                        type Future = BoxFuture<
-                            tonic::Response<Self::Response>,
-                            tonic::Status,
-                        >;
-                        fn call(
-                            &mut self,
-                            request: tonic::Request<super::ListPeopleRequest>,
-                        ) -> Self::Future {
-                            let inner = Arc::clone(&self.0);
-                            let fut = async move {
-                                <T as AccountService>::list_people(&inner, request).await
-                            };
-                            Box::pin(fut)
-                        }
-                    }
-                    let accept_compression_encodings = self.accept_compression_encodings;
-                    let send_compression_encodings = self.send_compression_encodings;
-                    let max_decoding_message_size = self.max_decoding_message_size;
-                    let max_encoding_message_size = self.max_encoding_message_size;
-                    let inner = self.inner.clone();
-                    let fut = async move {
-                        let method = ListPeopleSvc(inner);
-                        let codec = tonic_prost::ProstCodec::default();
-                        let mut grpc = tonic::server::Grpc::new(codec)
-                            .apply_compression_config(
-                                accept_compression_encodings,
-                                send_compression_encodings,
-                            )
-                            .apply_max_message_size_config(
-                                max_decoding_message_size,
-                                max_encoding_message_size,
-                            );
-                        let res = grpc.unary(method, req).await;
-                        Ok(res)
-                    };
-                    Box::pin(fut)
-                }
-                "/kastalia.server.v1.AccountService/RemovePerson" => {
-                    #[allow(non_camel_case_types)]
-                    struct RemovePersonSvc<T: AccountService>(pub Arc<T>);
-                    impl<
-                        T: AccountService,
-                    > tonic::server::UnaryService<super::RemovePersonRequest>
-                    for RemovePersonSvc<T> {
-                        type Response = super::RemovePersonResponse;
-                        type Future = BoxFuture<
-                            tonic::Response<Self::Response>,
-                            tonic::Status,
-                        >;
-                        fn call(
-                            &mut self,
-                            request: tonic::Request<super::RemovePersonRequest>,
-                        ) -> Self::Future {
-                            let inner = Arc::clone(&self.0);
-                            let fut = async move {
-                                <T as AccountService>::remove_person(&inner, request).await
-                            };
-                            Box::pin(fut)
-                        }
-                    }
-                    let accept_compression_encodings = self.accept_compression_encodings;
-                    let send_compression_encodings = self.send_compression_encodings;
-                    let max_decoding_message_size = self.max_decoding_message_size;
-                    let max_encoding_message_size = self.max_encoding_message_size;
-                    let inner = self.inner.clone();
-                    let fut = async move {
-                        let method = RemovePersonSvc(inner);
-                        let codec = tonic_prost::ProstCodec::default();
-                        let mut grpc = tonic::server::Grpc::new(codec)
-                            .apply_compression_config(
-                                accept_compression_encodings,
-                                send_compression_encodings,
-                            )
-                            .apply_max_message_size_config(
-                                max_decoding_message_size,
-                                max_encoding_message_size,
-                            );
-                        let res = grpc.unary(method, req).await;
-                        Ok(res)
-                    };
-                    Box::pin(fut)
-                }
-                "/kastalia.server.v1.AccountService/SetOperator" => {
+                "/kastalia.server.v2.AccountService/SetOperator" => {
                     #[allow(non_camel_case_types)]
                     struct SetOperatorSvc<T: AccountService>(pub Arc<T>);
                     impl<
@@ -2879,26 +2979,25 @@ pub mod account_service_server {
                     };
                     Box::pin(fut)
                 }
-                "/kastalia.server.v1.AccountService/ListShareCodes" => {
+                "/kastalia.server.v2.AccountService/ListDevices" => {
                     #[allow(non_camel_case_types)]
-                    struct ListShareCodesSvc<T: AccountService>(pub Arc<T>);
+                    struct ListDevicesSvc<T: AccountService>(pub Arc<T>);
                     impl<
                         T: AccountService,
-                    > tonic::server::UnaryService<super::ListShareCodesRequest>
-                    for ListShareCodesSvc<T> {
-                        type Response = super::ListShareCodesResponse;
+                    > tonic::server::UnaryService<super::ListDevicesRequest>
+                    for ListDevicesSvc<T> {
+                        type Response = super::ListDevicesResponse;
                         type Future = BoxFuture<
                             tonic::Response<Self::Response>,
                             tonic::Status,
                         >;
                         fn call(
                             &mut self,
-                            request: tonic::Request<super::ListShareCodesRequest>,
+                            request: tonic::Request<super::ListDevicesRequest>,
                         ) -> Self::Future {
                             let inner = Arc::clone(&self.0);
                             let fut = async move {
-                                <T as AccountService>::list_share_codes(&inner, request)
-                                    .await
+                                <T as AccountService>::list_devices(&inner, request).await
                             };
                             Box::pin(fut)
                         }
@@ -2909,7 +3008,7 @@ pub mod account_service_server {
                     let max_encoding_message_size = self.max_encoding_message_size;
                     let inner = self.inner.clone();
                     let fut = async move {
-                        let method = ListShareCodesSvc(inner);
+                        let method = ListDevicesSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(
@@ -2925,26 +3024,25 @@ pub mod account_service_server {
                     };
                     Box::pin(fut)
                 }
-                "/kastalia.server.v1.AccountService/RevokeShareCode" => {
+                "/kastalia.server.v2.AccountService/RevokeDevice" => {
                     #[allow(non_camel_case_types)]
-                    struct RevokeShareCodeSvc<T: AccountService>(pub Arc<T>);
+                    struct RevokeDeviceSvc<T: AccountService>(pub Arc<T>);
                     impl<
                         T: AccountService,
-                    > tonic::server::UnaryService<super::RevokeShareCodeRequest>
-                    for RevokeShareCodeSvc<T> {
-                        type Response = super::RevokeShareCodeResponse;
+                    > tonic::server::UnaryService<super::RevokeDeviceRequest>
+                    for RevokeDeviceSvc<T> {
+                        type Response = super::RevokeDeviceResponse;
                         type Future = BoxFuture<
                             tonic::Response<Self::Response>,
                             tonic::Status,
                         >;
                         fn call(
                             &mut self,
-                            request: tonic::Request<super::RevokeShareCodeRequest>,
+                            request: tonic::Request<super::RevokeDeviceRequest>,
                         ) -> Self::Future {
                             let inner = Arc::clone(&self.0);
                             let fut = async move {
-                                <T as AccountService>::revoke_share_code(&inner, request)
-                                    .await
+                                <T as AccountService>::revoke_device(&inner, request).await
                             };
                             Box::pin(fut)
                         }
@@ -2955,7 +3053,7 @@ pub mod account_service_server {
                     let max_encoding_message_size = self.max_encoding_message_size;
                     let inner = self.inner.clone();
                     let fut = async move {
-                        let method = RevokeShareCodeSvc(inner);
+                        let method = RevokeDeviceSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(
@@ -2971,25 +3069,25 @@ pub mod account_service_server {
                     };
                     Box::pin(fut)
                 }
-                "/kastalia.server.v1.AccountService/GetSignIn" => {
+                "/kastalia.server.v2.AccountService/ListGraphs" => {
                     #[allow(non_camel_case_types)]
-                    struct GetSignInSvc<T: AccountService>(pub Arc<T>);
+                    struct ListGraphsSvc<T: AccountService>(pub Arc<T>);
                     impl<
                         T: AccountService,
-                    > tonic::server::UnaryService<super::GetSignInRequest>
-                    for GetSignInSvc<T> {
-                        type Response = super::GetSignInResponse;
+                    > tonic::server::UnaryService<super::ListGraphsRequest>
+                    for ListGraphsSvc<T> {
+                        type Response = super::ListGraphsResponse;
                         type Future = BoxFuture<
                             tonic::Response<Self::Response>,
                             tonic::Status,
                         >;
                         fn call(
                             &mut self,
-                            request: tonic::Request<super::GetSignInRequest>,
+                            request: tonic::Request<super::ListGraphsRequest>,
                         ) -> Self::Future {
                             let inner = Arc::clone(&self.0);
                             let fut = async move {
-                                <T as AccountService>::get_sign_in(&inner, request).await
+                                <T as AccountService>::list_graphs(&inner, request).await
                             };
                             Box::pin(fut)
                         }
@@ -3000,7 +3098,7 @@ pub mod account_service_server {
                     let max_encoding_message_size = self.max_encoding_message_size;
                     let inner = self.inner.clone();
                     let fut = async move {
-                        let method = GetSignInSvc(inner);
+                        let method = ListGraphsSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(
@@ -3016,26 +3114,25 @@ pub mod account_service_server {
                     };
                     Box::pin(fut)
                 }
-                "/kastalia.server.v1.AccountService/SetAccountKeys" => {
+                "/kastalia.server.v2.AccountService/GetGraph" => {
                     #[allow(non_camel_case_types)]
-                    struct SetAccountKeysSvc<T: AccountService>(pub Arc<T>);
+                    struct GetGraphSvc<T: AccountService>(pub Arc<T>);
                     impl<
                         T: AccountService,
-                    > tonic::server::UnaryService<super::SetAccountKeysRequest>
-                    for SetAccountKeysSvc<T> {
-                        type Response = super::SetAccountKeysResponse;
+                    > tonic::server::UnaryService<super::GetGraphRequest>
+                    for GetGraphSvc<T> {
+                        type Response = super::GetGraphResponse;
                         type Future = BoxFuture<
                             tonic::Response<Self::Response>,
                             tonic::Status,
                         >;
                         fn call(
                             &mut self,
-                            request: tonic::Request<super::SetAccountKeysRequest>,
+                            request: tonic::Request<super::GetGraphRequest>,
                         ) -> Self::Future {
                             let inner = Arc::clone(&self.0);
                             let fut = async move {
-                                <T as AccountService>::set_account_keys(&inner, request)
-                                    .await
+                                <T as AccountService>::get_graph(&inner, request).await
                             };
                             Box::pin(fut)
                         }
@@ -3046,7 +3143,7 @@ pub mod account_service_server {
                     let max_encoding_message_size = self.max_encoding_message_size;
                     let inner = self.inner.clone();
                     let fut = async move {
-                        let method = SetAccountKeysSvc(inner);
+                        let method = GetGraphSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(
@@ -3062,26 +3159,25 @@ pub mod account_service_server {
                     };
                     Box::pin(fut)
                 }
-                "/kastalia.server.v1.AccountService/GetAccountKeys" => {
+                "/kastalia.server.v2.AccountService/CreateGraph" => {
                     #[allow(non_camel_case_types)]
-                    struct GetAccountKeysSvc<T: AccountService>(pub Arc<T>);
+                    struct CreateGraphSvc<T: AccountService>(pub Arc<T>);
                     impl<
                         T: AccountService,
-                    > tonic::server::UnaryService<super::GetAccountKeysRequest>
-                    for GetAccountKeysSvc<T> {
-                        type Response = super::GetAccountKeysResponse;
+                    > tonic::server::UnaryService<super::CreateGraphRequest>
+                    for CreateGraphSvc<T> {
+                        type Response = super::CreateGraphResponse;
                         type Future = BoxFuture<
                             tonic::Response<Self::Response>,
                             tonic::Status,
                         >;
                         fn call(
                             &mut self,
-                            request: tonic::Request<super::GetAccountKeysRequest>,
+                            request: tonic::Request<super::CreateGraphRequest>,
                         ) -> Self::Future {
                             let inner = Arc::clone(&self.0);
                             let fut = async move {
-                                <T as AccountService>::get_account_keys(&inner, request)
-                                    .await
+                                <T as AccountService>::create_graph(&inner, request).await
                             };
                             Box::pin(fut)
                         }
@@ -3092,7 +3188,7 @@ pub mod account_service_server {
                     let max_encoding_message_size = self.max_encoding_message_size;
                     let inner = self.inner.clone();
                     let fut = async move {
-                        let method = GetAccountKeysSvc(inner);
+                        let method = CreateGraphSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(
@@ -3108,26 +3204,25 @@ pub mod account_service_server {
                     };
                     Box::pin(fut)
                 }
-                "/kastalia.server.v1.AccountService/DeleteAccountKey" => {
+                "/kastalia.server.v2.AccountService/UpdateGraphs" => {
                     #[allow(non_camel_case_types)]
-                    struct DeleteAccountKeySvc<T: AccountService>(pub Arc<T>);
+                    struct UpdateGraphsSvc<T: AccountService>(pub Arc<T>);
                     impl<
                         T: AccountService,
-                    > tonic::server::UnaryService<super::DeleteAccountKeyRequest>
-                    for DeleteAccountKeySvc<T> {
-                        type Response = super::DeleteAccountKeyResponse;
+                    > tonic::server::UnaryService<super::UpdateGraphsRequest>
+                    for UpdateGraphsSvc<T> {
+                        type Response = super::UpdateGraphsResponse;
                         type Future = BoxFuture<
                             tonic::Response<Self::Response>,
                             tonic::Status,
                         >;
                         fn call(
                             &mut self,
-                            request: tonic::Request<super::DeleteAccountKeyRequest>,
+                            request: tonic::Request<super::UpdateGraphsRequest>,
                         ) -> Self::Future {
                             let inner = Arc::clone(&self.0);
                             let fut = async move {
-                                <T as AccountService>::delete_account_key(&inner, request)
-                                    .await
+                                <T as AccountService>::update_graphs(&inner, request).await
                             };
                             Box::pin(fut)
                         }
@@ -3138,7 +3233,7 @@ pub mod account_service_server {
                     let max_encoding_message_size = self.max_encoding_message_size;
                     let inner = self.inner.clone();
                     let fut = async move {
-                        let method = DeleteAccountKeySvc(inner);
+                        let method = UpdateGraphsSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(
@@ -3154,26 +3249,25 @@ pub mod account_service_server {
                     };
                     Box::pin(fut)
                 }
-                "/kastalia.server.v1.AccountService/GetMemberKeys" => {
+                "/kastalia.server.v2.AccountService/DeleteGraph" => {
                     #[allow(non_camel_case_types)]
-                    struct GetMemberKeysSvc<T: AccountService>(pub Arc<T>);
+                    struct DeleteGraphSvc<T: AccountService>(pub Arc<T>);
                     impl<
                         T: AccountService,
-                    > tonic::server::UnaryService<super::GetMemberKeysRequest>
-                    for GetMemberKeysSvc<T> {
-                        type Response = super::GetMemberKeysResponse;
+                    > tonic::server::UnaryService<super::DeleteGraphRequest>
+                    for DeleteGraphSvc<T> {
+                        type Response = super::DeleteGraphResponse;
                         type Future = BoxFuture<
                             tonic::Response<Self::Response>,
                             tonic::Status,
                         >;
                         fn call(
                             &mut self,
-                            request: tonic::Request<super::GetMemberKeysRequest>,
+                            request: tonic::Request<super::DeleteGraphRequest>,
                         ) -> Self::Future {
                             let inner = Arc::clone(&self.0);
                             let fut = async move {
-                                <T as AccountService>::get_member_keys(&inner, request)
-                                    .await
+                                <T as AccountService>::delete_graph(&inner, request).await
                             };
                             Box::pin(fut)
                         }
@@ -3184,7 +3278,7 @@ pub mod account_service_server {
                     let max_encoding_message_size = self.max_encoding_message_size;
                     let inner = self.inner.clone();
                     let fut = async move {
-                        let method = GetMemberKeysSvc(inner);
+                        let method = DeleteGraphSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(
@@ -3200,25 +3294,25 @@ pub mod account_service_server {
                     };
                     Box::pin(fut)
                 }
-                "/kastalia.server.v1.AccountService/PutGraphKeys" => {
+                "/kastalia.server.v2.AccountService/JoinGraph" => {
                     #[allow(non_camel_case_types)]
-                    struct PutGraphKeysSvc<T: AccountService>(pub Arc<T>);
+                    struct JoinGraphSvc<T: AccountService>(pub Arc<T>);
                     impl<
                         T: AccountService,
-                    > tonic::server::UnaryService<super::PutGraphKeysRequest>
-                    for PutGraphKeysSvc<T> {
-                        type Response = super::PutGraphKeysResponse;
+                    > tonic::server::UnaryService<super::JoinGraphRequest>
+                    for JoinGraphSvc<T> {
+                        type Response = super::JoinGraphResponse;
                         type Future = BoxFuture<
                             tonic::Response<Self::Response>,
                             tonic::Status,
                         >;
                         fn call(
                             &mut self,
-                            request: tonic::Request<super::PutGraphKeysRequest>,
+                            request: tonic::Request<super::JoinGraphRequest>,
                         ) -> Self::Future {
                             let inner = Arc::clone(&self.0);
                             let fut = async move {
-                                <T as AccountService>::put_graph_keys(&inner, request).await
+                                <T as AccountService>::join_graph(&inner, request).await
                             };
                             Box::pin(fut)
                         }
@@ -3229,7 +3323,7 @@ pub mod account_service_server {
                     let max_encoding_message_size = self.max_encoding_message_size;
                     let inner = self.inner.clone();
                     let fut = async move {
-                        let method = PutGraphKeysSvc(inner);
+                        let method = JoinGraphSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(
@@ -3245,7 +3339,7 @@ pub mod account_service_server {
                     };
                     Box::pin(fut)
                 }
-                "/kastalia.server.v1.AccountService/GetGraphKeys" => {
+                "/kastalia.server.v2.AccountService/GetGraphKeys" => {
                     #[allow(non_camel_case_types)]
                     struct GetGraphKeysSvc<T: AccountService>(pub Arc<T>);
                     impl<
@@ -3290,25 +3384,25 @@ pub mod account_service_server {
                     };
                     Box::pin(fut)
                 }
-                "/kastalia.server.v1.AccountService/EnrollDevice" => {
+                "/kastalia.server.v2.AccountService/PutGraphKeys" => {
                     #[allow(non_camel_case_types)]
-                    struct EnrollDeviceSvc<T: AccountService>(pub Arc<T>);
+                    struct PutGraphKeysSvc<T: AccountService>(pub Arc<T>);
                     impl<
                         T: AccountService,
-                    > tonic::server::UnaryService<super::EnrollDeviceRequest>
-                    for EnrollDeviceSvc<T> {
-                        type Response = super::EnrollDeviceResponse;
+                    > tonic::server::UnaryService<super::PutGraphKeysRequest>
+                    for PutGraphKeysSvc<T> {
+                        type Response = super::PutGraphKeysResponse;
                         type Future = BoxFuture<
                             tonic::Response<Self::Response>,
                             tonic::Status,
                         >;
                         fn call(
                             &mut self,
-                            request: tonic::Request<super::EnrollDeviceRequest>,
+                            request: tonic::Request<super::PutGraphKeysRequest>,
                         ) -> Self::Future {
                             let inner = Arc::clone(&self.0);
                             let fut = async move {
-                                <T as AccountService>::enroll_device(&inner, request).await
+                                <T as AccountService>::put_graph_keys(&inner, request).await
                             };
                             Box::pin(fut)
                         }
@@ -3319,7 +3413,7 @@ pub mod account_service_server {
                     let max_encoding_message_size = self.max_encoding_message_size;
                     let inner = self.inner.clone();
                     let fut = async move {
-                        let method = EnrollDeviceSvc(inner);
+                        let method = PutGraphKeysSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(
@@ -3370,7 +3464,7 @@ pub mod account_service_server {
         }
     }
     /// Generated gRPC service name
-    pub const SERVICE_NAME: &str = "kastalia.server.v1.AccountService";
+    pub const SERVICE_NAME: &str = "kastalia.server.v2.AccountService";
     impl<T> tonic::server::NamedService for AccountServiceServer<T> {
         const NAME: &'static str = SERVICE_NAME;
     }

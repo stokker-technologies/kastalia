@@ -373,7 +373,7 @@ impl Pack {
                 if !named {
                     problems.push(format!("{}: a server preset needs a name and a url", source.show(MANIFEST)));
                 }
-                named && crate::policy::get().server(&crate::connect::normalize_url(&server.url)).is_ok()
+                named && crate::policy::get().server(&kastalia_engine::sync::server_url(&server.url)).is_ok()
             })
             .collect();
         Self(Arc::new(Inner {
