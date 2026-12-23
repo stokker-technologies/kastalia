@@ -744,7 +744,7 @@ impl Outliner {
         self.settings.library.clone().unwrap_or_else(|| self.data_dir.join("graphs"))
     }
 
-    /// Makes `name` the graph opened on start.
+    /// Makes `name` the default graph, opened on start when the last one is gone.
     pub(crate) fn set_default_graph(&mut self, name: &str, cx: &mut Context<Self>) {
         if self.registry.set_default(name).is_ok() {
             self.save_registry();

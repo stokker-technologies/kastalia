@@ -42,6 +42,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
@@ -314,11 +315,12 @@ class Profile:
 
     def environment(self) -> dict[str, str]:
         environment = dict(os.environ)
+        # It Would Open That Graph on Every Start, Not the Last One Opened in This Profile.
+        environment.pop("KASTALIA_DB", None)
         environment.update(
             {
                 "KASTALIA_CONFIG": str(self.folder),
                 "KASTALIA_DATA": str(self.folder),
-                "KASTALIA_DB": str(self.graph),
                 "KASTALIA_UPDATES": "off",
             }
         )
@@ -336,10 +338,21 @@ class Profile:
             encoding="utf-8",
         )
 
+    def register(self) -> None:
+        """Lists the showcase in this profile's graphs: a new profile opens it, and later ones can switch back to it."""
+        registry = self.folder / "graphs.toml"
+        listed = registry.read_text(encoding="utf-8") if registry.exists() else ""
+        if any(Path(graph["path"]) == self.graph for graph in tomllib.loads(listed).get("graph", [])):
+            return
+        self.folder.mkdir(parents=True, exist_ok=True)
+        entry = f"[[graph]]\nname = {json.dumps(GRAPH)}\npath = {json.dumps(str(self.graph), ensure_ascii=False)}\n"
+        registry.write_text(f"{listed.rstrip()}\n\n{entry}".lstrip(), encoding="utf-8")
+
     def seed(self, executable: Path, reset: bool) -> None:
         """Imports the showcase into this profile's graph when it has none, or afresh with `reset`."""
         if reset:
-            shutil.rmtree(self.folder / "graphs", ignore_errors=True)
+            shutil.rmtree(self.graph.parent, ignore_errors=True)
+        self.register()
         if self.graph.exists():
             return
         with tempfile.TemporaryDirectory() as scratch:

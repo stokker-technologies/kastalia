@@ -323,7 +323,7 @@ fn logging() {
 }
 
 /// The graph to open and its name: `target`, the one named on the command line, or `KASTALIA_DB`, neither
-/// of which is registered by opening it, else the registered graph last opened, the first registered one, or a new one.
+/// of which is registered by opening it, else the one [`reopened`] picks, or a new one.
 fn database(target: Option<kastalia_cli::Target>) -> (PathBuf, String, Option<Vec<kastalia_registry::Remote>>) {
     if let Some(target) = target {
         return (target.path, target.name, target.registered.map(|graph| graph.remotes));
@@ -338,14 +338,7 @@ fn database(target: Option<kastalia_cli::Target>) -> (PathBuf, String, Option<Ve
     let mut registry = registry::load(&config);
     let saved = Settings::load(&config.join("settings.toml"));
     let library = saved.library.clone().unwrap_or_else(|| data.join("graphs"));
-    let last = saved.graph;
-    let chosen = registry
-        .default
-        .clone()
-        .and_then(|name| registry.get(&name).cloned())
-        .or_else(|| last.as_deref().and_then(|name| registry.get(name)).cloned())
-        .or_else(|| registry.graphs.first().cloned());
-    if let Some(graph) = chosen {
+    if let Some(graph) = reopened(&registry, saved.graph.as_deref()).cloned() {
         return (graph.path, graph.name, Some(graph.remotes));
     }
     // A Lost Registry Leaves the Graph in Its Folder, Where It Is Taken Up Again.
@@ -368,7 +361,45 @@ fn database(target: Option<kastalia_cli::Target>) -> (PathBuf, String, Option<Ve
     }
 }
 
+/// The registered graph to open on start: `last`, the one last opened, else the default graph, else the
+/// first. One whose database is gone gives way to one that is there, rather than opening empty.
+fn reopened<'a>(registry: &'a kastalia_registry::Registry, last: Option<&str>) -> Option<&'a kastalia_registry::Graph> {
+    let named = [last, registry.default.as_deref()].into_iter().flatten().filter_map(|name| registry.get(name));
+    let mut choices = named.chain(&registry.graphs);
+    choices.clone().find(|graph| graph.path.is_file()).or_else(|| choices.next())
+}
+
 /* === Tests === */
+
+#[cfg(test)]
+mod start_tests {
+    use super::reopened;
+    use kastalia_registry::Registry;
+
+    #[test]
+    fn start_reopens_the_last_graph_before_the_default_one() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut registry = Registry::default();
+        assert!(reopened(&registry, Some("Work")).is_none());
+        for name in ["Showcase", "Home", "Work"] {
+            let path = registry.create_in(name, folder.path()).unwrap().path.clone();
+            std::fs::write(path, "").unwrap();
+        }
+        let name = |registry: &Registry, last| reopened(registry, last).unwrap().name.clone();
+        assert_eq!(name(&registry, None), "Showcase", "a new profile opens its first graph");
+        registry.set_default("Home").unwrap();
+        assert_eq!(name(&registry, Some("work")), "Work");
+        assert_eq!(name(&registry, None), "Home");
+        assert_eq!(name(&registry, Some("Removed")), "Home");
+        std::fs::remove_file(&registry.get("Work").unwrap().path).unwrap();
+        assert_eq!(name(&registry, Some("Work")), "Home", "a graph whose database is gone is not opened empty");
+        std::fs::remove_file(&registry.get("Showcase").unwrap().path).unwrap();
+        registry.default = None;
+        assert_eq!(name(&registry, Some("Work")), "Home", "nor is the first one listed");
+        std::fs::remove_file(&registry.get("Home").unwrap().path).unwrap();
+        assert_eq!(name(&registry, Some("Work")), "Work", "with every database gone, the last one is still chosen");
+    }
+}
 
 #[cfg(test)]
 mod window_tests {

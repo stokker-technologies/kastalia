@@ -12,8 +12,9 @@ sudo apt-get install libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvul
   libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev libasound2-dev libssl-dev
 ```
 
-`mise run dev` runs the app on the [showcase graph](assets/showcase) with settings of its own, and
-restarts it when a source file changes; `--reset` rebuilds that graph. `mise run run` opens your own.
+`mise run dev` runs the app on the [showcase graph](assets/showcase), or the graph last
+opened there, with settings of its own, and restarts it when a source file changes; `--reset` rebuilds
+the showcase. `mise run run` opens your own.
 
 ## Development Workflow
 
@@ -27,7 +28,7 @@ Work on a Conventional Commit task branch from `dev`. `mise tasks` lists the ent
 | `mise run build` | Build the desktop application |
 | `mise run test` | Run unit, integration and headless GUI tests |
 | `mise run run` | Run the desktop application |
-| `mise run dev` | Run it on the showcase graph, rebuilding and restarting when sources change (`--reset` reseeds) |
+| `mise run dev` | Run it on the showcase graph, or the graph last opened there, rebuilding and restarting when sources change (`--reset` reseeds) |
 | `mise run screenshots` | Photograph the showcase graph in light and dark into `docs/images` |
 | `mise run serve <graph>` | Serve a graph to the SDKs without the app |
 | `mise run sdk:python:test` | Test the Python SDK against `kastalia serve` |

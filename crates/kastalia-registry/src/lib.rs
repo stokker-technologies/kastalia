@@ -50,7 +50,7 @@ pub struct Registry {
     #[serde(skip)]
     created: std::collections::BTreeSet<PathBuf>,
 
-    /// The graph opened on start.
+    /// The graph a command uses when none is named, and the app opens when the last one is gone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<String>,
 
@@ -278,7 +278,7 @@ impl Registry {
         Ok(graph)
     }
 
-    /// Makes `name` the graph opened on start.
+    /// Makes `name` the default graph.
     pub fn set_default(&mut self, name: &str) -> Result<()> {
         let graph = self.get(name).ok_or_else(|| Error::UnknownGraph(name.to_owned()))?;
         self.default = Some(graph.name.clone());
