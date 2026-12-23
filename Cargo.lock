@@ -5419,8 +5419,9 @@ dependencies = [
 
 [[package]]
 name = "harmos"
-version = "0.1.41"
-source = "git+https://github.com/stokker-technologies/harmos?rev=8e6f20fd033c9a66cf46f6bc264a16f84b077a78#8e6f20fd033c9a66cf46f6bc264a16f84b077a78"
+version = "0.1.43"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6dbb9b91776777f929f3ef2b63d8db8037d96c671020bc9995bc06e2f8af4c55"
 dependencies = [
  "bytes",
  "futures-core",
@@ -5442,8 +5443,9 @@ dependencies = [
 
 [[package]]
 name = "harmos-domain"
-version = "0.1.41"
-source = "git+https://github.com/stokker-technologies/harmos?rev=8e6f20fd033c9a66cf46f6bc264a16f84b077a78#8e6f20fd033c9a66cf46f6bc264a16f84b077a78"
+version = "0.1.43"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1bd747700b04528e3fb2d8345027ef79b6c693bb6dfa33d4b879e28390a90c73"
 dependencies = [
  "harmos-protocol",
  "harmos-sdk-derive",
@@ -5461,8 +5463,9 @@ dependencies = [
 
 [[package]]
 name = "harmos-operations"
-version = "0.1.41"
-source = "git+https://github.com/stokker-technologies/harmos?rev=8e6f20fd033c9a66cf46f6bc264a16f84b077a78#8e6f20fd033c9a66cf46f6bc264a16f84b077a78"
+version = "0.1.43"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "04fd0354ccc34f7735361323dfe8bf8c61b7d1ce169753901314cf9cf2da81f8"
 dependencies = [
  "aws-lc-rs",
  "futures-core",
@@ -5487,8 +5490,9 @@ dependencies = [
 
 [[package]]
 name = "harmos-packaging"
-version = "0.1.41"
-source = "git+https://github.com/stokker-technologies/harmos?rev=8e6f20fd033c9a66cf46f6bc264a16f84b077a78#8e6f20fd033c9a66cf46f6bc264a16f84b077a78"
+version = "0.1.43"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5b1ddddb4800a57d2dc3e53fcb9f1c02c1190470552bf71adfc4bd8c69fe3cee"
 dependencies = [
  "harmos-domain",
  "harmos-operations",
@@ -5513,8 +5517,9 @@ dependencies = [
 
 [[package]]
 name = "harmos-protocol"
-version = "0.1.41"
-source = "git+https://github.com/stokker-technologies/harmos?rev=8e6f20fd033c9a66cf46f6bc264a16f84b077a78#8e6f20fd033c9a66cf46f6bc264a16f84b077a78"
+version = "0.1.43"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d337a1a8c33797d1b96d5fdbe53eb9ffd39895ce9d36aebb7dbba6a2f066777b"
 dependencies = [
  "globset",
  "prost",
@@ -5530,8 +5535,9 @@ dependencies = [
 
 [[package]]
 name = "harmos-query"
-version = "0.1.41"
-source = "git+https://github.com/stokker-technologies/harmos?rev=8e6f20fd033c9a66cf46f6bc264a16f84b077a78#8e6f20fd033c9a66cf46f6bc264a16f84b077a78"
+version = "0.1.43"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bf08be1c89b0ae417f03109e53f1c5b6260abcd2f0b7f970f91166b44c651c72"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
@@ -5553,8 +5559,9 @@ dependencies = [
 
 [[package]]
 name = "harmos-runtime"
-version = "0.1.41"
-source = "git+https://github.com/stokker-technologies/harmos?rev=8e6f20fd033c9a66cf46f6bc264a16f84b077a78#8e6f20fd033c9a66cf46f6bc264a16f84b077a78"
+version = "0.1.43"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ce4f91281c766ec6621ec5df34ac72f9fe31cccc482ab5326939a2a38f2cf3a0"
 dependencies = [
  "bytes",
  "futures-core",
@@ -5597,8 +5604,9 @@ dependencies = [
 
 [[package]]
 name = "harmos-sdk-derive"
-version = "0.1.41"
-source = "git+https://github.com/stokker-technologies/harmos?rev=8e6f20fd033c9a66cf46f6bc264a16f84b077a78#8e6f20fd033c9a66cf46f6bc264a16f84b077a78"
+version = "0.1.43"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b33f8d920dff0dff004002399e3f0003a5f9615e37dd2441e160da9f4ecbcc82"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -5609,8 +5617,9 @@ dependencies = [
 
 [[package]]
 name = "harmos-storage"
-version = "0.1.41"
-source = "git+https://github.com/stokker-technologies/harmos?rev=8e6f20fd033c9a66cf46f6bc264a16f84b077a78#8e6f20fd033c9a66cf46f6bc264a16f84b077a78"
+version = "0.1.43"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "acadbaca402b8bce71cf505e5151d159de6cfca57f52110776470a8096d1c702"
 dependencies = [
  "arrow-array",
  "arrow-data",

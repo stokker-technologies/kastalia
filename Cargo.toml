@@ -62,13 +62,12 @@ kastalia = { path = "sdk/rust" }
 
 # Harmos
 # One Exact Release: the Guest SDK Shares the Host's Managed State and Storage Formats.
-# Pinned by the Release's Commit: the harmos-runtime on crates.io Lacks the WIT Files Its Plugin Host Builds From.
-harmos = { git = "https://github.com/stokker-technologies/harmos", rev = "8e6f20fd033c9a66cf46f6bc264a16f84b077a78", version = "=0.1.41", default-features = false }
-harmos-operations = { git = "https://github.com/stokker-technologies/harmos", rev = "8e6f20fd033c9a66cf46f6bc264a16f84b077a78", version = "=0.1.41", default-features = false }
-harmos-packaging = { git = "https://github.com/stokker-technologies/harmos", rev = "8e6f20fd033c9a66cf46f6bc264a16f84b077a78", version = "=0.1.41", default-features = false }
-harmos-protocol = { git = "https://github.com/stokker-technologies/harmos", rev = "8e6f20fd033c9a66cf46f6bc264a16f84b077a78", version = "=0.1.41", default-features = false }
-harmos-runtime = { git = "https://github.com/stokker-technologies/harmos", rev = "8e6f20fd033c9a66cf46f6bc264a16f84b077a78", version = "=0.1.41", default-features = false }
-harmos-storage = { git = "https://github.com/stokker-technologies/harmos", rev = "8e6f20fd033c9a66cf46f6bc264a16f84b077a78", version = "=0.1.41", default-features = false }
+harmos = { version = "=0.1.43", default-features = false }
+harmos-operations = { version = "=0.1.43", default-features = false }
+harmos-packaging = { version = "=0.1.43", default-features = false }
+harmos-protocol = { version = "=0.1.43", default-features = false }
+harmos-runtime = { version = "=0.1.43", default-features = false }
+harmos-storage = { version = "=0.1.43", default-features = false }
 
 # PDF Reader
 hayro = "0.10"
