@@ -2644,7 +2644,7 @@ pub(crate) mod tests {
         });
         outliner.read_with(cx, |this, _| {
             let error = this.share.attempt.error.as_deref().unwrap_or_default();
-            assert!(error.starts_with("Sign in to this graph's server again"), "no token for the server, so nothing to ask: {error}")
+            assert!(error.starts_with("Log in to this graph's server again"), "no token for the server, so nothing to ask: {error}")
         });
     }
 
@@ -2667,7 +2667,7 @@ pub(crate) mod tests {
         act(window, cx, |window, cx| window.press("enter", cx));
         outliner.read_with(cx, |this, _| {
             let error = this.server.error.as_deref().unwrap_or_default();
-            assert!(error.starts_with("This device is no longer signed in"), "Enter tried to publish: {error}")
+            assert!(error.starts_with("This device is logged out"), "Enter tried to publish: {error}")
         });
         act(window, cx, |window, cx| window.press("escape", cx));
         cx.update_window(window.into(), |_, window, cx| assert!(!window.has_active_dialog(cx), "Escape still closes it")).unwrap();

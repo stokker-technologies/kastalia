@@ -142,7 +142,7 @@ impl Outliner {
             }
             let values = follow_state(&server, id).await.map_err(refusal)?;
             if values.account != identity.id || values.role != Role::Owner {
-                return Err("Sign in as the owner of this graph on the destination server.".into());
+                return Err("Log in as the owner of this graph on that server.".into());
             }
             if let Some(database) = closed {
                 let written = values.clone();
@@ -180,6 +180,7 @@ impl Outliner {
                 this.connect_peers(window, cx);
             }
             window.close_dialog(cx);
+            this.check_account(session.clone(), window, cx);
             this.inform(format!("Published {name} to {}. Its changes upload in the background.", session.server));
             cx.notify();
         });

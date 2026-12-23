@@ -53,7 +53,7 @@ const AWAIT_AGAIN: Duration = Duration::from_secs(60);
 const CHECK_EVERY: Duration = Duration::from_secs(5 * 60);
 
 /// What the app says when a server it was signed in to has no working sign-in for it.
-pub(crate) const SIGNED_OUT: &str = "This device is no longer signed in to this server. Add the server again.";
+pub(crate) const SIGNED_OUT: &str = "This device is logged out of this server. Log in again on the Graphs page.";
 
 /// What the app's own server is called wherever servers are listed.
 pub(crate) const THIS_DEVICE: &str = "This Device";
@@ -269,14 +269,6 @@ impl Outliner {
         let form = &self.server;
         let field = |text: &'static str| div().pt_1().child(label(text, &palette));
         let note = |text: String| div().text_size(ui(12.)).text_color(palette.faint).child(text);
-        let button = |id: &'static str, text: &'static str, primary: bool, run: fn(&mut Self, &mut Window, &mut Context<Self>)| {
-            let outliner = outliner.clone();
-            let button = Button::new(id).label(text).small().disabled(form.busy);
-            let button = if primary { button.primary() } else { button.outline() };
-            button.on_click(move |_, window, cx| {
-                outliner.update(cx, |this, cx| run(this, window, cx)).ok();
-            })
-        };
         let add_server = {
             let outliner = outliner.clone();
             Button::new("server-add").label("Add Server…").small().outline().on_click(move |_, window, cx| {
@@ -318,17 +310,12 @@ impl Outliner {
                 };
                 v_stack()
                     .gap_1()
-                    .child(note(format!("Signed in to {} as {}. Sync Here copies a graph to this device.", session.server, session.name)))
+                    .child(note(format!("Logged in to {} as {}. Sync Here copies a graph to this device.", session.server, session.name)))
                     .child(field("Graphs on the Server"))
                     .when(form.graphs.len() > crate::graphs::FILTER_FROM, |list| list.child(Input::new(&form.filter).small()))
                     .child(rows)
                     .child(field("New Graph"))
-                    .child(h_stack().gap_2().child(div().flex_1().child(Input::new(&self.add_name).small())).child(button(
-                        "server-create",
-                        "Create on Server",
-                        true,
-                        Self::server_create_graph,
-                    )))
+                    .child(Input::new(&self.add_name).small())
             }
         };
         v_stack()
@@ -437,6 +424,7 @@ impl Outliner {
         if let Some(token) = earlier {
             self.end_sign_in(ServerAddress { url, token }, None);
         }
+        self.forget_unreadable(&session.url, &session.account, window, cx);
         self.server.session = Some(session.clone());
         self.server.error = None;
         self.server_settings.chosen = Some(crate::server_settings::Shown::Account(session.url.clone(), session.account.clone()));
@@ -446,6 +434,19 @@ impl Outliner {
         self.sync_account(session.clone(), window, cx);
         self.check_account(session.clone(), window, cx);
         Ok(session)
+    }
+
+    /// Forgets the accounts on `url`, other than `account`, whose keys an older version kept in a form
+    /// that opens nothing any more. Their graphs stay here, ready to be published again.
+    pub(crate) fn forget_unreadable(&mut self, url: &str, account: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let others = self.registry.servers.iter().filter(|server| server.url == url && server.account != account);
+        let unreadable: Vec<String> = others
+            .map(|server| server.account.clone())
+            .filter(|other| self.secrets.get(&identity_key(url, other)).is_some() && self.stored_identity(url, other).is_none())
+            .collect();
+        for other in unreadable {
+            self.forget_account(url, &other, window, cx);
+        }
     }
 
     /// Ends the sign-in `address` holds, of `device` when it is known, without waiting for the
@@ -482,6 +483,7 @@ impl Outliner {
     /// Signs in again, from the keychain, to every server account this device remembers, and syncs
     /// their graphs here. Runs on start.
     pub(crate) fn sync_servers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.note_logged_out(cx);
         for session in self.sessions() {
             self.sync_account(session.clone(), window, cx);
             self.check_account(session, window, cx);
@@ -499,6 +501,46 @@ impl Outliner {
                 }
             }
         }));
+    }
+
+    /// Marks the accounts whose sign-in or keys are gone from the keychain as logged out, so each
+    /// place offers Log In.
+    fn note_logged_out(&mut self, cx: &mut Context<Self>) {
+        let lost: Vec<(String, String)> = self
+            .registry
+            .signed_in()
+            .filter(|server| self.account_session(&server.url, &server.account).is_none())
+            .map(|server| (server.url.clone(), server.account.clone()))
+            .collect();
+        let mut names = Vec::new();
+        for (url, account) in &lost {
+            let Some(server) = self.registry.server_mut(url, account) else { continue };
+            server.logged_out = true;
+            names.push(server.label().to_owned());
+        }
+        if names.is_empty() {
+            return;
+        }
+        self.save_registry();
+        self.status = Some(format!("Log in to {} again on the Graphs page. Until then, its graphs do not sync.", names.join(", ")).into());
+        cx.notify();
+    }
+
+    /// Takes in that the server signed this device out. The account's keys stay, so what is here is
+    /// not lost, and the Graphs page offers Log In.
+    fn logged_out_by_server(&mut self, session: &ServerSession, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(server) = self.registry.server_mut(&session.url, &session.account) else { return };
+        server.logged_out = true;
+        let secret = server.secret_key();
+        if let Err(error) = self.secrets.delete(&secret) {
+            tracing::warn!(%error, "cannot delete a sign-in that ended");
+        }
+        self.save_registry();
+        self.drop_account(&session.url, &session.account);
+        self.forget_server_list();
+        self.connect_peers(window, cx);
+        self.status = Some(format!("{} logged this device out. Log in again on the Graphs page.", session.server).into());
+        cx.notify();
     }
 
     /// Every server account this device is signed in to that the organization allows.
@@ -533,8 +575,13 @@ impl Outliner {
             Ok(checked.await)
         };
         self.server_call(true, checking, window, cx, move |this, checked: kastalia_engine::Result<_>, window, cx| {
+            // Logged Out or Signed In Anew Meanwhile.
+            if this.account_session(&session.url, &session.account).is_none_or(|now| now.token != session.token) {
+                return;
+            }
             let (account, newer, devices, facts) = match checked {
                 Ok(checked) => checked,
+                Err(kastalia_engine::Error::SignIn) => return this.logged_out_by_server(&session, window, cx),
                 // The Account Has Other Keys Now, So Nothing Syncs Until the Person Signs In Again.
                 Err(kastalia_engine::Error::Denied(reason)) => {
                     this.status = Some(format!("{}: {reason}", session.server).into());
@@ -542,10 +589,6 @@ impl Outliner {
                 }
                 Err(error) => return tracing::debug!(%error, "cannot check a server account"),
             };
-            // Logged Out or Signed In Anew Meanwhile.
-            if this.account_session(&session.url, &session.account).is_none_or(|now| now.token != session.token) {
-                return;
-            }
             if !facts.provider.is_empty() {
                 this.await_devices(session.clone(), window, cx);
             }
@@ -610,8 +653,10 @@ impl Outliner {
                 let answer = answer.ok().and_then(Result::ok);
                 let live = this.update_in(cx, |this, window, cx| {
                     let live = this.account_session(&session.url, &session.account).is_some_and(|now| now.token == session.token);
-                    if live && answer.is_some_and(|now| now && !waiting) {
-                        this.device_waits(&session, window, cx);
+                    match answer {
+                        Some(true) if live && !waiting => this.device_waits(&session, window, cx),
+                        Some(false) if live && waiting => this.device_left(window, cx),
+                        _ => {}
                     }
                     live
                 });
@@ -628,12 +673,19 @@ impl Outliner {
 
     /// Someone logged in to the account on another device, which shows a code now.
     fn device_waits(&mut self, session: &ServerSession, window: &mut Window, cx: &mut Context<Self>) {
-        // Never Over Something the Person Is in the Middle Of.
-        if window.has_active_dialog(cx) {
-            self.inform(format!("Another device wants to join your account on {}. Open Settings > Server > Add a Device.", session.server));
+        // Never Over Something the Person Is in the Middle Of, Whose Keys Would Go to the Dialog.
+        let elsewhere = window.focused(cx).is_some_and(|focused| focused != self.focus);
+        if window.has_active_dialog(cx) || self.editing.is_some() || elsewhere {
+            self.inform(format!(
+                "Another device logged in to your account on {}. To let it in, open Settings > Server > Add a Device.",
+                session.server
+            ));
             return cx.notify();
         }
+        // Where the Keys Go Back to Once the Dialog Closes.
+        window.focus(&self.focus, cx);
         self.open_add_device(&session.url, &session.account, window, cx);
+        self.account.asked_for = true;
         cx.notify();
     }
 
@@ -656,6 +708,7 @@ impl Outliner {
     /// Asks the login service which plan the account has now, such as after choosing one.
     pub(crate) fn check_plan(&mut self, url: &str, account: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = self.account_session(url, account) else { return };
+        self.server.error = None;
         let address = session.address();
         let asking = async move { account::plan(&address, true).await.map_err(refusal) };
         self.server_call(true, asking, window, cx, move |this, plan, _, cx| {
@@ -670,6 +723,7 @@ impl Outliner {
 
     /// Brings the Graphs view up to date: what the servers hold, and how big the graphs here are.
     pub(crate) fn look_over_graphs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.server.error = None;
         for session in self.sessions() {
             self.check_account(session, window, cx);
         }
@@ -748,7 +802,8 @@ impl Outliner {
         }
     }
 
-    fn server_create_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Makes the graph named in Add Graph on the chosen server, and opens it.
+    pub(crate) fn server_create_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = self.server.session.clone() else { return };
         let name = self.add_name.read(cx).value().trim().to_owned();
         if name.is_empty() {
@@ -836,7 +891,7 @@ impl Outliner {
                     window.close_dialog(cx);
                     this.switch_graph(&local, window, cx);
                 }
-                this.inform(format!("{verb} {} from {}.", joined.graph_name, session.server));
+                this.inform(format!("{verb} {local} from {}.", session.server));
                 cx.notify();
             };
         self.server_call(!open, joining, window, cx, finish);
@@ -876,7 +931,7 @@ impl Outliner {
             return cx.notify();
         }
         let Some(session) = self.account_session(&remote.url, &remote.account) else {
-            self.status = Some(format!("This device is not signed in to {}.", remote.host()).into());
+            self.status = Some(format!("This device is not logged in to {}.", remote.host()).into());
             return cx.notify();
         };
         if remote.graph.is_empty() {

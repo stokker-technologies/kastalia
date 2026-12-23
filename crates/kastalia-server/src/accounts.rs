@@ -353,7 +353,7 @@ impl AccountService for Accounts {
             if control.begin_sign_in(&secret::hash(&request), &locator, expires_at).map_err(internal)? {
                 if let Some(account) = &wanted {
                     control.want_sign_in(&secret::hash(&request), account).map_err(internal)?;
-                    self.server.waiting_changed();
+                    self.server.asks(&secret::hash(&request));
                 }
                 return Ok(Response::new(pb::BeginSignInResponse {
                     request,
@@ -366,7 +366,11 @@ impl AccountService for Accounts {
     }
 
     async fn poll_sign_in(&self, request: Request<pb::PollSignInRequest>) -> Result<Response<pb::PollSignInResponse>, Status> {
-        let found = self.server.control().sign_in(&secret::hash(&request.into_inner().request)).map_err(internal)?;
+        let hash = secret::hash(&request.into_inner().request);
+        let found = self.server.control().sign_in(&hash).map_err(internal)?;
+        if matches!(found, SignIn::Waiting) {
+            self.server.asks(&hash);
+        }
         let (state, share, grant) = match found {
             SignIn::Waiting | SignIn::Proven { .. } => (pb::SignInState::Waiting, Vec::new(), Vec::new()),
             SignIn::Asked { share } => (pb::SignInState::Asked, share, Vec::new()),
@@ -488,12 +492,14 @@ impl AccountService for Accounts {
         let mut changed = self.server.waiting();
         let until = tokio::time::Instant::now() + AWAIT_SIGN_IN;
         loop {
-            let waiting = self.server.control().is_wanted(&session.account.id).map_err(internal)?;
+            let waiting = self.server.is_wanted(&session.account.id).map_err(internal)?;
             if waiting != before {
                 return Ok(Response::new(pb::AwaitSignInResponse { waiting }));
             }
             tokio::select! {
                 _ = changed.changed() => {}
+                // Nothing Tells When a Device Stops Asking.
+                () = tokio::time::sleep(CODE_PATIENCE / 2), if waiting => {}
                 () = tokio::time::sleep_until(until) => return Ok(Response::new(pb::AwaitSignInResponse { waiting })),
                 () = self.server.stopping().cancelled() => return Err(Status::unavailable("the server is stopping")),
             }

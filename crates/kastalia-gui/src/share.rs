@@ -177,7 +177,9 @@ impl Outliner {
         let graph = self.workspace.store().graph_id().to_string();
         if let Some(remote) = self.share_remote().filter(|remote| remote.auth == Auth::Token) {
             crate::policy::get().server(&remote.url)?;
-            let session = self.account_session(&remote.url, &remote.account).ok_or("Sign in to this graph's server again first.")?;
+            let session = self
+                .account_session(&remote.url, &remote.account)
+                .ok_or("Log in to this graph's server again on the Graphs page first.")?;
             return Ok(Some(Target {
                 public: Some(session.url.clone()),
                 session,

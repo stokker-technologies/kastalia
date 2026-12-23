@@ -75,6 +75,7 @@ pub struct Form {
     on_dismiss: Rc<Action>,
     keep_open: bool,
     enter_confirms: bool,
+    held: Rc<dyn Fn(&App) -> bool>,
 }
 
 /* === Enums === */
@@ -122,6 +123,7 @@ impl Form {
             on_dismiss: Rc::new(|_, _| {}),
             keep_open: false,
             enter_confirms: false,
+            held: Rc::new(|_| false),
         }
     }
 
@@ -170,6 +172,13 @@ impl Form {
         self
     }
 
+    /// While `held` says so, a click outside does not close the form, such as on a step that shows
+    /// something only once. Esc and Cancel still do.
+    pub fn hold(mut self, held: impl Fn(&App) -> bool + 'static) -> Self {
+        self.held = Rc::new(held);
+        self
+    }
+
     /// Opens the form as a modal dialog.
     pub fn open(self, window: &mut Window, cx: &mut App) {
         self.open_with_entrance(DialogEntrance::SlideDown, window, cx);
@@ -190,6 +199,7 @@ impl Form {
             on_dismiss,
             keep_open,
             enter_confirms,
+            held,
         } = self;
         let (resting, opening) = (cx.focus_handle(), Cell::new(enter_confirms));
         window.open_dialog(cx, move |dialog, window, cx| {
@@ -201,6 +211,7 @@ impl Form {
                 resting.focus(window, cx);
             }
             frame(dialog, &title(cx), width)
+                .overlay_closable(!held(cx))
                 .on_close(move |_, window, cx| dismissed(window, cx))
                 .entrance(entrance)
                 .child(div().when(enter_confirms, |body| body.track_focus(&resting)).child(body(window, cx)))

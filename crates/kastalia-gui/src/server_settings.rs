@@ -419,8 +419,8 @@ pub(crate) fn settings_page(entity: &Entity<Outliner>, cx: &App) -> SettingPage 
         let connect = {
             let outliner = entity.downgrade();
             Row::new("No Server", move |_, _| add_server_button(outliner.clone()))
-                .description("Sign in to a server to publish graphs to it and to see its graphs and people here.")
-                .keywords(["server", "connect", "add server", "sign in"])
+                .description("Log in to a server to publish graphs to it and to see its graphs and people here.")
+                .keywords(["server", "connect", "add server", "sign in", "log in"])
         };
         return page.group(SettingGroup::new().item(connect.item())).group(data());
     };
@@ -599,7 +599,7 @@ fn account_group(entity: &Entity<Outliner>, this: &Outliner, url: &str, account:
                 .child(dialog_button("server-devices", "Manage…", &entity, key.clone(), Outliner::open_devices))
                 .child(dialog_button("server-add-device", "Add a Device…", &entity, key.clone(), Outliner::open_add_device))
         })
-        .description("Let another device in, sign one out or report it as lost.")
+        .description("Let another device in, log one out or report it as lost.")
         .keywords(["approve", "code", "lost", "stolen", "sign out"])
     };
     let phrase = row("Recovery Phrase", "server-phrase", "Make New…", Outliner::open_new_phrase)

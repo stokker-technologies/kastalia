@@ -188,10 +188,6 @@ impl Outliner {
                 following.status = Status::Refused {
                     reason: "The graph ID does not match.".into(),
                 };
-            } else if self.registry.server(&remote.url, &remote.account).is_some_and(|server| server.logged_out) {
-                following.status = Status::Refused {
-                    reason: "Logged out. Settings > Server logs in again.".into(),
-                };
             } else if let Some(session) = session {
                 let server = session.address();
                 let sources = addresses.iter().filter(|a| a.url != server.url || a.token != server.token).cloned().collect();
@@ -204,7 +200,7 @@ impl Outliner {
                     sources,
                     identity: Some(Arc::clone(&session.identity)),
                 };
-                self.follow(&mut following, host.clone(), options, cx);
+                self.follow(&mut following, host.clone(), options, window, cx);
             }
             self.peers.links.push(following);
         }
@@ -335,7 +331,9 @@ impl Outliner {
     }
 
     /// Follows the open graph on its server.
-    fn follow(&mut self, following: &mut Following, host_queue: Host, options: ReplicaOptions, cx: &mut Context<Self>) {
+    fn follow(
+        &mut self, following: &mut Following, host_queue: Host, options: ReplicaOptions, window: &mut Window, cx: &mut Context<Self>,
+    ) {
         let link = options.link;
         let Ok(runtime) = runtime() else { return };
         let replica = {
@@ -347,10 +345,10 @@ impl Outliner {
         let mut stats = replica.stats();
         following.status = status.borrow().clone();
         following.replica = Some(replica);
-        self.peers.tasks.push(cx.spawn(async move |this, cx| {
+        self.peers.tasks.push(cx.spawn_in(window, async move |this, cx| {
             while status.changed().await.is_ok() {
                 let now = status.borrow_and_update().clone();
-                if this.update(cx, |this, cx| this.on_status(link, now, cx)).is_err() {
+                if this.update_in(cx, |this, window, cx| this.on_status(link, now, window, cx)).is_err() {
                     break;
                 }
             }
@@ -384,13 +382,18 @@ impl Outliner {
         host
     }
 
-    fn on_status(&mut self, id: i64, status: Status, cx: &mut Context<Self>) {
+    fn on_status(&mut self, id: i64, status: Status, window: &mut Window, cx: &mut Context<Self>) {
         let could_write = !self.read_only();
         if let Some(link) = self.peers.links.iter_mut().find(|l| l.id == id) {
             if let Status::Online { role, .. } = &status {
                 link.role = Some(*role);
             }
+            let refused = matches!(status, Status::SignIn).then(|| link.remote.clone());
             link.status = status;
+            // The Server Signed This Device Out, Which the Account's Check Finds and Says.
+            if let Some(session) = refused.and_then(|remote| self.account_session(&remote.url, &remote.account)) {
+                self.check_account(session, window, cx);
+            }
             cx.notify();
         }
         // Typst Files Saved While Only Reading Was Allowed Go Out Once Editing Is.

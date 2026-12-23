@@ -274,6 +274,15 @@ async fn a_login_makes_one_account_and_other_devices_join_it_with_a_code() {
     assert_eq!(phone.account.id, ana.account.id);
     assert_eq!(phone.graphs().await[0].id, graph.to_string());
 
+    // A Device That Gives Up Its Code Is Not Announced Until the Code Expires.
+    let finished = world.log_in(&anyone, "Ana").await.unwrap();
+    let shown = account::show_code_for(&anyone, &finished.login).await.unwrap();
+    assert!(account::await_device(&ana.server, false).await.unwrap());
+    drop(shown);
+    let started = std::time::Instant::now();
+    assert!(!account::await_device(&ana.server, true).await.unwrap());
+    assert!(started.elapsed() < Duration::from_secs(30), "it ends well before the code does");
+
     // Someone Who Turns Back at the Login Service Ends the Login.
     assert!(world.log_in(&anyone, "").await.is_err());
     let begun = login::begin(&anyone).await.unwrap();

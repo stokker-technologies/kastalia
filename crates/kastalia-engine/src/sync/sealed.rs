@@ -48,7 +48,7 @@ pub const SEALED: &str = "sealed";
 pub const MEMBERS_HEADER: &str = "kastalia-members";
 
 /// What a device is told that is signed in but lacks its account's keys.
-pub const LOCKED: &str = "This device does not have the account's keys. Sign in to the server again.";
+pub const LOCKED: &str = "This device does not have the account's keys. Log in to the server again.";
 
 /// The context a graph key is sealed under, beside the graph id.
 const GRAPH_KEY_CONTEXT: &[u8] = b"kastalia graph key v2 ";

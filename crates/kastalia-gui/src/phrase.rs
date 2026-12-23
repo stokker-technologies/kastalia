@@ -70,11 +70,15 @@ impl Keep {
     pub(crate) fn new(url: &str, replaceable: bool, window: &mut Window, cx: &mut App) -> Result<Self, String> {
         let asked = asked();
         let placeholder = format!("Words {} and {}", asked.0 + 1, asked.1 + 1);
+        let phrase = Arc::new(RecoveryPhrase::generate().map_err(|error| error.to_string())?);
+        let typed = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        // The Next Thing to Do, and Where the Keys of the Step Before Would Be Lost.
+        typed.update(cx, |input, cx| input.focus(window, cx));
         Ok(Self {
-            phrase: Arc::new(RecoveryPhrase::generate().map_err(|error| error.to_string())?),
+            phrase,
             url: url.to_owned(),
             asked,
-            typed: cx.new(|cx| InputState::new(window, cx).placeholder(placeholder)),
+            typed,
             kept: false,
             own: false,
             words: words_field(window, cx),

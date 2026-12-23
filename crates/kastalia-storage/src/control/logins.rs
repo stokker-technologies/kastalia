@@ -193,10 +193,12 @@ impl Control {
         Ok(())
     }
 
-    /// Whether a device that logged in as `account` shows a code and waits.
-    pub fn is_wanted(&self, account: &str) -> Result<bool> {
-        let sql = "SELECT EXISTS (SELECT 1 FROM sign_ins WHERE wanted = ?1 AND state = 'waiting' AND expires_at > ?2)";
-        Ok(self.connection.query_row(sql, params![account, now()], |row| row.get(0))?)
+    /// The sign-ins that wait for a device of `account`, whose code nobody typed yet.
+    pub fn wanted(&self, account: &str) -> Result<Vec<String>> {
+        let sql = "SELECT request FROM sign_ins WHERE wanted = ?1 AND state = 'waiting' AND expires_at > ?2";
+        let mut query = self.connection.prepare(sql)?;
+        let requests = query.query_map(params![account, now()], |row| row.get(0))?;
+        Ok(requests.collect::<rusqlite::Result<_>>()?)
     }
 }
 

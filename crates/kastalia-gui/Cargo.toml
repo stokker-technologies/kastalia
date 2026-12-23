@@ -96,7 +96,7 @@ semver = { workspace = true }
 # Concurrency
 
 # Async
-tokio = { workspace = true, features = ["net", "time"] }
+tokio = { workspace = true, features = ["macros", "net", "sync", "time"] }
 tonic = { workspace = true }
 
 # Networking

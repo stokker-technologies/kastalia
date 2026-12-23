@@ -251,7 +251,7 @@ impl Allowance {
             "" => "Without a plan, this server syncs".to_owned(),
             plan => format!("The {plan} plan syncs"),
         };
-        Status::resource_exhausted(format!("{plan} {most}. Choose a bigger plan, or delete one of the owner's graphs from the server."))
+        Status::resource_exhausted(format!("{plan} {most}. Choose a bigger plan, or delete a graph from the server."))
     }
 }
 

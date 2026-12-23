@@ -55,8 +55,11 @@ Settings > Server > Add a Device, which shows the new device's name and adds it.
 Part of the code finds the new device through the server. The other part is a secret the server never
 sees, and both devices prove to each other that they know it (CPace over ristretto255), so a hacked
 server can neither add a device of its own nor hand the new one a false key. A wrong guess uses the
-code up; the new device then shows another. A code lasts five minutes. Your other devices say
-afterwards that a device was added.
+code up; the new device then shows another. A code lasts five minutes, or until the new device stops
+showing it. Your other devices say afterwards that a device was added.
+
+A device that is logged out from another one says so, keeps its graphs and its keys, and offers Log In
+on the Graphs page.
 
 ## When Something Goes Wrong
 
