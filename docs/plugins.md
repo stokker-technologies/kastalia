@@ -216,8 +216,8 @@ titles and typed defaults in manifest order. See the [guest fixture](../crates/k
 Kastalia validates the declarations at install and projects effective values
 into the guest's private Harmos entry on activation and before each command.
 Each `GetSettings` in a command sees the same snapshot. A guest without a
-schema receives version zero and an empty list. Rebuilding the in-memory
-entry when its receipt budget fills keeps the graph authoritative.
+schema receives version zero and an empty list. The entry lives in memory, so
+the graph stays authoritative.
 
 Settings are untrusted guest data. They never supply grants, network routing,
 component bytes or initialization configuration. Never declare a credential
@@ -346,7 +346,7 @@ Use `Manager::invoke(package, InvokeCommandRequest { ... }).await` with the
 command id, surface, current block, selected blocks, page and revision. The
 manager returns `InvokeCommandResponse` or a typed error. Await from a task
 without borrowing the workspace. One command holds the package slot through
-settings projection, any receipt-log rollover and retry, and settlement.
+settings projection and settlement.
 Dropping the future, closing the queue or revoking the activation cancels pending
 work. A blocking read or evaluation already in progress keeps the host busy
 until the worker exits. A request already processed by a remote service cannot
