@@ -23,7 +23,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 // Local Imports
-use crate::app::{Outliner, key};
+use crate::app::Outliner;
 use crate::components::{Chip, h_stack, v_stack};
 use crate::page::column;
 use crate::theme::{Palette, mono_family, serif_family, ui};

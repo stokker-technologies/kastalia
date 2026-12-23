@@ -26,7 +26,7 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 // Third Party Imports
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
@@ -640,9 +640,11 @@ fn stroke(window: &mut Window, lines: &[(Point<Pixels>, Point<Pixels>)], width: 
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    // Named One by One: a Glob Would Bring In `gpui_kit::test` in Place of the Standard `#[test]`.
+    use super::{Filter, GraphFilter, LABEL_CHARS, Route, cut};
     use crate::app::tests::{act, open};
     use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{Modifiers, Point, TestAppContext, VisualTestContext, px};
 
     #[::core::prelude::v1::test]
     fn long_labels_keep_the_end_of_a_namespaced_title() {
