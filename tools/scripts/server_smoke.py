@@ -79,7 +79,7 @@ def main() -> int:
             return 1
         with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/.well-known/kastalia", timeout=5) as response:
             info = json.load(response)
-        if info.get("name") != "Smoke Test":
+        if info.get("label") != "Smoke Test":
             print(f"unexpected server info {info}", file=sys.stderr)
             return 1
         invite = docker(*server, "invite").stdout.strip()

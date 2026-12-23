@@ -176,7 +176,7 @@ wins over the file. The provider's secret comes from the environment only, and l
 
 Routes on the one port: the gRPC and gRPC-Web services `kastalia.server.v2.AccountService` and
 `kastalia.sync.v1.SyncService`, `/login/callback` for the login service, `/healthz`, and
-`/.well-known/kastalia` (name, version, protocol).
+`/.well-known/kastalia` (label, version, protocol).
 
 Lists that can run long, such as `ListGraphs`, come in pages: they take a `page_size` (100 by default,
 at most 500) and return a `next_page_token` until the last page.

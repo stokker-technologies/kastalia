@@ -911,8 +911,8 @@ mod tests {
                 this.registry.add_remote("Team", remote(URL)).unwrap();
                 this.registry.add_remote("Team", remote("https://second.example")).unwrap();
                 assert!(!this.log_in_again(URL, "me", window, cx), "it has no sign-in to go on with");
-                this.open_log_out(URL, "me", window, cx);
-                this.account.second = true;
+                // Without the Dialog, Whose Look at the Server Would End on Another Thread.
+                this.begin_account(URL, "me", window, cx);
                 this.remove_account(URL, "me", window, cx);
             })
         });
@@ -943,7 +943,6 @@ mod tests {
                     account: "old".into(),
                     ..Server::default()
                 };
-                this.secrets.set(&server.secret_key(), "token").unwrap();
                 this.secrets.set(&identity_key(URL, "old"), "keys nobody can read").unwrap();
                 this.registry.sign_in(server);
                 this.registry.add_remote("Team", remote("old")).unwrap();
