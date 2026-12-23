@@ -64,5 +64,3 @@ allow-wildcard-paths = true
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-# Harmos Is Pinned by Its Release Commit Until harmos-runtime on crates.io Ships Its WIT Files.
-allow-git = ["https://github.com/stokker-technologies/harmos"]
