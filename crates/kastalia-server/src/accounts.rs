@@ -26,7 +26,7 @@ use tonic::{Request, Response, Status};
 use crate::http::Host;
 use crate::login::{self, LOGIN_LIFE, Logins};
 use crate::secret;
-use crate::server::{Error, Server, Session, now};
+use crate::server::{CODE_PATIENCE, Error, Server, Session, now};
 use kastalia_crypto::identity::{Identity, KeyChange, Signer};
 use kastalia_crypto::link::{self, verify_join};
 use kastalia_crypto::members::{self, MemberList};
