@@ -2904,7 +2904,7 @@ pub(crate) mod tests {
             })
         });
         cx.simulate_input(window.into(), "Kept");
-        act(window, cx, |window, cx| window.press(&secondary("alt-b"), cx));
+        act(window, cx, |window, cx| window.press("ctrl-alt-b", cx));
         outliner.read_with(cx, |this, _| {
             assert_eq!(this.editing, None);
             assert_eq!(this.workspace.read(|graph| graph.node(block).unwrap().content.clone()), "Kept");
