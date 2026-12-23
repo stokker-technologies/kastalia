@@ -21,6 +21,9 @@ ignore = [
   # Mode in Formulas, So No Untrusted XML Reaches It. Drop Once typst Moves to quick-xml 0.41.
   { id = "RUSTSEC-2026-0194", reason = "typst citation styles only; no untrusted XML" },
   { id = "RUSTSEC-2026-0195", reason = "typst citation styles only; no untrusted XML" },
+  # Reviewed 2026-12-23: Unmaintained, With No Known Vulnerability. kastalia-ink Shapes Text Boxes With It, and
+  # typst Depends on It Too, So It Stays in the App Either Way. Move Both Once typst Moves to harfrust.
+  { id = "RUSTSEC-2026-0206", reason = "unmaintained text shaper that typst also uses" },
 ]
 
 # === Licenses === #
@@ -61,5 +64,5 @@ allow-wildcard-paths = true
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-# Harmos Is Pinned by Commit Until Its Release Reaches crates.io.
+# Harmos Is Pinned by Its Release Commit Until harmos-runtime on crates.io Ships Its WIT Files.
 allow-git = ["https://github.com/stokker-technologies/harmos"]

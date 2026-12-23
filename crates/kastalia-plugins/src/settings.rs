@@ -136,7 +136,7 @@ impl Value {
 /* === Public Functions === */
 
 /// Project on activation and at command admission, including after sync and undo.
-/// Harmos maintains its own revision and receipts. Avoid mutations for unchanged snapshots.
+/// Harmos maintains its own revision. Avoid mutations for unchanged snapshots.
 pub(crate) async fn project(entries: &Manager, manifest: &Manifest, graph: &PluginSettings) -> Result<v1::GetSettingsResponse> {
     project_values(entries, manifest, desired(manifest, graph).await?).await
 }
@@ -169,15 +169,11 @@ pub(crate) async fn project_values(
         entries
             .settings_set(plugins::SettingsSetRequest {
                 name: manifest.guest.clone(),
-                request_id: format!("graph-{:?}", current.revision),
                 expected_revision: current.revision,
                 value: Some(desired),
             })
             .await
-            .map_err(|error| match error.0.code.as_str() {
-                "receipt_capacity" | "registry_capacity" => Error::ProjectionFull,
-                _ => Error::host(error),
-            })?
+            .map_err(Error::host)?
             .value
             .ok_or(Error::Invalid("missing manager settings"))?
     };

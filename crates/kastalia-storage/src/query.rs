@@ -7,7 +7,7 @@
  * ***
  */
 
-// Running queries: a [`Statement`] of the query language compiled to one SQL query over five stable
+// Running queries: a [`Statement`] of the query language compiled to one SQL query over six stable
 // views, so the language never names a table and a storage change only has to keep the views.
 //
 // The views are temporary, created on the connection the first time it runs a query, so they add
@@ -18,6 +18,8 @@
 //   page and block. A page is its own `page`; a block's `title` is its text.
 // - `query_properties (node, key, member, type, value)`: every visible property value as text, one row
 //   per member of a multi-valued property.
+// - `query_values`: the same rows without the visibility check, which costs a call per row. A query that
+//   names a visible key reads this one.
 // - `query_tags (node, tag)`: a node's normalized tags, from its `#tags` and its `tags` property.
 // - `query_templates (node)`: every template and every block inside one.
 // - `query_links (node, target)`: the normalized titles a block links with `[[…]]`.
@@ -56,6 +58,11 @@ use kastalia_domain::{Kind, NodeId};
 /// The most results a query returns, whatever its limit.
 pub const MAX_ROWS: usize = 1_000;
 
+/// A candidate in the outer search, in a property driver and in the journals driver.
+const NODE: Names = Names { id: "n.id", title: "n.title" };
+const PROPERTY_DRIVER: Names = Names { id: "d.node", title: "n.title" };
+const JOURNALS_DRIVER: Names = Names { id: "b.id", title: "b.content" };
+
 /// The query views, created once per connection.
 const VIEWS: &str = r"
     CREATE TEMP VIEW IF NOT EXISTS query_nodes (id, kind, page, page_title, title, journal_day, created_at, updated_at) AS
@@ -67,6 +74,8 @@ const VIEWS: &str = r"
         WHERE n.deleted_at IS NULL;
     CREATE TEMP VIEW IF NOT EXISTS query_properties (node, key, member, type, value) AS
         SELECT node, key, member, type, value_text FROM properties WHERE value IS NOT NULL AND kastalia_property_visible(key);
+    CREATE TEMP VIEW IF NOT EXISTS query_values (node, key, member, type, value) AS
+        SELECT node, key, member, type, value_text FROM properties WHERE value IS NOT NULL;
     CREATE TEMP VIEW IF NOT EXISTS query_tags (node, tag) AS
         SELECT source, target_name FROM refs WHERE kind = 'tag'
         UNION ALL
@@ -140,6 +149,19 @@ struct Builder<'a> {
 
     /// Whether membership conditions are written as correlated lookups rather than as the driver.
     correlated: bool,
+
+    /// What the conditions being written call the candidate node.
+    names: Names,
+
+    /// Conditions the driver's own subquery tests, so a node they reject is never looked up.
+    pushed: Vec<&'a Expr>,
+}
+
+/// The SQL names of a candidate node's id and text.
+#[derive(Clone, Copy)]
+struct Names {
+    id: &'static str,
+    title: &'static str,
 }
 
 /* === Enums === */
@@ -259,6 +281,8 @@ impl<'a> Builder<'a> {
             params: Vec::new(),
             scope,
             correlated: false,
+            names: NODE,
+            pushed: Vec::new(),
         }
     }
 
@@ -273,13 +297,14 @@ impl<'a> Builder<'a> {
     ///
     /// SQLite drives a search from one `n.id IN (…)` and builds every other one in full before
     /// filtering, so the most selective condition of the top-level `and` is written as the driver
-    /// and every other as a correlated `EXISTS`, a primary-key lookup per candidate.
-    fn conditions(&mut self, statement: &Statement) {
-        let mut all: Vec<&Expr> = Vec::new();
+    /// and every other as a correlated `EXISTS`, a primary-key lookup per candidate. A condition the
+    /// driver's own tables can answer is tested inside the driver, before the node is looked up.
+    fn conditions(&mut self, statement: &'a Statement) {
+        const TASKS: &Expr = &Expr::Source(Source::Tasks);
+        let mut all: Vec<&'a Expr> = Vec::new();
         for expr in statement.from.iter().chain(statement.filter.iter()) {
             flatten(expr, &mut all);
         }
-        let tasks = Expr::Source(Source::Tasks);
         let status = Field::Property(kastalia_domain::task::STATUS.into());
         let has_status = all.iter().any(|expr| match expr {
             Expr::Compare { field, op, .. } => *op != Op::Ne && field.value == status,
@@ -287,7 +312,7 @@ impl<'a> Builder<'a> {
             _ => false,
         });
         if statement.view == View::Tasks && !has_status {
-            all.push(&tasks);
+            all.push(TASKS);
         }
         let driver =
             all.iter().enumerate().filter_map(|(index, expr)| selectivity(expr).map(|rank| (rank, index))).min().map(|(_, index)| index);
@@ -305,13 +330,33 @@ impl<'a> Builder<'a> {
             self.sql.push_str(" AND n.id <> ");
             self.param(block.to_string());
         }
-        for (index, expr) in all.into_iter().enumerate() {
+        if let Some(driver) = driver {
+            let driver = all.remove(driver);
+            let (pushed, rest): (Vec<_>, Vec<_>) = all.into_iter().partition(|expr| pushes_into(driver, expr));
+            self.pushed = pushed;
+            all = rest;
             self.sql.push_str(" AND ");
-            // Without a Driver Every Condition Is a Filter Over the Scan, Where a Lookup Is Cheapest.
-            self.correlated = driver.is_some_and(|driver| driver != index);
+            self.expr(driver);
+            self.correlated = true;
+        }
+        // Without a Driver Every Condition Is a Filter Over the Scan, Where a Lookup Is Cheapest.
+        for expr in all {
+            self.sql.push_str(" AND ");
             self.expr(expr);
         }
         self.correlated = false;
+    }
+
+    /// Writes the pushed conditions inside the driver's subquery, where the candidate goes by `names`.
+    fn pushed(&mut self, names: Names) {
+        let outer = std::mem::replace(&mut self.names, names);
+        let correlated = std::mem::replace(&mut self.correlated, true);
+        for expr in std::mem::take(&mut self.pushed) {
+            self.sql.push_str(" AND ");
+            self.expr(expr);
+        }
+        self.names = outer;
+        self.correlated = correlated;
     }
 
     /// `n.id IN (SELECT node FROM {from} WHERE …)`, or as a correlated lookup, `EXISTS (SELECT 1 FROM
@@ -319,13 +364,15 @@ impl<'a> Builder<'a> {
     fn member(&mut self, from: &str, condition: impl FnOnce(&mut Self)) {
         match self.correlated {
             true => {
-                let _ = write!(self.sql, "EXISTS (SELECT 1 FROM {from} WHERE node = n.id AND ");
+                let _ = write!(self.sql, "EXISTS (SELECT 1 FROM {from} WHERE node = {} AND ", self.names.id);
+                condition(self);
             }
             false => {
-                let _ = write!(self.sql, "n.id IN (SELECT node FROM {from} WHERE ");
+                let _ = write!(self.sql, "n.id IN (SELECT node FROM {from} d WHERE ");
+                condition(self);
+                self.pushed(PROPERTY_DRIVER);
             }
         }
-        condition(self);
         self.sql.push(')');
     }
 
@@ -360,14 +407,20 @@ impl<'a> Builder<'a> {
             Expr::Source(Source::Journals) if self.correlated => self.sql.push_str("(n.journal_day IS NOT NULL AND n.kind = 'block')"),
             Expr::Source(source) => match source {
                 Source::Journals => {
-                    self.sql.push_str("n.id IN (SELECT b.id FROM pages j JOIN blocks b ON b.page = j.id WHERE j.journal_day IS NOT NULL)");
+                    // `CROSS` Keeps the Journals Outermost; the Planner Would Otherwise Scan Every Block.
+                    self.sql
+                        .push_str("n.id IN (SELECT b.id FROM pages j CROSS JOIN blocks b ON b.page = j.id WHERE j.journal_day IS NOT NULL");
+                    self.pushed(JOURNALS_DRIVER);
+                    self.sql.push(')');
                 }
                 Source::Pages => self.sql.push_str("n.kind = 'page'"),
                 Source::Blocks => self.sql.push_str("n.kind = 'block'"),
-                Source::Tasks => self.member("query_properties", |builder| builder.key(kastalia_domain::task::STATUS)),
+                Source::Tasks => {
+                    self.member(properties(kastalia_domain::task::STATUS), |builder| builder.key(kastalia_domain::task::STATUS))
+                }
             },
             Expr::Contains(phrase) => {
-                self.sql.push_str("n.title LIKE ");
+                let _ = write!(self.sql, "{} LIKE ", self.names.title);
                 self.param(format!("%{}%", escape_like(phrase)));
                 self.sql.push_str(" ESCAPE '\\'");
             }
@@ -375,7 +428,7 @@ impl<'a> Builder<'a> {
             Expr::Compare { field, op, value } => self.compare(&field.value, *op, value),
             Expr::In { field, values } if matches!(field.value, Field::Property(_)) => {
                 let Field::Property(key) = &field.value else { return };
-                self.member("query_properties", |builder| {
+                self.member(properties(key), |builder| {
                     builder.key(key);
                     builder.sql.push_str(" AND (");
                     // Exact Words Share One Index Lookup; Ranges and Numbers Test One by One.
@@ -456,7 +509,7 @@ impl<'a> Builder<'a> {
 
     fn exists(&mut self, field: &Field) {
         match field {
-            Field::Property(key) => self.member("query_properties", |builder| builder.key(key)),
+            Field::Property(key) => self.member(properties(key), |builder| builder.key(key)),
             Field::Tags => self.member("query_tags", |builder| builder.sql.push('1')),
             Field::Page => self.sql.push_str("n.page IS NOT NULL"),
             Field::Title => self.sql.push_str("n.title <> ''"),
@@ -485,7 +538,7 @@ impl<'a> Builder<'a> {
                     self.correlated = true;
                 }
                 let op = if negated { Op::Eq } else { op };
-                self.member("query_properties", |builder| {
+                self.member(properties(key), |builder| {
                     builder.key(key);
                     builder.sql.push_str(" AND ");
                     builder.test("value", op, value, Scale::Text);
@@ -655,7 +708,7 @@ impl<'a> Builder<'a> {
             Field::Kind => self.sql.push_str("n.kind"),
             Field::Tags => self.sql.push_str("(SELECT group_concat('#' || tag, ' ') FROM query_tags WHERE node = n.id)"),
             Field::Property(key) => {
-                self.sql.push_str("(SELECT group_concat(value, ', ') FROM query_properties WHERE node = n.id AND +key = ");
+                let _ = write!(self.sql, "(SELECT group_concat(value, ', ') FROM {} WHERE node = n.id AND +key = ", properties(key));
                 self.param(key.clone());
                 self.sql.push(')');
             }
@@ -683,7 +736,7 @@ impl<'a> Builder<'a> {
                     // The Smallest Value Sorts Ascending, the Largest Descending, So a Multi-Valued Key Sorts by Its Ends.
                     let pick = if descending { "max" } else { "min" };
                     let sub = |builder: &mut Self, expression: &str| {
-                        let _ = write!(builder.sql, "(SELECT {pick}({expression}) FROM query_properties WHERE node = n.id AND +key = ");
+                        let _ = write!(builder.sql, "(SELECT {pick}({expression}) FROM {} WHERE node = n.id AND +key = ", properties(key));
                         builder.param(key.clone());
                         builder.sql.push(')');
                     };
@@ -691,6 +744,11 @@ impl<'a> Builder<'a> {
                         Some(rank) => {
                             sub(self, rank);
                             let _ = write!(self.sql, " {direction} NULLS LAST, ");
+                        }
+                        // SQLite Sorts Numbers Before Text, So One Lookup Keeps Numbers First Ascending.
+                        None if !descending => {
+                            sub(self, "CASE WHEN type = 'number' THEN CAST(value AS REAL) ELSE lower(value) END");
+                            self.sql.push_str(" ASC NULLS LAST, ");
                         }
                         None => {
                             sub(self, "CASE WHEN type = 'number' THEN CAST(value AS REAL) END");
@@ -759,6 +817,25 @@ fn flatten<'e>(expr: &'e Expr, out: &mut Vec<&'e Expr>) {
     match expr {
         Expr::And(all) => all.iter().for_each(|inner| flatten(inner, out)),
         other => out.push(other),
+    }
+}
+
+/// The view a property's values are read from; only a reserved key needs the visibility check.
+fn properties(key: &str) -> &'static str {
+    if kastalia_domain::plugin::reserved(key) { "query_properties" } else { "query_values" }
+}
+
+/// Whether the driver's subquery can test `expr` itself: a property driver and the journals driver
+/// test other properties, and the journals driver, which reads blocks, their text too.
+fn pushes_into(driver: &Expr, expr: &Expr) -> bool {
+    let property = |expr: &Expr| match expr {
+        Expr::Compare { field, .. } | Expr::In { field, .. } | Expr::Exists(field) => matches!(field.value, Field::Property(_)),
+        Expr::Source(Source::Tasks) => true,
+        _ => false,
+    };
+    match driver {
+        Expr::Source(Source::Journals) => property(expr) || matches!(expr, Expr::Contains(_)),
+        driver => property(driver) && property(expr),
     }
 }
 
@@ -1046,6 +1123,22 @@ mod tests {
         assert_eq!(results.rows[0].values[2].as_deref().map(str::len), Some(10));
         assert!(results.more, "a third result was cut by the limit");
         assert_eq!(world.store.property_keys().unwrap(), ["deadline", "priority", "status"]);
+    }
+
+    #[test]
+    fn conditions_tested_inside_the_driver_keep_their_meaning() {
+        let mut world = world();
+        let (text, number) = (PropertyKind::Text, PropertyKind::Number);
+        let day = world.ids["2026-12-19"];
+        world.block("ten", day, "Call back, follow up", &[("status", "todo", text), ("effort", "10", number)]);
+        world.block("nine", day, "Write it down", &[("status", "todo", text), ("effort", "9", number)]);
+        world.block("some", day, "Follow up later", &[("status", "doing", text), ("effort", "Some", text)]);
+        assert_eq!(world.run("list from journals where contains(\"follow up\") sort title"), ["ten", "some", "journal"]);
+        assert_eq!(world.run("list from journals where contains(\"follow up\") and effort"), ["ten", "some"]);
+        assert_eq!(world.run("tasks where status = todo and effort != 9 and contains(\"follow up\")"), ["ten"]);
+        assert_eq!(world.run("tasks where status = todo and priority in (high, urgent)"), ["plan"]);
+        assert_eq!(world.run("list from journals where effort sort effort"), ["nine", "ten", "some"], "numbers sort by value, before text");
+        assert_eq!(world.run("list from journals where effort sort effort desc"), ["ten", "nine", "some"]);
     }
 
     #[test]

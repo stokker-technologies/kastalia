@@ -13,7 +13,8 @@
 
 use hayagriva::{Library, io};
 use std::collections::{BTreeMap, HashSet};
-use yaml_rust::parser::{Event, Parser};
+use yaml_rust2::parser::{Event, Parser};
+use yaml_rust2::scanner::Marker;
 
 use crate::{Bibliography, Entry, Error, Problem, entry_yaml};
 
@@ -245,12 +246,12 @@ fn parts(text: &str) -> Vec<Part<'_>> {
     let mut depth = 0usize;
     let mut key = true;
     let mut starts = Vec::new();
-    let mut chars = text.char_indices();
-    let mut consumed = 0;
+    let lines = line_starts(text);
+    let offset_of = |mark: Marker| offset_of(text, &lines, mark);
     let mut flow = false;
     let mut end = text.len();
     loop {
-        let Ok((event, mark)) = parser.next() else {
+        let Ok((event, mark)) = parser.next_token() else {
             // A syntax error can stop the event stream before the next entry.
             // Recover only independent, unindented mapping keys.
             let mut offset = 0;
@@ -258,10 +259,10 @@ fn parts(text: &str) -> Vec<Part<'_>> {
                 if !line.starts_with(char::is_whitespace) && line.contains(':') && starts.last().is_none_or(|(start, _, _)| offset > *start)
                 {
                     let mut next = Parser::new(line.chars());
-                    if matches!(next.next(), Ok((Event::StreamStart, _)))
-                        && matches!(next.next(), Ok((Event::DocumentStart, _)))
-                        && matches!(next.next(), Ok((Event::MappingStart(_), _)))
-                        && let Ok((Event::Scalar(key, ..), mark)) = next.next()
+                    if matches!(next.next_token(), Ok((Event::StreamStart, _)))
+                        && matches!(next.next_token(), Ok((Event::DocumentStart, _)))
+                        && matches!(next.next_token(), Ok((Event::MappingStart(..), _)))
+                        && let Ok((Event::Scalar(key, ..), mark)) = next.next_token()
                         && mark.col() == 0
                     {
                         starts.push((offset, index + 1, key));
@@ -274,20 +275,23 @@ fn parts(text: &str) -> Vec<Part<'_>> {
         match event {
             Event::StreamEnd => break,
             Event::DocumentEnd => {
-                if !flow && let Some((offset, '.')) = text.char_indices().nth(mark.index()) {
+                if !flow
+                    && let Some(offset) = offset_of(mark)
+                    && text[offset..].starts_with('.')
+                {
                     end = offset;
                 }
                 break;
             }
             Event::MappingEnd if depth == 1 && flow => {
-                if let Some((offset, _)) = text.char_indices().nth(mark.index()) {
+                if let Some(offset) = offset_of(mark) {
                     end = offset;
                 }
                 break;
             }
-            Event::MappingStart(_) | Event::SequenceStart(_) => {
+            Event::MappingStart(..) | Event::SequenceStart(..) => {
                 if depth == 0 {
-                    flow = text.chars().nth(mark.index()) == Some('{');
+                    flow = offset_of(mark).is_some_and(|offset| text[offset..].starts_with('{'));
                 } else if depth == 1 {
                     key = !key;
                 }
@@ -295,11 +299,11 @@ fn parts(text: &str) -> Vec<Part<'_>> {
             }
             Event::MappingEnd | Event::SequenceEnd => depth = depth.saturating_sub(1),
             Event::Scalar(value, ..) if depth == 1 => {
-                if key && mark.index() >= consumed {
-                    if let Some((start, _)) = chars.nth(mark.index() - consumed) {
-                        starts.push((start, mark.line(), value));
-                    }
-                    consumed = mark.index() + 1;
+                if key
+                    && let Some(start) = offset_of(mark)
+                    && starts.last().is_none_or(|(last, _, _)| start > *last)
+                {
+                    starts.push((start, mark.line(), value));
                 }
                 key = !key;
             }
@@ -318,6 +322,20 @@ fn parts(text: &str) -> Vec<Part<'_>> {
     }
     result.reverse();
     result
+}
+
+/// The byte offset at which each line of `text` starts.
+fn line_starts(text: &str) -> Vec<usize> {
+    let bytes = text.as_bytes();
+    let breaks = bytes.iter().enumerate().filter(|&(index, &byte)| byte == b'\n' || byte == b'\r' && bytes.get(index + 1) != Some(&b'\n'));
+    std::iter::once(0).chain(breaks.map(|(index, _)| index + 1)).collect()
+}
+
+/// The byte offset of a parser mark. It goes by line and column because the mark's index counts
+/// characters, except in block scalars, where it counts bytes and shifts everything after them.
+fn offset_of(text: &str, lines: &[usize], mark: Marker) -> Option<usize> {
+    let start = *lines.get(mark.line().checked_sub(1)?)?;
+    text[start..].char_indices().nth(mark.col()).map(|(offset, _)| start + offset)
 }
 
 /* === Tests === */
@@ -375,6 +393,17 @@ mod tests {
         let entries = crate::import("sources.yml", text).unwrap().entries;
         let (updated, _) = append("# keep\n", entries).unwrap();
         assert_eq!(updated, format!("# keep\n{text}"));
+    }
+
+    #[test]
+    fn accented_block_text_does_not_shift_later_entries() {
+        let first = "a:\n  type: Book\n  abstract: |\n    Größe, élève, 北京 and more text past the parser's buffer\n";
+        let second = "b: {type: Web}\n";
+        let third = "c: {type: Report}\n";
+        let bib = Bibliography::read(&format!("{first}{second}{third}"));
+        assert_eq!(bib.for_snippet("@b").unwrap().as_deref(), Some(second));
+        assert_eq!(bib.for_snippet("@a").unwrap().as_deref(), Some(first));
+        assert_eq!(bib.for_snippet("@c").unwrap().as_deref(), Some(third));
     }
 
     #[test]

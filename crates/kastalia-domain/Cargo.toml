@@ -18,6 +18,10 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[package.metadata.cargo-machete]
+# Enabled Only for Its Features; See the Windows Target Dependencies.
+ignored = ["aws-lc-rs"]
+
 # === Package Targets === #
 
 # === Features === #
@@ -104,6 +108,11 @@ zip = { workspace = true }
 criterion = { workspace = true }
 
 # === Target Dependencies === #
+
+# Harmos Brings In AWS-LC, Which Needs NASM on Windows Unless Its Prebuilt Objects Are Allowed.
+[target.'cfg(windows)'.dependencies]
+# Networking
+aws-lc-rs = { workspace = true, features = ["prebuilt-nasm"] }
 
 # === Test Targets === #
 

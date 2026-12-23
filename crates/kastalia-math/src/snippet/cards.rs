@@ -191,7 +191,7 @@ impl Snippets {
 
     fn ask_cards(&self, project: Option<&Project>, sources: &[&str], remaining: impl Fn() -> Result<Duration>) -> Result<Vec<BlockCards>> {
         let mut input = vec![REQUEST];
-        bincode::serialize_into(&mut input, &(project, sources)).map_err(|e| Error::Worker(e.to_string()))?;
+        postcard::to_io(&(project, sources), &mut input).map_err(|e| Error::Worker(e.to_string()))?;
         let timeout = TIME_LIMIT + Duration::from_millis(200) * (sources.len() as u32 - 1);
         let output = self.run(input, timeout.min(MAX_TIME).min(remaining()?))?;
         let (Reply::Cards(cards), payload) = read_frame(&output)?;
@@ -221,7 +221,7 @@ pub fn fingerprint(project: Option<&Project>, source: &str) -> [u8; 32] {
 /* === Private Functions === */
 
 pub(super) fn answer(input: Vec<u8>) -> Option<Vec<u8>> {
-    let (project, blocks): (Option<Project>, Vec<String>) = bincode::deserialize(&input[1..]).ok()?;
+    let (project, blocks): (Option<Project>, Vec<String>) = postcard::from_bytes(&input[1..]).ok()?;
     drop(input);
     if blocks.len() > BATCH {
         return None;

@@ -60,7 +60,7 @@ fn ask(page: Option<(&Prepared, Option<&str>)>, files: &Files, svg: &str, standa
     let command = [executable, WORKER_FLAG.into()];
     #[cfg(test)]
     let command = [executable, "--exact".into(), "worker::tests::child".into(), "--nocapture".into()];
-    let input = bincode::serialize(&(page, files, svg, standard)).map_err(|e| Error::Worker(e.to_string()))?;
+    let input = postcard::to_stdvec(&(page, files, svg, standard)).map_err(|e| Error::Worker(e.to_string()))?;
     let output = run_worker(&command, input, timeout).map_err(|e| {
         Error::Worker(match e {
             kastalia_math::Error::Timeout => format!("stopped after {} seconds", timeout.as_secs()),
@@ -70,7 +70,7 @@ fn ask(page: Option<(&Prepared, Option<&str>)>, files: &Files, svg: &str, standa
     })?;
     #[cfg(test)]
     let output = output.splitn(2, |byte| *byte == 0).nth(1).unwrap_or_default().to_vec();
-    bincode::deserialize(&output).map_err(|e| Error::Worker(e.to_string()))?
+    postcard::from_bytes(&output).map_err(|e| Error::Worker(e.to_string()))?
 }
 
 fn serve() -> ExitCode {
@@ -79,7 +79,7 @@ fn serve() -> ExitCode {
     if std::io::stdin().read_to_end(&mut input).is_err() {
         return ExitCode::FAILURE;
     }
-    let Ok((page, files, svg, standard)) = bincode::deserialize::<(Option<(Prepared, Option<String>)>, Files, String, Standard)>(&input)
+    let Ok((page, files, svg, standard)) = postcard::from_bytes::<(Option<(Prepared, Option<String>)>, Files, String, Standard)>(&input)
     else {
         return ExitCode::FAILURE;
     };
@@ -90,7 +90,7 @@ fn serve() -> ExitCode {
         None => compiler.figure(&svg, standard).map(|bytes| Pdf { bytes, problems: Vec::new() }),
     };
     let mut out = std::io::stdout().lock();
-    if bincode::serialize_into(&mut out, &answer).is_err() || out.flush().is_err() {
+    if postcard::to_io(&answer, &mut out).is_err() || out.flush().is_err() {
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS

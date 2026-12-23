@@ -335,7 +335,7 @@ impl Snippets {
         let input = if let Some(project) = job.project {
             let mut input = vec![0];
             let project = selected_project(project, keys)?;
-            bincode::serialize_into(&mut input, &(job.request, project)).map_err(|e| Error::Worker(e.to_string()))?;
+            postcard::to_io(&(job.request, project), &mut input).map_err(|e| Error::Worker(e.to_string()))?;
             input
         } else {
             serde_json::to_vec(job.request).map_err(|e| Error::Worker(e.to_string()))?
@@ -534,7 +534,7 @@ fn answer(input: Vec<u8>) -> Option<Vec<u8>> {
         return cards::answer(input);
     }
     let (request, project) = match input.strip_prefix(&[0]) {
-        Some(binary) => bincode::deserialize::<(Request, Project)>(binary).ok().map(|(request, project)| (request, Some(project))),
+        Some(binary) => postcard::from_bytes::<(Request, Project)>(binary).ok().map(|(request, project)| (request, Some(project))),
         None => serde_json::from_slice::<Request>(&input).ok().map(|request| (request, None)),
     }?;
     drop(input);

@@ -260,7 +260,7 @@ async fn register(runtime: &Runtime<Model>, package: &Package) -> Result<guest::
 
 async fn start_runtime(directory: &Path) -> Result<(Arc<Runtime<Model>>, manager::Manager)> {
     std::fs::create_dir_all(directory)?;
-    let catalog = manager::catalog();
+    let catalog = storage::ObjectCatalog::new();
     let history = StoreHistory {
         store: Identifier::new("plugins").map_err(Error::host)?,
         epoch: Identifier::new("session").map_err(Error::host)?,
@@ -296,30 +296,25 @@ async fn start_runtime(directory: &Path) -> Result<(Arc<Runtime<Model>>, manager
         },
     )
     .map_err(Error::host)?;
-    let entries = manager::Manager::new(
-        storage.clone(),
-        manager::PluginManagerSettings {
-            state: Default::default(),
-            namespace: "kastalia".into(),
-            directory: directory.into(),
-            target: format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS),
-            placement: grpc::PlacementSettings {
-                reconnect_delay: Duration::from_secs(1),
-                stop_grace: Duration::from_secs(5),
-                stream_window: nz(4),
-                interval_window: Duration::from_secs(1),
-                interval_lag: Default::default(),
-            },
-            bundle: Default::default(),
-            entries: nz(1),
-            create_receipts: nz(16),
-            registry_bytes: nz(4 * MIB),
-            command_capacity: nz(16),
-            retained_cuts: nz(16),
-            watch_capacity: nz(16),
-            response_bytes: nz(4 * MIB),
+    let entries = manager::Manager::new(manager::PluginManagerSettings {
+        state: Default::default(),
+        namespace: "kastalia".into(),
+        directory: directory.into(),
+        target: format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS),
+        placement: grpc::PlacementSettings {
+            reconnect_delay: Duration::from_secs(1),
+            stop_grace: Duration::from_secs(5),
+            stream_window: nz(4),
+            interval_window: Duration::from_secs(1),
+            interval_lag: Default::default(),
         },
-    )
+        bundle: Default::default(),
+        entries: nz(1),
+        command_capacity: nz(16),
+        retained_cuts: nz(16),
+        watch_capacity: nz(16),
+        response_bytes: nz(4 * MIB),
+    })
     .map_err(Error::host)?;
     let registration = operations::registration(HOST_LANE)?;
     let lanes = LaneSet::new([COMMAND_LANE, HOST_LANE])?;

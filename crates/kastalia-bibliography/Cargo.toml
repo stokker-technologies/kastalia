@@ -46,7 +46,7 @@ sha2 = { workspace = true }
 # Filesystem
 
 # Parsing
-yaml-rust = { workspace = true }
+yaml-rust2 = { workspace = true }
 hayagriva = { workspace = true }
 typst-syntax = { workspace = true }
 
