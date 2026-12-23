@@ -206,7 +206,10 @@ impl Exporter {
         })
         .await?;
         let (diagrams, undrawn) = self.draw(&diagrams);
+        let asked = snippets.len();
         let snippets = self.check(&project, snippets);
+        // The Sources Are Distinct, So Each One Missing Did Not Typeset.
+        let unset = asked - snippets.len();
         // Only the Document Is Written From the Graph; Its Images Are Read Here.
         let count = pages.len();
         let (prepared, title, blobs) = read(host, principal, move |graph| {
@@ -223,11 +226,16 @@ impl Exporter {
             1 => Some("One diagram could not be drawn and is printed as its source.".to_owned()),
             count => Some(format!("{count} diagrams could not be drawn and are printed as their source.")),
         };
+        let unset = match unset {
+            0 => None,
+            1 => Some("One Typst snippet does not typeset and is printed as its source.".to_owned()),
+            count => Some(format!("{count} Typst snippets do not typeset and are printed as their source.")),
+        };
         Ok(Export {
             folder: false,
             title,
             pages: count,
-            problems: undrawn.into_iter().chain(pdf.problems).collect(),
+            problems: undrawn.into_iter().chain(unset).chain(pdf.problems).collect(),
             files: vec![(PathBuf::from("page.pdf"), Content::Bytes(pdf.bytes))],
             blobs,
         })
@@ -308,11 +316,7 @@ impl Exporter {
                     ink: [0, 0, 0, 255],
                 };
                 let job = if project.files().is_empty() { Job::from(&request) } else { request.with_project(project) };
-                let typeset = self.snippets.get(job).is_ok();
-                if !typeset {
-                    tracing::warn!("a Typst snippet does not typeset, so the export prints its source");
-                }
-                typeset
+                self.snippets.get(job).is_ok()
             })
             .collect()
     }

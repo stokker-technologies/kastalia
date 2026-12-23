@@ -222,7 +222,7 @@ mod tests {
 
     /// A server with one signed-in person, and this device's list and secrets as the app leaves them.
     async fn signed_in(folder: &Path) -> (Servers, ServerAddress) {
-        let config = kastalia_server::Config::local(&folder.join("server"));
+        let config = kastalia_server::Config::local(folder.join("server"));
         let server = tokio::task::spawn_blocking(move || kastalia_server::Server::open(config)).await.unwrap().unwrap();
         let code = server.setup_code().unwrap().unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

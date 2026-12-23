@@ -35,7 +35,7 @@ use crate::app::{Outliner, Route};
 use crate::components::{h_stack, icon, label, page_name, v_stack};
 use crate::derived::PageRow;
 use crate::system;
-use crate::theme::{Palette, ui};
+use crate::theme::ui;
 use kastalia_domain::NodeId;
 use kastalia_domain::namespace::Hierarchy;
 pub use kastalia_engine::export::Format;

@@ -207,13 +207,12 @@ impl Registry {
     /// Takes in the graphs another program added to the list at `path` since this one read it, such
     /// as `kastalia export` while the app runs, so saving keeps them. Returns whether there were any.
     pub fn adopt(&mut self, path: &Path) -> Result<bool> {
-        let text = match std::fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        let file = match std::fs::read_to_string(path) {
+            // An Unreadable List Is Replaced by the Save That Follows, as Before.
+            Ok(text) => toml::from_str::<Self>(&text).unwrap_or_default(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Self::default(),
             Err(error) => return Err(error.into()),
         };
-        // An Unreadable List Is Replaced by the Save That Follows, as Before.
-        let Ok(file) = toml::from_str::<Self>(&text) else { return Ok(false) };
         let mut adopted = false;
         for mut graph in file.graphs {
             if !self.listed.0.contains(&graph.path) && self.find_path(&graph.path).is_none() {
