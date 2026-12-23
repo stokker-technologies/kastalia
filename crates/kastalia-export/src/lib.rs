@@ -803,26 +803,25 @@ mod tests {
         let mut node = Node::page("Maps", None);
         node.children.push(block);
         graph.nodes.insert(page, node);
-        let text = file_block::fence_with(&photo, "A map");
-        let mut map = Node::block(page, text.clone());
+        let mut map = Node::block(page, "");
         map.properties.insert(layout::ALIGN.into(), layout::set_align(block, layout::Align::Right).value.unwrap());
-        for (hash, name, mime) in [(&photo, "map.svg", "image/svg+xml"), (&dot, "dot.png", "image/png")] {
-            map.files.push(File {
-                id: kastalia_domain::FileId::generate(),
-                hash: hash.clone(),
-                name: name.into(),
-                mime: mime.into(),
-                size: blobs.get(hash).unwrap().len() as u64,
-            });
-        }
+        let held = |hash: &String, name: &str| File {
+            hash: hash.clone(),
+            name: name.into(),
+            mime: kastalia_domain::mime(name).into(),
+            size: blobs.get(hash).unwrap().len() as u64,
+            ..File::default()
+        };
+        map.content = file_block::append("", vec![held(&photo, "map.svg"), held(&dot, "dot.png")]).unwrap();
+        let original = map.clone();
         graph.nodes.insert(block, map);
         let plain = document::write(&graph, page).unwrap();
-        graph.nodes.get_mut(&block).unwrap().content = file_block::annotate(&text, "size bad\npen red 12 100,100").unwrap();
+        graph.nodes.get_mut(&block).unwrap().content = file_block::annotate(&original, &photo, "size bad\npen red 12 100,100").unwrap();
         assert_eq!(document::write(&graph, page).unwrap().source, plain.source);
 
         // A Different Aspect Ratio Makes Both Axes of the Overlay Count.
         let body = format!("size 4000 3000\npen red 12 100,100 200,200\nimage blob:{dot} 400 300 2000 1500\narrow blue 8 200,200 400,300");
-        graph.nodes.get_mut(&block).unwrap().content = file_block::annotate(&text, &body).unwrap();
+        graph.nodes.get_mut(&block).unwrap().content = file_block::annotate(&original, &photo, &body).unwrap();
         let annotated = document::write(&graph, page).unwrap();
         let path = format!("\"/files/{photo}\"");
         let image = format!("{{ let natural = measure(image({path})); image({path}, width: calc.min(natural.width, size.width * 0.8, ");
@@ -831,7 +830,7 @@ mod tests {
         assert_eq!(annotated.source.matches("format: \"svg\", width: 100%, height: 100%, fit: \"stretch\"").count(), 2);
         assert!(annotated.source.contains("L400.00 300.00"));
         assert!(annotated.fallbacks[0].text.starts_with("#attachment(\"map.svg\""));
-        assert_eq!(annotated.images, [photo, dot]);
+        assert_eq!(annotated.images, [photo.clone(), dot.clone()]);
 
         let compile = |mut document: Document| {
             let mut assets = Assets::new(&Template::default()).unwrap();
@@ -863,7 +862,7 @@ mod tests {
 
         // Notes Beside the Image Make Room Around It, and the Image Still Has Its Place and Shape.
         let noted = format!("{body}\npen red 12 -936,100 100,100");
-        graph.nodes.get_mut(&block).unwrap().content = file_block::annotate(&text, &noted).unwrap();
+        graph.nodes.get_mut(&block).unwrap().content = file_block::annotate(&original, &photo, &noted).unwrap();
         let noted = compile(document::write(&graph, page).unwrap());
         assert_eq!(noted.len(), 5);
         let (photo_at, photo_size) = noted[0];
@@ -877,9 +876,8 @@ mod tests {
         let tall = SVG_TALL.as_bytes();
         let hash = blobs.put(tall).unwrap();
         let node = graph.nodes.get_mut(&block).unwrap();
-        node.files.truncate(1);
-        node.files[0].hash = hash.clone();
-        node.content = file_block::annotate(&file_block::fence(&hash), "size 1080 2400\npen red 12 100,600 900,600").unwrap();
+        node.content = file_block::append("", vec![held(&hash, "tall.svg")]).unwrap();
+        node.content = file_block::annotate(node, &hash, "size 1080 2400\npen red 12 100,600 900,600").unwrap();
         let boxes = compile(document::write(&graph, page).unwrap());
         assert_eq!(boxes.len(), 2);
         assert_eq!(boxes[0], boxes[1]);

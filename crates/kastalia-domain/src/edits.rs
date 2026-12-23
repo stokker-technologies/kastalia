@@ -239,8 +239,8 @@ pub struct JoinBlock {
     pub moves: Vec<MoveBlock>,
 }
 
-/// Changes a file block's text and its file's row as one step, as renaming a file or editing its
-/// caption does. See [`crate::file_block::describe`].
+/// Changes a file block's text and its file's row as one step, as renaming a file did before files
+/// were written in their block's text. Nothing makes it any more; it is kept so recorded ones read.
 #[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct EditFileBlock {
     pub block: NodeId,
@@ -903,10 +903,7 @@ impl Lower for AttachFile {
         if graph.file_owner(self.file.id).is_some() {
             return Err(Error::FileTaken(self.file.id));
         }
-        if self.file.hash.len() != 64 || !self.file.hash.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) {
-            return Err(Error::InvalidHash(self.file.hash.clone()));
-        }
-        Ok(())
+        check_hash(&self.file)
     }
 
     fn ops(&self) -> Vec<Op> {
@@ -922,21 +919,13 @@ impl Lower for InsertFiles {
     fn check(&self, graph: &Graph) -> Result<(), Error> {
         graph.require(self.parent)?;
         let mut blocks = std::collections::HashSet::new();
-        let mut files = std::collections::HashSet::new();
         for new in &self.blocks {
             graph.require_free(new.block)?;
             check_order(new.block, &new.order)?;
             if !blocks.insert(new.block) {
                 return Err(Error::NodeTaken(new.block));
             }
-            if !files.insert(new.file.id) {
-                return Err(Error::FileTaken(new.file.id));
-            }
-            AttachFile {
-                node: self.parent,
-                file: new.file.clone(),
-            }
-            .check(graph)?;
+            check_hash(&new.file)?;
         }
         Ok(())
     }
@@ -944,23 +933,16 @@ impl Lower for InsertFiles {
     fn ops(&self) -> Vec<Op> {
         self.blocks
             .iter()
-            .flat_map(|new| {
-                [
-                    Op::Create(CreateNode {
-                        id: new.block,
-                        kind: Kind::Block,
-                        parent: Some(self.parent),
-                        order: new.order.clone(),
-                        title: String::new(),
-                        content: crate::file_block::fence(&new.file.hash),
-                        journal: None,
-                    }),
-                    Op::File(SetFile {
-                        node: new.block,
-                        file: new.file.id,
-                        entry: Some(new.file.clone()),
-                    }),
-                ]
+            .map(|new| {
+                Op::Create(CreateNode {
+                    id: new.block,
+                    kind: Kind::Block,
+                    parent: Some(self.parent),
+                    order: new.order.clone(),
+                    title: String::new(),
+                    content: crate::file_block::InlineFile::new(new.file.clone()).markup(),
+                    journal: None,
+                })
             })
             .collect()
     }
@@ -1743,6 +1725,11 @@ fn create_blocks(blocks: &[ImportedBlock], ops: &mut Vec<Op>) {
     }
 }
 
+/// A file names its blob by a lowercase hexadecimal SHA-256.
+fn check_hash(file: &File) -> Result<(), Error> {
+    if crate::markup::is_hash(&file.hash) { Ok(()) } else { Err(Error::InvalidHash(file.hash.clone())) }
+}
+
 fn check_order(node: NodeId, key: &str) -> Result<(), Error> {
     if order::is_valid(key) { Ok(()) } else { Err(Error::InvalidOrder { node, key: key.to_owned() }) }
 }
@@ -1996,10 +1983,11 @@ mod tests {
         let undo = commit(&mut graph, edit);
         assert_eq!(graph.node(NodeId(3)).unwrap().children, blocks, "the files come in order, under the block");
         let first = graph.node(blocks[0]).unwrap();
-        assert_eq!(crate::file_block::file_of(first), Some(&file(7, "a.png")));
-        assert_eq!(graph.file_owner(FileId(8)), Some(blocks[1]));
-        let taken = crate::file_block::insert(&graph, NodeId(3), vec![file(7, "a.png")]).unwrap();
-        assert_eq!(Edit::from(taken).check(&graph), Err(Error::FileTaken(FileId(7))));
+        assert_eq!(crate::file_block::file_of(first).map(|file| (file.hash, file.name)), Some((format!("{:064x}", 7), "a.png".into())));
+        assert!(first.files.is_empty(), "the text says everything about the file, so no row is kept");
+        let bad = File { hash: "nope".into(), ..file(9, "c.png") };
+        let bad = crate::file_block::insert(&graph, NodeId(3), vec![bad]).unwrap();
+        assert!(matches!(Edit::from(bad).check(&graph), Err(Error::InvalidHash(_))));
         commit(&mut graph, undo);
         assert_eq!(graph.nodes, before.nodes, "one undo takes all the files back");
         assert!(blocks.iter().all(|block| graph.tombstone(*block).is_some()));

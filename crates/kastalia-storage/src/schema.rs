@@ -280,8 +280,8 @@ pub fn migrate(connection: &mut Connection) -> Result<OpenOutcome> {
     // Mark Until the Workspace Converts Its Text. See `Store::legacy_markup`.
     if found == 0 {
         transaction.execute(
-            "INSERT OR IGNORE INTO meta (key, value) VALUES ('markup', ?1), ('block_refs', ?2)",
-            [crate::store::MARKUP, crate::store::BLOCK_REFS],
+            "INSERT OR IGNORE INTO meta (key, value) VALUES ('markup', ?1), ('block_refs', ?2), ('files', ?3)",
+            [crate::store::MARKUP, crate::store::BLOCK_REFS, crate::store::FILES],
         )?;
     }
     if found < VERSION {

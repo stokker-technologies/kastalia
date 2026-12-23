@@ -74,7 +74,7 @@ refresh the active clock every 100 ms while playing. The outline only needs a re
 when a probe completes or a file error needs a card. At most two background probes run
 per window, with results cached by blob hash. Video uses only the duration, when available.
 
-The audio tile puts the file caption below the controls. A drag previews the time in both
+A player sits under the text of the block that holds the recording. A drag previews the time in both
 players and seeks once on release. Losing the view or window focus cancels the preview.
 Focused sliders move by five seconds or five percentage points with the arrow keys.
 At the end, the clock shows the duration. Replay and later visits start at zero.
@@ -88,7 +88,7 @@ stream or opens one at that time without navigating or committing the editor.
 The Editor command `InsertTimestamp` (Ctrl+Shift+T or Cmd+Shift+T) and `/timestamp` use
 the input's typing history. They round down to seconds and add a block reference when
 implicit binding would pick a different recording or none. Fences, raw text and math
-receive a plain time. Without `media`, recordings use ordinary file tiles, timestamps
+receive a plain time. Without `media`, recordings show only as file cards, timestamps
 are styled text and the keyboard and menu command is absent.
 
 The optional `[playback]` table in `settings.toml` holds volume (0–1), speed (0.5–3)
@@ -148,13 +148,22 @@ its stream and returns immediately, even during a slow open.
 Pages and blocks are both `Node`s. A page has a title, a block has content, and both
 have ordered children, a collapsed flag and typed properties. Journal pages carry a
 `YYYYMMDD` key. Node ids are UUIDv7. References are parsed from block content, so
-backlinks are derived, not stored as edits. A node can carry attached files: rows with the SHA-256
-of the bytes, a name, a media type and a size. Attaching stores the bytes in the blob store first,
-then adds one child block per file in a single undoable `InsertFiles` edit. Each block holds
-its file row and a `file` fence with a `source blob:<sha-256>` line and an optional `caption` line.
-For images, drawing lines can follow them. Their `size W H` gives the image dimensions in pixels.
-Editing these annotations changes only the block text and leaves the blob intact. Audio and video recordings
-use the same format. The matching row's media type identifies a recording. A missing or generic type falls back to the file name extension.
+backlinks are derived, not stored as edits.
+
+A file is an inline element of a block's text: one `#file("blob:<sha-256>", name: …, size: …)` call
+that says everything about it (`kastalia_domain::file_block`, [storage](storage.md#inline-markup)). Adding
+one stores the bytes in the blob store first, then edits the text, so splitting, joining, copying
+and pasting text move its files with nothing else to keep in step. A block shows its files in place
+as cards, and its pictures and players under the text; the editor holds each call as one unit that
+the caret passes and Backspace removes whole. Annotating or captioning an image changes only the
+text and leaves the blob intact. The media type, or the file name's extension when that is missing or
+generic, identifies a recording.
+
+A node can also carry file rows: those of a page or the Typst project, of a block whose text takes no
+files, such as code, and any the graph service attached. `file_block::text` reads a block's rows, and
+the `file` fences written before files were inline, as the text they stand for, so every reader sees
+one form. `Workspace::upgrade_files` rewrites a graph's rows and fences in its text once, after a
+backup, and `Workspace::inline_files` does so for one block before its text is edited.
 
 A named page can be filed under another through its `parent` page property, which
 `kastalia_domain::namespace` reads as a tree for All Pages, the toolbar's breadcrumb and a
@@ -326,14 +335,14 @@ again. Escape closes the board, then the drawing.
 
 The same tools annotate an image (`annotate`): Annotate, on an image's hover tools, right-click menu
 and full-screen board, opens it on the board with the pen, highlighter, eraser and select tool. The
-image's bytes are never changed. What is drawn is written into the file block's text after its
-`source` and `caption` lines (`file_block::annotations`), as a `size` line with the image's size in
+image's bytes are never changed. What is drawn is written into the image's call in the block's
+text as its `drawing` (`file_block::annotate`), a `size` line with the image's size in
 pixels and the same item lines a drawing has, so a stroke is one `EditBlock` and sits in the same
 place at every size the image is shown. The `size` stays the image's; notes may lie beside
 it, at places outside that size, and `Drawing::frame` is what then shows: the image and the space
 around it that holds them. Colours are the fixed light ones in every theme, since the image does not
 follow the theme, except that black ink beside the image takes the theme's ink; exports put white
-paper there. The annotations are painted over the image in galleries, on its board and in PDF export; Copy
+paper there. The annotations are painted over the image in the page, on its board and in PDF export; Copy
 Image and Export give the annotated image (`Drawing::over`), Open, Download and the Markdown export
 the original file.
 
@@ -585,7 +594,7 @@ unchanged.
 | `clipboard` | Copies text, and images as PNG (with a bitmap on Windows for chat and office apps); `HoverTools` in `components` puts a Copy button on images and later on diagrams, code and math |
 | `graphs` | The Graphs view: registered graphs, opening and removing them, and their remotes |
 | `image_board` | An image file over the whole window in full screen, on the board diagrams and drawings use: Copy Image, Open, Download, Annotate and the view tools |
-| `annotate` | Annotating images: opening an image with the drawing tools, storing what is drawn on its file block, removing it, and copying the annotated image |
+| `annotate` | Annotating images: opening an image with the drawing tools, storing what is drawn in its block's text, removing it, and copying the annotated image |
 | `dialog` | Modal dialogs and the About dialog |
 | `registry` | Loading the graph list and registering existing graphs on first start |
 | `service` | Hosting the graph service for the open graph, running its calls on the GUI's workspace and asking before a new agent's first write |

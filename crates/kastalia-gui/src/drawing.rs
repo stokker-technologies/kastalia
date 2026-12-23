@@ -652,8 +652,8 @@ impl Outliner {
         let block = sketch.block;
         sketch.inked = Rc::new(Inked::new(drawing));
         let inked = sketch.inked.clone();
-        let content = match sketch.image {
-            Some(_) => self.annotated_text(block, &inked.drawing),
+        let content = match sketch.image.clone() {
+            Some(image) => self.annotated_text(block, &image.hash, &inked.drawing),
             None => Some(inked.drawing.fence()),
         };
         let Some(content) = content else { return };
@@ -1152,9 +1152,11 @@ impl Outliner {
                     }))
                     .separator();
                 let popup = align_menu(popup, id, align, placed).separator();
-                figure_menu(popup, id, outliner.clone()).separator().item(PopupMenuItem::new("Delete").on_click(move |_, window, cx| {
-                    delete.update(cx, |this, cx| this.delete_block(id, window, cx)).ok();
-                }))
+                figure_menu(popup, id, None, outliner.clone()).separator().item(PopupMenuItem::new("Delete").on_click(
+                    move |_, window, cx| {
+                        delete.update(cx, |this, cx| this.delete_block(id, window, cx)).ok();
+                    },
+                ))
             });
         HoverTools::new(("drawing-tools", key(id)), content)
             .copy(

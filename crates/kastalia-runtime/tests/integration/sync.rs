@@ -974,7 +974,7 @@ fn file_blocks_survive_redo_reverse_delivery_and_reopen() {
     let page = writer.page("Files").unwrap();
     let ids = writer.add_files(page, &[("notes.txt".into(), b"body".to_vec())]).unwrap();
     let expected = shape(&writer);
-    let hash = expected.nodes[&ids[0]].files[0].hash.clone();
+    let hash = kastalia_domain::file_block::file_of(&expected.nodes[&ids[0]]).unwrap().hash;
     assert!(writer.undo().unwrap());
     assert!(shape(&writer).tombstone(ids[0]).is_some());
     assert!(writer.redo().unwrap());

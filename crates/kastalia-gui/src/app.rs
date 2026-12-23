@@ -46,6 +46,7 @@ use crate::settings::{self, Choice, Panel, Settings};
 use crate::slash::FileKind;
 use crate::system::{self, Opening};
 use crate::theme::{self, Named, Palette};
+use kastalia_domain::file_block::{self, InlineFile};
 use kastalia_domain::graph::FAVORITE;
 use kastalia_domain::metadata;
 use kastalia_domain::tag;
@@ -126,6 +127,8 @@ pub struct Outliner {
     pub(crate) template_target: Option<NodeId>,
     /// The Name and Caption dialog's fields, and the file block they describe, while it is open.
     pub(crate) file_details: Option<crate::files::FileDetails>,
+    /// The file last pressed in the edited block's text, which the editor's right-click menu is for.
+    pub(crate) pressed_file: Option<InlineFile>,
     pub(crate) add_location: PathBuf,
     pub(crate) add_error: Option<String>,
     // The Add Server form, and the server account Add Graph lists.
@@ -504,6 +507,7 @@ impl Outliner {
             template_name,
             template_target: None,
             file_details: None,
+            pressed_file: None,
             add_location: PathBuf::new(),
             add_error: None,
             server,
@@ -1229,25 +1233,22 @@ impl Outliner {
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else { return };
-            this.update_in(cx, |this, window, cx| this.attach_picks(block, &paths, kind, true, window, cx)).ok();
+            this.update_in(cx, |this, window, cx| this.attach_picks(block, &paths, kind, window, cx)).ok();
         })
         .detach();
     }
 
     /* --- Commands --- */
 
-    /// Adds the files at `paths` as file blocks under `block`, in one undoable edit, and reports how
-    /// many came in. Several files show as a gallery.
+    /// Adds the files at `paths` to `block`, in one undoable edit, and reports how many came in: at the
+    /// caret when the block is being edited, else after its text. A block that takes no files in its
+    /// text, such as code, gets them as blocks beside it.
     pub(crate) fn attach_paths(&mut self, block: NodeId, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
-        self.attach_picks(block, paths, FileKind::Any, false, window, cx);
+        self.attach_picks(block, paths, FileKind::Any, window, cx);
     }
 
-    /// Keeps matching files in picker order. The native picker has no type filter. Picked files go
-    /// `beside` the block they were picked in, taking its place when it is empty; dropped files go
-    /// under the block they were dropped on.
-    fn attach_picks(
-        &mut self, block: NodeId, paths: &[PathBuf], kind: FileKind, beside: bool, window: &mut Window, cx: &mut Context<Self>,
-    ) {
+    /// Keeps matching files in picker order. The native picker has no type filter.
+    fn attach_picks(&mut self, block: NodeId, paths: &[PathBuf], kind: FileKind, window: &mut Window, cx: &mut Context<Self>) {
         let prefix = match kind {
             FileKind::Any => "",
             FileKind::Audio => "audio/",
@@ -1273,20 +1274,10 @@ impl Outliner {
             });
             return cx.notify();
         }
-        self.commit_text(window, cx);
-        if beside && self.editing == Some(block) {
-            self.stop_editing();
+        if !self.place_at_caret(block, window, cx, |workspace, at| workspace.place_file_paths(block, at, &files)) {
+            return cx.notify();
         }
-        let added = match beside {
-            true => self.workspace.place_file_paths(block, &files),
-            false => self.workspace.add_file_paths(block, &files),
-        };
-        let Some(blocks) = self.report(added) else { return cx.notify() };
-        let added = blocks.len();
-        match blocks.last() {
-            Some(last) if beside => self.select(*last, window, cx),
-            _ => self.collapse_open(block),
-        }
+        let added = files.len();
         let noun = if added == 1 { "file" } else { "files" };
         let mut message = format!("Added {added} {noun}.");
         if skipped {
@@ -1299,8 +1290,31 @@ impl Outliner {
         cx.notify();
     }
 
-    /// Adds the image on the clipboard as a file block beside `block`, in its place when it is empty;
-    /// false when the clipboard holds none.
+    /// Runs `place`, which puts files in `block`'s text at the given byte, or at its end for `None`, and
+    /// returns the byte after them. While the block is edited they go where the caret is, in place of
+    /// the selection, and the caret goes after them. Returns whether the files came in.
+    fn place_at_caret(
+        &mut self, block: NodeId, window: &mut Window, cx: &mut Context<Self>,
+        place: impl FnOnce(&mut Workspace, Option<usize>) -> Result<Option<usize>>,
+    ) -> bool {
+        let editing = self.editing == Some(block) && self.coding.is_none();
+        if editing && !self.editor.read(cx).selected_range().is_empty() {
+            self.editor.update(cx, |editor, cx| editor.replace("", window, cx));
+        }
+        self.commit_text(window, cx);
+        let at = editing.then(|| self.editor.read(cx).cursor());
+        let placed = place(&mut self.workspace, at);
+        let Some(end) = self.report(placed) else { return false };
+        match end {
+            Some(end) if editing => self.edit(block, Caret::At(end), window, cx),
+            Some(_) => {}
+            None => self.collapse_open(block),
+        }
+        true
+    }
+
+    /// Adds the image on the clipboard to `block` where the caret is; false when the clipboard holds
+    /// none.
     pub(crate) fn paste_image(&mut self, block: NodeId, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let image = cx.read_from_clipboard().and_then(|item| {
             item.entries().iter().find_map(|entry| match entry {
@@ -1317,7 +1331,6 @@ impl Outliner {
                 return true;
             }
         };
-        self.commit_text(window, cx);
         let offset = time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC);
         let now = time::OffsetDateTime::now_utc().to_offset(offset);
         let name = format!(
@@ -1329,14 +1342,7 @@ impl Outliner {
             now.minute(),
             now.second()
         );
-        // The Block Was Committed Above; It May Give Way to the Image, So Editing It Ends Here.
-        self.stop_editing();
-        let added = self.workspace.place_files(block, &[(name, bytes)]);
-        if let Some(added) = self.report(added) {
-            // The New File Block Is Selected, So the Keys Go On Working From Where the Paste Landed.
-            if let Some(last) = added.last() {
-                self.select(*last, window, cx);
-            }
+        if self.place_at_caret(block, window, cx, |workspace, at| workspace.place_files(block, at, &[(name, bytes)])) {
             self.inform("Added the image.".to_owned());
         }
         cx.notify();
@@ -1575,17 +1581,15 @@ impl Outliner {
             self.notice = Some("You can view this graph but not change it.".into());
             return cx.notify();
         }
-        // A File Block Has No Text to Type: It Is Selected, Ready to Move, Indent or Delete Like Any Block,
-        // and Its Name and Caption Change in Its Menu. One Naming No File It Holds Still Edits as Source.
-        if self.workspace.read(|graph| graph.node(block).and_then(kastalia_domain::file_block::file_of).is_some()) {
-            return self.select(block, window, cx);
-        }
         self.store_typing(cx);
         self.sketch = None;
         self.selection = None;
         if self.editing != Some(block) {
             self.commit_text(window, cx);
         }
+        // Files Still Beside the Text Move Into It, Where the Caret Goes Around Them.
+        let ready = self.workspace.inline_files(block);
+        self.report(ready);
         let Some(content) = self.workspace.read(|graph| graph.node(block).map(|node| node.content.clone())) else { return };
         let mut offset = match caret {
             Caret::Start => 0,
@@ -1594,6 +1598,10 @@ impl Outliner {
         };
         while !content.is_char_boundary(offset) {
             offset -= 1;
+        }
+        // A Place Inside a File Is the Place After It.
+        if let Some((range, _)) = file_block::spans(&content).into_iter().find(|(range, _)| range.start < offset && offset < range.end) {
+            offset = range.end;
         }
         if self.editing != Some(block) {
             self.stop_editing();
@@ -1612,6 +1620,8 @@ impl Outliner {
             editor.set_value(content.clone(), window, cx);
             editor.set_selected_range(offset..offset, cx);
         });
+        // The New Value Has No Marks Yet, Even When It Reads the Same as the Last.
+        self.marked_calls.borrow_mut().clear();
         self.editor_changed(cx);
         // A Fence Is Edited in the Code Box; Focus Follows Once the Mouse Event Settles and the
         // Editor Is Rendered in the Block's Place.
@@ -2029,13 +2039,15 @@ impl Outliner {
 
     /// Backspace at the start, as in Logseq: an empty block above is deleted; otherwise the block's
     /// text joins the end of the block above, its children staying in sight, and the block goes. Above
-    /// a block that is not text, such as a diagram or a file, an empty block is deleted and the one
+    /// a block that is not text, such as a diagram, an empty block is deleted and the one
     /// above is selected, and a block with text stays as it is.
     fn merge_up(&mut self, block: NodeId, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let visible = self.neighbours(block);
         let Some(position) = visible.iter().position(|(id, _)| *id == block) else { return false };
         let Some(&(previous, _)) = position.checked_sub(1).and_then(|position| visible.get(position)) else { return false };
         let tail = self.editor.read(cx).value().to_string();
+        let ready = self.workspace.inline_files(previous);
+        self.report(ready);
         let (head, previous_empty, previous_text, own_children) = self.workspace.read(|graph| {
             let above = graph.node(previous);
             let head = above.map(|node| node.content.clone()).unwrap_or_default();
@@ -2442,7 +2454,8 @@ pub(crate) mod tests {
     use gpui_kit::component::setting::SelectIndex;
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{App, AppContext, Entity, TestAppContext, Window, WindowHandle, px, size};
-    use kastalia_domain::{EditBlock, InsertBlock, NodeId};
+    use kastalia_domain::file_block::{self, InlineFile};
+    use kastalia_domain::{EditBlock, File, InsertBlock, NodeId};
     use kastalia_registry::{Auth, Remote};
 
     pub(crate) fn open(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<Outliner>) {
@@ -3394,7 +3407,7 @@ pub(crate) mod tests {
         let (block, hash) = outliner.update(cx, |this, _| {
             let notes = this.workspace.page("Notes").unwrap();
             let blocks = this.workspace.add_files(notes, &[("scan.png".into(), b"not really a png".to_vec())]).unwrap();
-            let hash = this.workspace.read(|graph| graph.node(blocks[0]).unwrap().files[0].hash.clone());
+            let hash = this.workspace.read(|graph| file_block::file_of(graph.node(blocks[0]).unwrap()).unwrap().hash);
             this.workspace.apply(kastalia_domain::DeleteBlock { block: blocks[0] }).unwrap();
             (blocks[0], hash)
         });
@@ -4430,24 +4443,23 @@ pub(crate) mod tests {
         for (kind, expected, wrong) in [(FileKind::Audio, ["one.OGG", "four.flac"], 1), (FileKind::Video, ["two.mp4", "five.mov"], 0)] {
             act(window, cx, |window, cx| {
                 outliner.update(cx, |this, cx| {
-                    this.attach_picks(block, &paths, kind, false, window, cx);
+                    this.attach_picks(block, &paths, kind, window, cx);
                     assert!(this.notice.as_ref().unwrap().contains("File (/file)"));
-                    this.attach_picks(block, std::slice::from_ref(&paths[wrong]), kind, false, window, cx);
+                    this.attach_picks(block, std::slice::from_ref(&paths[wrong]), kind, window, cx);
                     assert!(this.notice.as_ref().unwrap().contains("No files were added."));
                     this.workspace.read(|graph| {
-                        let names: Vec<_> =
-                            graph.node(block).unwrap().children.iter().map(|id| graph.node(*id).unwrap().files[0].name.as_str()).collect();
+                        let names: Vec<_> = file_block::files(graph.node(block).unwrap()).into_iter().map(|file| file.name).collect();
                         assert_eq!(names, expected);
                     });
                     this.history(true, window, cx);
-                    assert!(this.workspace.read(|graph| graph.node(block).unwrap().children.is_empty()));
+                    assert!(this.workspace.read(|graph| graph.node(block).unwrap().content.is_empty()));
                 })
             });
         }
     }
 
     #[gpui_kit::test]
-    fn dropped_files_become_file_blocks_that_delete_and_undo(cx: &mut TestAppContext) {
+    fn dropped_files_join_the_text_and_leave_it_one_by_one(cx: &mut TestAppContext) {
         let (window, outliner) = open(cx);
         let folder = tempfile::tempdir().unwrap();
         let paths: Vec<std::path::PathBuf> = ["notes.txt", "data.csv"].iter().map(|name| folder.path().join(name)).collect();
@@ -4458,29 +4470,44 @@ pub(crate) mod tests {
             let today = this.workspace.today().unwrap();
             this.workspace.read(|graph| graph.node(today).unwrap().children[0])
         });
+        outliner.update(cx, |this, _| this.workspace.apply(EditBlock { block, content: "Numbers".into() }).unwrap());
         act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.attach_paths(block, &paths, window, cx)));
-        let children = outliner.read_with(cx, |this, _| {
+        let held = |cx: &mut TestAppContext| {
+            outliner.read_with(cx, |this, _| this.workspace.read(|graph| file_block::files(graph.node(block).unwrap())))
+        };
+        let content = |cx: &mut TestAppContext| {
+            outliner.read_with(cx, |this, _| this.workspace.read(|graph| graph.node(block).unwrap().content.clone()))
+        };
+        let files = held(cx);
+        assert_eq!(files.iter().map(|file| file.name.as_str()).collect::<Vec<_>>(), ["notes.txt", "data.csv"], "in the order dropped");
+        assert!(content(cx).starts_with("Numbers\n#file("), "on a line under the words: {}", content(cx));
+        outliner.read_with(cx, |this, _| {
             assert_eq!(this.notice.as_deref(), Some("Added 2 files."));
-            this.workspace.read(|graph| {
-                assert!(graph.node(block).unwrap().files.is_empty(), "the block itself holds no file");
-                let children = graph.node(block).unwrap().children.clone();
-                let names: Vec<String> = children
-                    .iter()
-                    .map(|child| kastalia_domain::file_block::file_of(graph.node(*child).unwrap()).unwrap().name.clone())
-                    .collect();
-                assert_eq!(names, ["notes.txt", "data.csv"], "each file is a child block, in the order dropped");
-                children
+            assert_eq!(this.workspace.blobs().get(&files[0].hash).unwrap(), format!("bytes of {}", paths[0].display()).as_bytes());
+        });
+        let both = content(cx);
+        let remove = crate::files::FileCommand::Delete;
+        let holder = crate::files::Holder::Text(block);
+        for file in &files {
+            act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.run_file_command(holder, file, remove, window, cx)));
+        }
+        assert_eq!(content(cx), "Numbers", "the words stay");
+        for _ in 0..2 {
+            act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.history(true, window, cx)));
+        }
+        assert_eq!(content(cx), both, "undo brings the files back");
+        // Deleting the File That Is All of a Block Deletes the Block.
+        act(window, cx, |window, cx| {
+            outliner.update(cx, |this, cx| {
+                this.workspace
+                    .apply(EditBlock {
+                        block,
+                        content: InlineFile::new(files[0].clone()).markup(),
+                    })
+                    .unwrap();
+                this.run_file_command(holder, &files[0], remove, window, cx);
+                assert!(this.workspace.read(|graph| graph.node(block).is_none()));
             })
-        });
-        outliner.read_with(cx, |this, _| {
-            let file = this.workspace.read(|graph| graph.node(children[0]).unwrap().files[0].clone());
-            assert_eq!(this.workspace.blobs().get(&file.hash).unwrap(), format!("bytes of {}", paths[0].display()).as_bytes());
-        });
-        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.delete_block(children[1], window, cx)));
-        outliner.read_with(cx, |this, _| assert_eq!(this.workspace.read(|graph| graph.node(block).unwrap().children.len()), 1));
-        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.history(true, window, cx)));
-        outliner.read_with(cx, |this, _| {
-            assert_eq!(this.workspace.read(|graph| graph.node(block).unwrap().children.clone()), children, "undo brings the file back");
         });
     }
 
@@ -4534,12 +4561,7 @@ pub(crate) mod tests {
             outliner.update(cx, |this, cx| this.attach_paths(block, std::slice::from_ref(&path), window, cx));
         });
         std::fs::remove_file(&path).ok();
-        let file = outliner.read_with(cx, |this, _| {
-            this.workspace.read(|graph| {
-                let child = graph.node(block).unwrap().children[0];
-                graph.node(child).unwrap().files[0].clone()
-            })
-        });
+        let file = outliner.read_with(cx, |this, _| this.workspace.read(|graph| file_block::file_of(graph.node(block).unwrap()).unwrap()));
         let name = file.name.clone();
         for (result, status) in [(Opening::Failed, Some(format!("The system could not open {name}."))), (Opening::Done, None)] {
             let asked = Arc::new(AtomicBool::new(false));
@@ -4926,46 +4948,138 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
-    fn a_pasted_image_takes_the_place_of_the_empty_block_and_selects_like_a_block(cx: &mut TestAppContext) {
+    fn a_pasted_image_goes_in_at_the_caret_and_is_described_in_place(cx: &mut TestAppContext) {
         let (window, outliner) = open(cx);
-        let (page, blocks) = outline_page(&outliner, "Pictures", &["above", ""], "", cx);
-        let [above, empty, _] = blocks[..] else { unreachable!() };
-        // The Empty Child Under the Empty Block Would Be Lost: Delete It, So the Block Is an Empty Leaf.
-        outliner.update(cx, |this, _| this.workspace.apply(kastalia_domain::DeleteBlock { block: blocks[2] }).unwrap());
+        let (page, blocks) = outline_page(&outliner, "Pictures", &["above", "left right"], "", cx);
+        let block = blocks[1];
         act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.open(page, window, cx)));
-        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.edit(empty, Caret::Start, window, cx)));
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.edit(block, Caret::At(4), window, cx)));
+        copy_picture(2, 2, cx);
+        act(window, cx, |window, cx| window.press(&secondary("v"), cx));
+        act(window, cx, |window, cx| window.input("!", cx));
+        let value = |cx: &mut TestAppContext| outliner.read_with(cx, |this, cx| this.editor.read(cx).value().to_string());
+        let written = value(cx);
+        let (range, held) = file_block::spans(&written).remove(0);
+        assert_eq!((&written[..range.start], &written[range.end..]), ("left ", "! right"), "typing goes on after the image");
+        assert!(held.file.name.starts_with("Pasted Image"));
+
+        // Its Name and Caption Change While the Block Is Edited, and the Caret Stays by the Image.
+        act(window, cx, |window, cx| {
+            outliner.update(cx, |this, cx| this.describe_file(block, &held.file.hash, "valley.png", "The valley", window, cx))
+        });
+        outliner.read_with(cx, |this, _| {
+            assert_eq!(this.editing, Some(block));
+            let found = this.workspace.read(|graph| file_block::find(graph.node(block).unwrap(), &held.file.hash)).unwrap();
+            assert_eq!((found.file.name.as_str(), found.caption.as_deref()), ("valley.png", Some("The valley")));
+        });
+        assert!(value(cx).contains("valley.png"), "the editor shows the new name");
+    }
+
+    /// Puts a white image `width` by `height` pixels on the clipboard.
+    fn copy_picture(width: u32, height: u32, cx: &mut TestAppContext) {
         let mut png = std::io::Cursor::new(Vec::new());
-        image::RgbaImage::new(2, 2).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        image::RgbaImage::from_pixel(width, height, image::Rgba([255; 4])).write_to(&mut png, image::ImageFormat::Png).unwrap();
         let picture = gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, png.into_inner());
         cx.update(|cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_image(&picture)));
+    }
+
+    #[gpui_kit::test]
+    fn the_caret_goes_around_a_file_and_the_keys_move_it_like_text(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let (page, blocks) = outline_page(&outliner, "Files", &["plan"], "", cx);
+        let block = blocks[0];
+        let file = outliner.update(cx, |this, _| {
+            // Without Children, a Split Makes the Next Block a Sibling.
+            let child = this.workspace.read(|graph| graph.node(block).unwrap().children[0]);
+            this.workspace.apply(kastalia_domain::DeleteBlock { block: child }).unwrap();
+            this.workspace.place_files(block, Some(4), &[("plan.pdf".into(), b"%PDF".to_vec())]).unwrap();
+            this.workspace.read(|graph| file_block::file_of(graph.node(block).unwrap()).unwrap())
+        });
+        let call = InlineFile::new(file).markup();
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.open(page, window, cx)));
+        let texts = |cx: &mut TestAppContext| -> Vec<String> {
+            outliner.read_with(cx, |this, _| {
+                this.workspace.read(|graph| {
+                    let children = &graph.node(page).unwrap().children;
+                    children.iter().map(|id| graph.node(*id).unwrap().content.clone()).collect()
+                })
+            })
+        };
+        let cursor = |cx: &mut TestAppContext| outliner.read_with(cx, |this, cx| this.editor.read(cx).cursor());
+        assert_eq!(texts(cx)[0], format!("plan {call}"));
+
+        // The Card Shows at Rest, and a Click After It Puts the Caret There.
+        act(window, cx, |window, cx| {
+            let mut row = window.within(("block", key(block)));
+            assert!(row.find(("file", 1usize)).bounds().size.width > px(40.));
+            row.click(("line-end", 2usize), cx);
+        });
+        outliner.read_with(cx, |this, cx| {
+            assert_eq!(this.editing, Some(block));
+            assert_eq!(this.editor.read(cx).tokens().len(), 1, "the editor holds it as one unit");
+        });
+        assert_eq!(cursor(cx), 5 + call.len());
+
+        // One Step Left Passes the Whole File, and Enter There Moves It to a Block of Its Own.
+        act(window, cx, |window, cx| window.press("left", cx));
+        assert_eq!(cursor(cx), 5);
+        act(window, cx, |window, cx| window.press("enter", cx));
+        assert_eq!(texts(cx)[..2], ["plan ".to_owned(), call.clone()]);
+        assert_eq!(cursor(cx), 0);
+
+        // Backspace Before It Joins It to the Block Above Again, and Backspace After It Deletes It.
+        act(window, cx, |window, cx| window.press("backspace", cx));
+        assert_eq!(texts(cx)[0], format!("plan {call}"));
+        act(window, cx, |window, cx| window.press("right", cx));
+        assert_eq!(cursor(cx), 5 + call.len());
+        act(window, cx, |window, cx| window.press("backspace", cx));
+        outliner.read_with(cx, |this, cx| assert_eq!(this.editor.read(cx).value().as_ref(), "plan "));
+        act(window, cx, |window, cx| window.press(&secondary("z"), cx));
+        outliner.read_with(cx, |this, cx| {
+            assert_eq!(this.editor.read(cx).value().as_ref(), format!("plan {call}"));
+            assert_eq!(this.editor.read(cx).tokens().len(), 1, "undo brings the card back");
+        });
+
+        // A Press Left of a Card That Opens Its Block Puts the Caret Before It.
+        let alone = outliner.update(cx, |this, cx| {
+            cx.notify();
+            this.workspace.add_files(page, &[("other.pdf".into(), b"%PDF".to_vec())]).unwrap()[0]
+        });
+        act(window, cx, |window, cx| window.within(("block", key(alone))).click(("line-start", 0usize), cx));
+        outliner.read_with(cx, |this, _| assert_eq!(this.editing, Some(alone)));
+        assert_eq!(cursor(cx), 0);
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.edit(block, Caret::End, window, cx)));
+
+        // Cut From One Block and Pasted Into Another, the File Goes Along Whole.
+        act(window, cx, |window, cx| window.press("end", cx));
+        act(window, cx, |window, cx| window.press("shift-left", cx));
+        act(window, cx, |window, cx| window.press(&secondary("x"), cx));
+        act(window, cx, |window, cx| window.press("enter", cx));
         act(window, cx, |window, cx| window.press(&secondary("v"), cx));
-        let file = outliner.read_with(cx, |this, _| {
-            this.workspace.read(|graph| {
-                let children = graph.node(page).unwrap().children.clone();
-                assert_eq!(children.len(), 2, "the image is a sibling, and no empty line is left");
-                assert_eq!(children[0], above);
-                assert!(graph.node(empty).is_none());
-                assert!(kastalia_domain::file_block::file_of(graph.node(children[1]).unwrap()).is_some());
-                children[1]
-            })
+        outliner.read_with(cx, |this, cx| {
+            assert_eq!(this.editor.read(cx).value().as_ref(), call);
+            assert_eq!(this.editor.read(cx).tokens().len(), 1);
         });
-        // A File Block Is Selected, Not Edited as Source, and Its Name and Caption Change Together.
-        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.edit(file, Caret::Start, window, cx)));
-        outliner.read_with(cx, |this, _| {
-            assert_eq!(this.editing, None);
-            assert_eq!(this.selected(), [file]);
+    }
+
+    #[gpui_kit::test]
+    fn a_file_block_from_an_older_version_shows_and_edits_as_text(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let (page, blocks) = outline_page(&outliner, "Old", &["words"], "", cx);
+        let block = blocks[0];
+        let file = outliner.update(cx, |this, _| {
+            this.workspace.attach(block, "old.txt", b"old").unwrap();
+            this.workspace.read(|graph| graph.node(block).unwrap().files[0].clone())
         });
-        act(window, cx, |window, cx| window.press("tab", cx));
-        outliner.read_with(cx, |this, _| {
-            assert_eq!(this.workspace.read(|graph| graph.node(file).unwrap().parent), Some(above), "Tab indents the selected file block");
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.open(page, window, cx)));
+        act(window, cx, |window, _| {
+            window.within(("block", key(block))).find(("file", 2usize));
         });
-        outliner.update(cx, |this, cx| this.describe_file(file, "valley.png", "The valley", cx));
-        outliner.read_with(cx, |this, _| {
-            this.workspace.read(|graph| {
-                let node = graph.node(file).unwrap();
-                assert_eq!(kastalia_domain::file_block::file_of(node).unwrap().name, "valley.png");
-                assert_eq!(kastalia_domain::file_block::caption(&node.content), Some("The valley"));
-            })
+        let call = InlineFile::new(file).markup();
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.edit(block, Caret::End, window, cx)));
+        outliner.read_with(cx, |this, cx| {
+            assert_eq!(this.editor.read(cx).value().as_ref(), format!("words\n{call}"));
+            assert!(this.workspace.read(|graph| graph.node(block).unwrap().files.is_empty()));
         });
     }
 
@@ -5113,22 +5227,18 @@ pub(crate) mod tests {
     #[gpui_kit::test]
     fn typing_in_a_text_box_ends_safely_wherever_it_is_left(cx: &mut TestAppContext) {
         use crate::drawing::Brush;
-        use kastalia_domain::file_block;
         use kastalia_ink::{Colour, Drawing, Item, Point, TextBox};
         let (window, outliner) = open(cx);
         let (page, blocks) = outline_page(&outliner, "Notes", &["here", "image"], "", cx);
         let block = blocks[0];
         let start = Drawing::parse("size 720 240\npen ink 2 300,100,0.5 340,100,0.5").fence();
         outliner.update(cx, |this, _| this.workspace.apply(kastalia_domain::edits::EditBlock { block, content: start }).unwrap());
-        let mut png = std::io::Cursor::new(Vec::new());
-        image::RgbaImage::from_pixel(400, 300, image::Rgba([255, 255, 255, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
-        let picture = gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, png.into_inner());
         act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.open(page, window, cx)));
         act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.edit(blocks[1], Caret::End, window, cx)));
-        cx.update(|cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_image(&picture)));
+        copy_picture(400, 300, cx);
         act(window, cx, |window, cx| window.press(&secondary("v"), cx));
-        let file = outliner.read_with(cx, |this, _| {
-            this.workspace.read(|graph| graph.nodes.iter().find_map(|(&id, node)| file_block::file_of(node).map(|_| id)).unwrap())
+        let (file, hash) = outliner.read_with(cx, |this, _| {
+            this.workspace.read(|graph| graph.nodes.iter().find_map(|(&id, node)| Some((id, file_block::file_of(node)?.hash))).unwrap())
         });
         let drawn = |cx: &mut TestAppContext| -> Drawing {
             let content = outliner.read_with(cx, |this, _| this.workspace.read(|graph| graph.node(block).unwrap().content.clone()));
@@ -5174,35 +5284,35 @@ pub(crate) mod tests {
 
         // Annotating an Image While Typing Keeps the Text.
         type_at(500., 60., "kept", cx);
-        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.annotate_image(file, window, cx)));
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.annotate_image(file, &hash, window, cx)));
         outliner.read_with(cx, |this, _| assert_eq!(this.sketch.as_ref().map(|sketch| sketch.block), Some(file)));
         assert_eq!(texts(drawn(cx)).last().unwrap().text, "kept");
     }
 
     #[gpui_kit::test]
     fn images_are_annotated_without_changing_the_file(cx: &mut TestAppContext) {
-        use kastalia_domain::file_block;
         use kastalia_ink::{Drawing, Point};
         let (window, outliner) = open(cx);
         let (page, blocks) = outline_page(&outliner, "Pictures", &["above"], "", cx);
-        let mut png = std::io::Cursor::new(Vec::new());
-        image::RgbaImage::from_pixel(400, 40, image::Rgba([255, 255, 255, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
-        let picture = gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, png.into_inner());
         act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.open(page, window, cx)));
         act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.edit(blocks[0], Caret::End, window, cx)));
-        cx.update(|cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_image(&picture)));
+        copy_picture(400, 40, cx);
         act(window, cx, |window, cx| window.press(&secondary("v"), cx));
         let (block, file) = outliner.read_with(cx, |this, _| {
-            this.workspace.read(|graph| graph.nodes.iter().find_map(|(&id, node)| Some((id, file_block::file_of(node)?.clone()))).unwrap())
+            this.workspace.read(|graph| graph.nodes.iter().find_map(|(&id, node)| Some((id, file_block::file_of(node)?))).unwrap())
         });
         let content = |cx: &mut TestAppContext| {
             outliner.read_with(cx, |this, _| this.workspace.read(|graph| graph.node(block).unwrap().content.clone()))
         };
         let plain = content(cx);
-        let drawn = |cx: &mut TestAppContext| file_block::annotations(&content(cx)).and_then(|body| Drawing::overlay(&body));
+        let drawn = |cx: &mut TestAppContext| {
+            let held =
+                outliner.read_with(cx, |this, _| this.workspace.read(|graph| file_block::find(graph.node(block).unwrap(), &file.hash)));
+            held.unwrap().drawing.and_then(|body| Drawing::overlay(&body))
+        };
 
         // Annotate Opens the Image on the Board, and Opening Alone Changes Nothing.
-        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.annotate_image(block, window, cx)));
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.annotate_image(block, &file.hash, window, cx)));
         assert_eq!(content(cx), plain);
         let at = |x: f32, y: f32| Point { x, y, pressure: 0.5 };
         outliner.update(cx, |this, cx| {
@@ -5216,14 +5326,16 @@ pub(crate) mod tests {
         assert_eq!(annotations.items.len(), 1);
         outliner.read_with(cx, |this, _| {
             assert!(this.workspace.blobs().has(&file.hash).unwrap());
-            assert_eq!(this.workspace.read(|graph| file_block::file_of(graph.node(block).unwrap()).cloned()), Some(file.clone()));
-            assert!(this.annotations(block).is_some());
+            assert_eq!(this.workspace.read(|graph| file_block::file_of(graph.node(block).unwrap())), Some(file.clone()));
+            assert!(this.annotations(block, &file.hash).is_some());
         });
 
         // A Caption Keeps Them, an Image on the Clipboard Is Not Placed Among Them, and Escape Closes the Board.
-        outliner.update(cx, |this, cx| {
-            this.describe_file(block, "valley.png", "The valley", cx);
-            assert!(!this.paste_picture(cx));
+        act(window, cx, |window, cx| {
+            outliner.update(cx, |this, cx| {
+                this.describe_file(block, &file.hash, "valley.png", "The valley", window, cx);
+                assert!(!this.paste_picture(cx));
+            })
         });
         assert_eq!(drawn(cx), Some(annotations.clone()));
         act(window, cx, |window, cx| window.press("escape", cx));
@@ -5238,13 +5350,20 @@ pub(crate) mod tests {
         });
 
         // Removing Them Leaves the Image and Its Caption, and Undo Brings Them Back.
-        outliner.update(cx, |this, cx| this.remove_annotations(block, cx));
-        assert_eq!(content(cx), file_block::fence_with(&file.hash, "The valley"));
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.remove_annotations(block, &file.hash, window, cx)));
+        let held = InlineFile {
+            caption: Some("The valley".into()),
+            ..InlineFile::new(File {
+                name: "valley.png".into(),
+                ..file.clone()
+            })
+        };
+        assert_eq!(content(cx), format!("above {}", held.markup()));
         act(window, cx, |window, cx| window.dispatch_action(Box::new(super::UndoEdit), cx));
         assert_eq!(drawn(cx), Some(annotations));
 
         // Undo While Annotating Takes Back a Stroke and Keeps the Board Open.
-        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.annotate_image(block, window, cx)));
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.annotate_image(block, &file.hash, window, cx)));
         outliner.update(cx, |this, cx| {
             this.sketch_press(at(200., 10.), cx);
             this.sketch_drag(at(300., 30.), px(0.), false, cx);

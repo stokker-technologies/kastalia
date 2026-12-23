@@ -18,7 +18,8 @@
 // such as `#sym.arrow`, are typeset like a call. A tag with such a name is written `#tag("quote")`.
 // A few calls are read here and drawn as styled text: `strong`, `emph`,
 // `strike`, `underline`, `highlight`, `link`, `quote`, `sub`, `super` and `text(fill: …)`, with their
-// content read as markup again. A timestamp shows its time. Any call this does not read
+// content read as markup again. A timestamp shows its time, and `#file("blob:…", name: "plan.pdf")`
+// is a file, shown as a card (see [`crate::file_block`]). Any call this does not read
 // is a [`InlineKind::Typst`] run of its source, which the app typesets with Typst in a sandbox.
 // A backslash escapes any marker, so `\#` writes a literal hash and `\*` a literal star. Raw and
 // math spans are atomic: nothing inside them is markup or a reference.
@@ -83,6 +84,7 @@ use std::ops::Range;
 // Third Party Imports
 
 // Local Imports
+use crate::file_block::InlineFile;
 use crate::graph::NodeId;
 
 /* === Constants === */
@@ -95,6 +97,9 @@ const EMBED: &str = "{{embed ";
 
 /// The length of a block id in its hyphenated form.
 const ID_LEN: usize = 36;
+
+/// The length of a blob's hash, SHA-256 in hexadecimal.
+const HASH_LEN: usize = 64;
 
 /// Characters that end a bare `#tag` as Markdown habits and older Kastalia text write it.
 const TAG_END: &[char] = &[',', '.', ';', ':', '!', '?', '(', ')', '[', ']', '*', '`', '$', '"', '\''];
@@ -355,6 +360,9 @@ pub enum InlineKind {
     },
     /// One of Kastalia's [`VARIABLES`], written `#today`, filled in when a template is inserted.
     Variable(String),
+    /// A file, written `#file("blob:…", name: "plan.pdf", size: 48213)`; the run's text is its name.
+    /// See [`crate::file_block`].
+    File(Box<InlineFile>),
 }
 
 /// The block a timestamp names: by its label, `<name>`, or by its id, `((id))`, as text written
@@ -768,6 +776,11 @@ impl<'a> Parser<'a> {
                 self.push(format!("#{title}"), self.style, kind, call.end);
                 return true;
             }
+            (crate::file_block::LANGUAGE, 0) if !self.legacy => {
+                let Some(file) = InlineFile::read(args) else { return false };
+                self.push(file.file.name.clone(), self.style, InlineKind::File(Box::new(file)), call.end);
+                return true;
+            }
             ("embed", 0) if !self.legacy => {
                 if let Some(name) = label_at(args).filter(|name| name.len() + 2 == args.len()) {
                     let kind = InlineKind::Label { name: name.to_owned(), custom: false };
@@ -1082,6 +1095,11 @@ pub fn call_tokens(text: &str) -> Vec<CallToken> {
             '#' => {
                 let name_end = name_len(&text[index + 1..]);
                 let after = index + 1 + name_end;
+                // A File Is Shown as a Card, Not as Its Call.
+                if let Some(end) = file_end(text, index) {
+                    index = end;
+                    continue;
+                }
                 if name_end > 0 && text[after..].starts_with(['(', '[']) {
                     out.push(CallToken {
                         range: index..after,
@@ -1167,12 +1185,22 @@ pub fn habit_before(text: &str, caret: usize) -> Option<(Range<usize>, String)> 
     None
 }
 
-/// The blobs `text` references as `blob:<hash>` words, such as the pictures on a drawing, so
-/// garbage collection keeps them. A hash is lowercase hexadecimal SHA-256.
+/// The blobs `text` references as `blob:<hash>`, as a word of its own like the pictures on a
+/// drawing, or as the string a `#file(…)` call opens with, so garbage collection and sync keep them.
+/// A hash is lowercase hexadecimal SHA-256.
 pub fn blob_refs(text: &str) -> impl Iterator<Item = &str> {
-    text.split_whitespace()
-        .filter_map(|word| word.strip_prefix("blob:"))
-        .filter(|hash| hash.len() == 64 && hash.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
+    text.match_indices("blob:").filter_map(|(at, marker)| {
+        let hash = text.get(at + marker.len()..at + marker.len() + HASH_LEN).filter(|hash| is_hash(hash))?;
+        let before = text[..at].chars().next_back();
+        let after = text[at + marker.len() + HASH_LEN..].chars().next();
+        let word = before.is_none_or(char::is_whitespace) && after.is_none_or(char::is_whitespace);
+        (word || (before == Some('"') && after == Some('"'))).then_some(hash)
+    })
+}
+
+/// Whether `text` is a blob's hash: lowercase hexadecimal SHA-256.
+pub(crate) fn is_hash(text: &str) -> bool {
+    text.len() == HASH_LEN && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// The fenced raw block `text` is written as, when it opens with three backticks on a line naming
@@ -1222,7 +1250,8 @@ pub fn references(text: &str) -> Vec<Reference> {
             | InlineKind::BlockRef(_)
             | InlineKind::Timestamp { .. }
             | InlineKind::Label { .. }
-            | InlineKind::Variable(_) => None,
+            | InlineKind::Variable(_)
+            | InlineKind::File(_) => None,
         })
         .collect()
 }
@@ -1424,7 +1453,7 @@ pub fn escape(mut text: &str) -> String {
     out
 }
 
-/// The text a reader sees: markers removed, references shown by their label.
+/// The text a reader sees: markers removed, references shown by their label and files by their name.
 pub fn plain(text: &str) -> String {
     parse(text).into_iter().map(|inline| inline.text).collect()
 }
@@ -1721,7 +1750,7 @@ fn fill(args: &str) -> Option<Color> {
 }
 
 /// The value of a Typst string literal that is the whole of `text`.
-fn string_literal(text: &str) -> Option<String> {
+pub(crate) fn string_literal(text: &str) -> Option<String> {
     let inner = text.trim().strip_prefix('"')?.strip_suffix('"')?;
     let mut out = String::with_capacity(inner.len());
     let mut chars = inner.chars();
@@ -1738,6 +1767,12 @@ fn string_literal(text: &str) -> Option<String> {
         }
     }
     Some(out)
+}
+
+/// Where the `#file(…)` call starting at byte `at` of `text` ends, when one does.
+fn file_end(text: &str, at: usize) -> Option<usize> {
+    let call = text[at..].starts_with("#file(").then(|| call(text, at)).flatten()?;
+    InlineFile::read(call.args?).filter(|_| call.bodies.is_empty()).map(|_| call.end)
 }
 
 /// Where plain reading continues after the byte at `cursor`: past a whole raw or math span, an

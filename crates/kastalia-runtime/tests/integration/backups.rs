@@ -152,6 +152,49 @@ fn a_graph_from_before_typst_markup_is_converted_once_after_a_backup() {
 }
 
 #[test]
+fn files_kept_beside_the_text_move_into_it_once_after_a_backup() {
+    use kastalia_domain::file_block;
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("default").join("graph.db");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let block = {
+        let mut workspace = Workspace::open(&path).unwrap();
+        let page = workspace.page("Notes").unwrap();
+        let block = workspace.read(|graph| graph.node(page).unwrap().children[0]);
+        workspace.apply(EditBlock { block, content: "Two papers".into() }).unwrap();
+        workspace.attach(block, "a.pdf", b"first").unwrap();
+        workspace.attach(block, "b.pdf", b"second").unwrap();
+        workspace.close().unwrap();
+        block
+    };
+    // As a Graph From Before Holds It: No Mark That Its Files Are Inline.
+    rusqlite::Connection::open(&path).unwrap().execute("DELETE FROM meta WHERE key = 'files'", []).unwrap();
+
+    let workspace = Workspace::open(&path).unwrap();
+    let node = workspace.read(|graph| graph.node(block).unwrap().clone());
+    assert!(node.files.is_empty() && node.content.starts_with("Two papers\n#file("), "{}", node.content);
+    assert!(!workspace.reversals().unwrap().undoable, "no undo takes the conversion back");
+    assert_eq!(backup::list(&backup::folder_for(&path)).unwrap().len(), 1, "a backup is taken first");
+    // Collecting Unused Bytes Keeps the Files the Text Names.
+    assert_eq!(workspace.collect_blobs().unwrap(), 0);
+    let mut held: Vec<_> =
+        file_block::files(&node).iter().map(|file| (file.name.clone(), workspace.blobs().get(&file.hash).unwrap())).collect();
+    held.sort();
+    assert_eq!(held, [("a.pdf".to_owned(), b"first".to_vec()), ("b.pdf".to_owned(), b"second".to_vec())]);
+    workspace.close().unwrap();
+
+    // Rows the Graph Service Attaches Later Move Into the Text When It Is Edited, Outside the Undo History.
+    let mut workspace = Workspace::open(&path).unwrap();
+    workspace.attach_as("agent", block, "c.pdf", b"third").unwrap();
+    workspace.inline_files(block).unwrap();
+    let node = workspace.read(|graph| graph.node(block).unwrap().clone());
+    assert_eq!((node.files.len(), file_block::spans(&node.content).len()), (0, 3));
+    assert!(!workspace.reversals().unwrap().undoable);
+    assert_eq!(backup::list(&backup::folder_for(&path)).unwrap().len(), 1, "converted once, so backed up once");
+}
+
+#[test]
 fn a_graph_from_before_labels_references_blocks_by_label_after_a_backup() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("default").join("graph.db");

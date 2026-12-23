@@ -43,6 +43,9 @@ pub(crate) const MARKUP: &str = "typst";
 /// The mark `meta.block_refs` holds once a graph's blocks reference each other by label.
 pub(crate) const BLOCK_REFS: &str = "labels";
 
+/// The mark `meta.files` holds once a graph's files are written in their blocks' text.
+pub(crate) const FILES: &str = "inline";
+
 /* === Macros === */
 
 /* === Type Aliases === */
@@ -299,6 +302,23 @@ impl Store {
         let mark: Option<String> =
             self.connection.query_row("SELECT value FROM meta WHERE key = 'block_refs'", [], |row| row.get(0)).optional()?;
         Ok(mark.as_deref() != Some(BLOCK_REFS))
+    }
+
+    /// Whether the graph may still keep files beside its blocks' text, as Kastalia did before files
+    /// were inline, so the workspace still has to convert them.
+    pub fn legacy_files(&self) -> Result<bool> {
+        let mark: Option<String> =
+            self.connection.query_row("SELECT value FROM meta WHERE key = 'files'", [], |row| row.get(0)).optional()?;
+        Ok(mark.as_deref() != Some(FILES))
+    }
+
+    /// Records that the graph's files are written in their blocks' text.
+    pub fn mark_files_current(&self) -> Result<()> {
+        self.connection.execute(
+            "INSERT INTO meta (key, value) VALUES ('files', ?1) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            [FILES],
+        )?;
+        Ok(())
     }
 
     /// Records that the graph's blocks reference each other by label.

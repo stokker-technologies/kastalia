@@ -404,13 +404,13 @@ pub(crate) fn properties(node: &Node) -> Properties {
 }
 
 pub(crate) fn files(node: &Node) -> Vec<File> {
-    node.files
-        .iter()
+    kastalia_domain::file_block::files(node)
+        .into_iter()
         .map(|file| File {
             id: file.id,
-            hash: file.hash.clone(),
-            name: file.name.clone(),
-            mime: file.mime.clone(),
+            hash: file.hash,
+            name: file.name,
+            mime: file.mime,
             size: file.size,
         })
         .collect()

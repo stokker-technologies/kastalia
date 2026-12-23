@@ -164,7 +164,8 @@ per time log entry) as tasks; [tasks](tasks.md) describes them.
 
 ### `files`
 
-Files attached to a page or block. A row holds the file's metadata only. The bytes live in the
+Files attached to a page, to the Typst project, or beside a block's text. Files in a block's text are
+written there instead, as `#file(…)` calls, and have no row; see [Inline Markup](#inline-markup). A row holds the file's metadata only. The bytes live in the
 graph's blob store under the file's hash, never in SQLite or the change log.
 
 | Column | Type | Meaning |
@@ -396,11 +397,22 @@ Block text uses Typst markup:
 | `@label`, `@label[text]` | A reference to the block whose `label` property is `label`: it shows that block's text, or `text` |
 | `#embed(<label>)`, `#embed("Page")` | As the whole block: the labelled block with its children, or the page's blocks, in place |
 | `#time(12:34)`, `#time(12:34, <label>)` | A position in a recording, optionally naming the recording by its label |
+| `#file("blob:<hash>", name: "plan.pdf", size: 48213)` | A file, shown as a card where it stands (see below) |
 | `#name[…]`, `#name(…)`, `#name(…)[…]` | A Typst function call: a name directly followed by a bracket or parenthesis (see below) |
 | `= `, `== ` … `====== ` at the start | The block is a heading of that level |
 | `+ ` at the start | The block is an item of a numbered list; a run of such siblings counts from 1 |
 | `\*`, `\_`, `` \` ``, `\$`, `\#`, `\[`, `\]`, `\=`, `\+`, `\~`, `\\` | The literal character |
 | ```` ```lang ```` … ```` ``` ```` | A fenced raw block, when it is the whole block: the first line names the language, the lines up to the closing fence are raw text with no markup or references. A `d2` block is drawn as a [D2](https://d2lang.com) diagram and a `drawing` block as a handwritten drawing (one line per stroke; see the architecture notes); any other language is shown as code |
+
+**Files.** `#file(…)` opens with the blob the file's bytes are stored under, as `"blob:<hash>"` with a
+lowercase hexadecimal SHA-256, then gives its `name` and its `size` in bytes. `type` gives the media
+type when the name's extension does not, `caption` a caption, and `drawing` the annotations of an
+image: a drawing's lines, starting with the image's `size W H` in pixels, as one escaped string. The
+call stands on one line, anywhere in the text but raw text and math, any number to a block. A call
+with an argument this version does not know is left to Typst, so nothing written by a newer version
+is lost. Collection and sync find a file's bytes by the `blob:` name. Up to version 0.1.9 a file was a
+block of its own, a `file` fence with `source`, `caption` and drawing lines beside a row in `files`;
+a graph without the `meta.files` mark `inline` is backed up and converted once when it is opened.
 
 **Timestamps.** Write `MM:SS` or `H:MM:SS`. The first field takes one or more decimal digits.
 In two fields minutes may exceed 59. Every later field takes exactly two digits from 00 to 59.
@@ -414,7 +426,7 @@ Markdown `id::` lines.
 Markdown preserves the call. Invalid times, other arguments and trailing content brackets leave
 the call to Typst. Bare times, escaped hashes, raw text, math and fences hold no timestamps.
 
-An explicit reference names an audio or video file block on any page. If the target is missing
+An explicit reference names a block that holds an audio or video file, on any page. If the target is missing
 or is not a recording, the timestamp stays unbound. Without a reference, the closest enclosing
 recording wins. Otherwise the timestamp uses the last recording before its block in depth-first
 page order, including folded branches and skipping deleted blocks.

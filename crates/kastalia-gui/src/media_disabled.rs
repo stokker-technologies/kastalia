@@ -48,8 +48,8 @@ impl Outliner {
     pub(crate) fn recording_problem(&self, _: &File, _: PathBuf, _: &mut Context<Self>) -> Option<Problem> {
         None
     }
-    pub(crate) fn audio_tile(&self, _: NodeId, _: File, caption: AnyElement, _: &mut Context<Self>) -> AnyElement {
-        caption
+    pub(crate) fn audio_tile(&self, _: NodeId, _: File, _: &mut Context<Self>) -> AnyElement {
+        div().into_any_element()
     }
 }
 

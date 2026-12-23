@@ -181,21 +181,33 @@ impl Color {
 
 /* === Public Functions === */
 
-/// The book page for a file block, if one exists.
+/// The book page for the file in `file_block`, if one exists: its own, or the one its highlights are
+/// on from before the file moved to this block.
 pub fn book_page(graph: &Graph, file_block: NodeId) -> Option<NodeId> {
-    graph.visible_nodes().find_map(|(&id, node)| (node.kind == Kind::Page && link(node, BOOK) == Some(file_block)).then_some(id))
+    let own = graph.visible_nodes().find_map(|(&id, node)| (node.kind == Kind::Page && link(node, BOOK) == Some(file_block)).then_some(id));
+    own.or_else(|| {
+        let book = |page: &NodeId| graph.node(*page).is_some_and(|node| link(node, BOOK).is_some());
+        highlights(graph, file_block).into_iter().filter_map(|(id, _, _)| graph.page_of(id)).find(book)
+    })
 }
 
-/// All live highlights of this file block in page or spine order, then by position.
+/// All live highlights of the files in `file_block` in page or spine order, then by position. A file
+/// moves between blocks with their text, so highlights made in a block it has left count too.
 pub fn highlights(graph: &Graph, file_block: NodeId) -> Vec<(NodeId, Anchor, Color)> {
+    let hashes = |id: NodeId| -> Vec<String> {
+        graph.node(id).map(|node| crate::file_block::files(node).into_iter().map(|file| file.hash).collect()).unwrap_or_default()
+    };
+    let held = hashes(file_block);
+    let moved = |anchor: &Anchor, source: NodeId| {
+        let hash = anchor.hash.trim_start_matches("sha256:");
+        held.iter().any(|held| held == hash) && !hashes(source).iter().any(|there| there == hash)
+    };
     let mut found: Vec<_> = graph
         .visible_nodes()
         .filter_map(|(&id, node)| {
-            if link(node, SOURCE)? != file_block {
-                return None;
-            }
+            let source = link(node, SOURCE)?;
             let (anchor, color, _) = of(node)?;
-            Some((id, anchor, color))
+            (source == file_block || moved(&anchor, source)).then_some((id, anchor, color))
         })
         .collect();
     let top = |a: &Anchor| a.quads.iter().flat_map(|q| [q[1], q[3], q[5], q[7]]).fold(f32::INFINITY, f32::min);

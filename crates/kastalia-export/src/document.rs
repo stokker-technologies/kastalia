@@ -34,12 +34,13 @@ use std::ops::Range;
 use typst::syntax::{LinkedNode, SyntaxKind, ast};
 
 // Local Imports
+use kastalia_domain::file_block::{self, InlineFile};
 use kastalia_domain::graph::FAVORITE;
 use kastalia_domain::highlight::BOOKKEEPING;
 use kastalia_domain::markup::{self, Embed, Inline, InlineKind, Layout, LayoutKind, PrefixKind, ReferenceKind, fence, prefix};
 use kastalia_domain::metadata::{self, DESCRIPTION};
 use kastalia_domain::task::{Task, Workflow};
-use kastalia_domain::{Graph, NodeId, PropertyKind, file_block, layout};
+use kastalia_domain::{Graph, NodeId, PropertyKind, layout};
 
 /* === Constants === */
 
@@ -545,12 +546,19 @@ fn block(writer: &mut Writer, id: NodeId, depth: usize, number: usize) {
     let out = &mut *writer.out;
     // A Diagram, Drawing or Image Sits Where Its Block Places It, or at Its Kind's Default.
     let align = kastalia_domain::layout::align(node).typst();
-    // A File Block Prints as Its File, Below, Not as the Fence That Names It.
-    let empty = node.content.trim().is_empty() || file_block::is_file_block(&node.content);
+    // Files Print Below the Text; One Among Its Words Is Named There Too.
+    let held = file_block::text(node);
+    let files: Vec<InlineFile> = file_block::spans(&held)
+        .into_iter()
+        .map(|(_, file)| file)
+        .chain(file_block::loose(node).into_iter().map(InlineFile::new))
+        .collect();
+    let content = file_block::words(&held);
+    let empty = content.trim().is_empty();
     // An Empty Block Is a Spacer in the App; on Paper the Paragraph Spacing Already Separates Blocks.
-    if !empty || !node.files.is_empty() {
-        let fenced = fence(&node.content);
-        let heading = prefix(&node.content).filter(|_| fenced.is_none()).and_then(|prefix| match prefix.kind {
+    if !empty || !files.is_empty() {
+        let fenced = fence(&content);
+        let heading = prefix(&content).filter(|_| fenced.is_none()).and_then(|prefix| match prefix.kind {
             PrefixKind::Heading(level) => Some(level),
             PrefixKind::Numbered => None,
         });
@@ -576,7 +584,7 @@ fn block(writer: &mut Writer, id: NodeId, depth: usize, number: usize) {
                 },
                 None => {
                     // A Callout Prints as the Helper Call It Is Written As, Around Its Body Written as Text.
-                    let callout = markup::callout(&node.content);
+                    let callout = markup::callout(&content);
                     if let Some(callout) = &callout {
                         let args = callout.args.map(|args| format!("({args})")).unwrap_or_default();
                         let _ = write!(out.source, "#{}{args}[", callout.kind.function());
@@ -590,15 +598,15 @@ fn block(writer: &mut Writer, id: NodeId, depth: usize, number: usize) {
                     if number > 0 {
                         let _ = write!(out.source, "#{}", string(&format!("{number}. ")));
                     }
-                    for mut inline in markup::parse(&node.content) {
+                    for mut inline in markup::parse(&content) {
                         let labelled = |name: &str| writer.labels.get(name).copied();
                         match &inline.kind {
                             InlineKind::BlockRef(target) => {
                                 inline.text = graph.ref_text_by(*target, &labelled).unwrap_or_else(|| "Missing Block".to_owned());
                             }
-                            InlineKind::Label { name, custom } if node.content[inline.source.clone()].starts_with('@') => {
+                            InlineKind::Label { name, custom } if content[inline.source.clone()].starts_with('@') => {
                                 let target = labelled(name);
-                                let written = &node.content[inline.source.clone()];
+                                let written = &content[inline.source.clone()];
                                 let literal = styled(inline.style, string(written));
                                 let supplement = if *custom { format!(", supplement: {}", string(&inline.text)) } else { String::new() };
                                 let citation = styled(inline.style, format!("cite(label({}){supplement})", string(name)));
@@ -642,17 +650,13 @@ fn block(writer: &mut Writer, id: NodeId, depth: usize, number: usize) {
             }
             out.source.push_str("\n\n");
         }
-        let source = file_block::file_of(node);
-        for file in &node.files {
+        for InlineFile { file, drawing, .. } in &files {
             let attachment = format!("#attachment({}, {:?})\n\n", string(&file.name), size_text(file.size));
             if is_image(file.media_type()) {
                 let start = out.source.len();
                 // Written Out at the Call, Not in a Helper, So a Failure Points Here and Its Fallback Applies.
                 let path = format!("\"/files/{}\"", file.hash);
-                let overlay = source
-                    .filter(|source| *source == file)
-                    .and_then(|_| file_block::annotations(&node.content))
-                    .and_then(|body| kastalia_ink::Drawing::overlay(&body));
+                let overlay = drawing.as_deref().and_then(kastalia_ink::Drawing::overlay);
                 // Notes Beside the Image Share the Room It Has, So It Is Made Smaller by as Much as They Take.
                 let (left, top, right, bottom) = overlay.as_ref().map_or((0., 0., 0., 0.), kastalia_ink::Drawing::frame);
                 let share = |image: f32, frame: f32| if image == frame { String::new() } else { format!(" * {}", image / frame) };
@@ -867,7 +871,9 @@ fn inline(inline: &Inline, snippets: &Snippets, out: &mut Document) {
             InlineKind::Reference { kind: ReferenceKind::Link, .. } => format!("reference({})", string(line)),
             InlineKind::Url(url) | InlineKind::Link(url) => format!("link({}, {})", string(url), string(line)),
             InlineKind::BlockRef(_) | InlineKind::Label { .. } => format!("reference({})", string(line)),
-            InlineKind::Plain | InlineKind::Typst | InlineKind::Timestamp { .. } | InlineKind::Variable(_) => string(line),
+            InlineKind::Plain | InlineKind::Typst | InlineKind::Timestamp { .. } | InlineKind::Variable(_) | InlineKind::File(_) => {
+                string(line)
+            }
         };
         out.source.push_str(&styled(inline.style, expression));
     }

@@ -277,7 +277,7 @@ fn attach(workspace: &mut Workspace, graph_id: NodeId, origin: &str, block: &Blo
                 node.children
                     .iter()
                     .filter_map(|child| graph.node(*child))
-                    .any(|child| kastalia_domain::file_block::file_of(child).is_some_and(|file| file.name == name))
+                    .any(|child| kastalia_domain::file_block::files(child).iter().any(|file| file.name == name))
             })
         });
         if held != Some(false) {

@@ -371,7 +371,7 @@ impl Outliner {
             window.dispatch_action(Box::new(input::Paste), cx);
             return;
         };
-        // An Image Becomes a File Block Under the Block When No Text Comes With It, Such as a Screenshot,
+        // An Image Goes In at the Caret as a File When No Text Comes With It, Such as a Screenshot,
         // or Only Its Address, as a Browser's Copy Image Gives.
         if crate::clipboard::image_over_text(text.as_deref()) && self.paste_image(block, window, cx) {
             return;

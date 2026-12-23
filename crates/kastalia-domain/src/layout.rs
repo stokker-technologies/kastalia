@@ -199,7 +199,7 @@ mod tests {
         assert_eq!(graph.node(NodeId(2)).unwrap().properties[ALIGN].value, "center", "a choice is stored even when it is the default");
         graph.nodes.insert(NodeId(3), Node::block(NodeId(1), "```drawing\nsize 400 120\n```"));
         assert_eq!(align(graph.node(NodeId(3)).unwrap()), Align::Center);
-        graph.nodes.insert(NodeId(4), Node::block(NodeId(1), file_block::fence(&"a".repeat(64))));
+        graph.nodes.insert(NodeId(4), Node::block(NodeId(1), format!("#file(\"blob:{}\", name: \"a.png\", size: 1)", "a".repeat(64))));
         assert_eq!(align(graph.node(NodeId(4)).unwrap()), Align::Left, "images start on the left");
         Edit::from(set_align(NodeId(4), Align::Center)).commit_to(&mut graph).unwrap();
         assert_eq!(align(graph.node(NodeId(4)).unwrap()), Align::Center);

@@ -60,7 +60,7 @@ pub struct ImageBoard {
 /* === Implementations === */
 
 impl Outliner {
-    /// Shows the image `file` of file block `block` over the whole window in full screen; nothing happens when its bytes
+    /// Shows the image `file` in `block` over the whole window in full screen; nothing happens when its bytes
     /// are not on this device or do not read as an image.
     pub(crate) fn expand_image(&mut self, block: Option<NodeId>, file: File, window: &mut Window, cx: &mut Context<Self>) {
         let Ok(path) = self.workspace.blobs().local_path(&file.hash) else { return };
@@ -90,7 +90,7 @@ impl Outliner {
     /// Zooms the image in full screen by `factor` around its middle, or fits it with `None`.
     pub(crate) fn zoom_image(&mut self, factor: Option<f32>, cx: &mut Context<Self>) {
         let Some(board) = &self.image_board else { return };
-        let inked = board.block.and_then(|block| self.annotations(block));
+        let inked = board.block.and_then(|block| self.annotations(block, &board.file.hash));
         let mut view = board.view.get();
         view.step(factor, extent(inked.as_deref(), board.size));
         board.view.set(view);
@@ -105,7 +105,7 @@ impl Outliner {
         let picture = self.inks.picture(&board.file.hash, self.workspace.blobs());
         let surface = div().id("image-board-surface").relative().flex_1().overflow_hidden();
         let block = board.block;
-        let inked = block.and_then(|block| self.annotations(block));
+        let inked = block.and_then(|block| self.annotations(block, &board.file.hash));
         let surface = match picture {
             Some(image) => surface.child(paint_image(image, inked, board.size, board.view.clone(), palette, cx.entity().downgrade())),
             None => surface.child(
@@ -121,6 +121,7 @@ impl Outliner {
             ),
         };
         let (copied, opened, downloaded) = (board.file.clone(), board.file.clone(), board.file.clone());
+        let annotated = board.file.hash.clone();
         let toolbar = board::toolbar(palette)
             .child(
                 ToolButton::new("copy-image", "copy")
@@ -141,7 +142,7 @@ impl Outliner {
                 toolbar.child(
                     ToolButton::new("annotate-image", "pen")
                         .tooltip("Annotate")
-                        .on_click(cx.listener(move |this, _, window, cx| this.annotate_image(block, window, cx))),
+                        .on_click(cx.listener(move |this, _, window, cx| this.annotate_image(block, &annotated, window, cx))),
                 )
             })
             .child(board::separator(palette))

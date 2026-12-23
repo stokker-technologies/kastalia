@@ -857,10 +857,11 @@ impl<'w> Graph<'w> {
         }
     }
 
-    /// Attaches `bytes` to a page or block as a file named `name`.
+    /// Adds `bytes` to a page or block as a file named `name`: at the end of a block's text when it takes
+    /// files.
     pub fn attach(&mut self, node: NodeId, name: &str, bytes: &[u8]) -> Result<File> {
         let (workspace, principal) = self.writer()?;
-        let id = workspace.attach_as(principal, node, name, bytes)?;
+        let id = workspace.add_file_as(principal, node, name, bytes)?;
         self.file(node, id)
     }
 
@@ -872,8 +873,18 @@ impl<'w> Graph<'w> {
         self.attach(node, &name, &bytes)
     }
 
-    /// Detaches a file from its page or block. Undo attaches it again.
+    /// Detaches a file from its page or block, taking it out of the text it is written in. Undo
+    /// brings it back.
     pub fn detach(&mut self, node: NodeId, file: FileId) -> Result<()> {
+        let held = self.view(|graph| graph.node(node).is_some_and(|node| node.file(file).is_some()));
+        if !held && let Ok(written) = self.file(node, file) {
+            // A Row an Older Version Left Beside the Text Would Show Again Once Its Call Is Gone.
+            self.writer()?.0.inline_files(node)?;
+            let content = self.view(|graph| graph.node(node).and_then(|node| kastalia_domain::file_block::without(node, &written.hash)));
+            if let Some(content) = content {
+                return self.commit(kastalia_domain::EditBlock { block: node, content });
+            }
+        }
         self.commit(kastalia_domain::DetachFile { node, file })
     }
 
@@ -1152,6 +1163,33 @@ fn change(record: ChangeRecord) -> Change {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_are_attached_to_and_detached_from_a_blocks_text() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut workspace = Workspace::open(tmp.path().join("graph.db")).unwrap();
+        let page = workspace.page("Files").unwrap();
+        let block = workspace.read(|graph| graph.node(page).unwrap().children[0]);
+        workspace.apply(kastalia_domain::EditBlock { block, content: "Notes".into() }).unwrap();
+        // A Row Beside the Text, as an Older Version Wrote It.
+        workspace.attach(block, "old.txt", b"old").unwrap();
+        let mut graph = Graph::borrowed(&mut workspace, "test");
+        let new = graph.attach(block, "new.txt", b"new").unwrap();
+        let cover = graph.attach(page, "cover.txt", b"cover").unwrap();
+        let names = |graph: &Graph, node| {
+            graph.view(|graph| model::files(graph.node(node).unwrap()).into_iter().map(|file| file.name).collect::<Vec<_>>())
+        };
+        assert_eq!(names(&graph, block), ["old.txt", "new.txt"]);
+        let old = graph.view(|graph| model::files(graph.node(block).unwrap())[0].id);
+        graph.detach(block, old).unwrap();
+        assert_eq!(names(&graph, block), ["new.txt"]);
+        graph.detach(block, new.id).unwrap();
+        assert_eq!(graph.view(|graph| graph.node(block).unwrap().content.clone()), "Notes");
+        graph.undo().unwrap();
+        assert_eq!(names(&graph, block), ["new.txt"]);
+        graph.detach(page, cover.id).unwrap();
+        assert!(names(&graph, page).is_empty());
+    }
 
     #[test]
     fn project_is_absent_from_sdk_listings() {
