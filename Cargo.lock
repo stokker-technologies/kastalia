@@ -7042,7 +7042,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "criterion",
  "kastalia-engine",
@@ -7056,7 +7056,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-bibliography"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "hayagriva",
  "kastalia-domain",
@@ -7068,7 +7068,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-blobs"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "harmos-storage",
  "object_store",
@@ -7080,7 +7080,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-cli"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "clap",
  "kastalia",
@@ -7106,7 +7106,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-crypto"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "argon2",
  "aws-lc-rs",
@@ -7125,7 +7125,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-diagram"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "criterion",
  "d2-rs-core",
@@ -7143,7 +7143,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-domain"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "aws-lc-rs",
  "criterion",
@@ -7159,7 +7159,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-engine"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "criterion",
  "kastalia-blobs",
@@ -7185,7 +7185,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-epub"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "flate2",
  "roxmltree",
@@ -7195,7 +7195,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-export"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "criterion",
  "kastalia-bibliography",
@@ -7217,7 +7217,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-gui"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "gpui-kit",
  "image",
@@ -7268,7 +7268,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-import"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "kastalia-domain",
  "kastalia-runtime",
@@ -7283,7 +7283,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-ink"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "base64 0.22.1",
  "criterion",
@@ -7298,7 +7298,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-math"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "criterion",
  "kastalia-bibliography",
@@ -7316,7 +7316,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-mcp"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "axum",
  "criterion",
@@ -7337,7 +7337,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-media"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "block2 0.6.2",
  "cc",
@@ -7359,7 +7359,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-pdf"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "hayro 0.10.0",
  "hayro-interpret 0.10.0",
@@ -7373,7 +7373,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-plugin"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "harmos",
  "harmos-protocol",
@@ -7383,7 +7383,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-plugin-anki"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "base64 0.22.1",
  "harmos",
@@ -7396,7 +7396,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-plugins"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "flate2",
  "getrandom 0.4.4",
@@ -7429,7 +7429,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-protocol"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "harmos",
  "harmos-protocol",
@@ -7448,7 +7448,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-registry"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "http",
  "kastalia-runtime",
@@ -7466,7 +7466,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-runtime"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "criterion",
  "harmos-runtime",
@@ -7488,7 +7488,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-server"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -7527,7 +7527,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-spell"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "kastalia-domain",
  "reqwest 0.12.28",
@@ -7539,7 +7539,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-storage"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "harmos-storage",
  "kastalia-domain",
@@ -7555,7 +7555,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-transport"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "http",
  "hyper-rustls",
@@ -7575,7 +7575,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-typst"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "kastalia-bibliography",
  "notify 8.2.2",
@@ -7589,7 +7589,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-update"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -7608,7 +7608,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-update-helper"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "tempfile",
  "windows-sys 0.61.2",
@@ -7616,7 +7616,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-voice"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "base64 0.22.1",
  "candle-core",

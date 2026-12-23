@@ -2,6 +2,88 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.10] - 2026-12-23
+
+
+### Added
+
+- Cite sources with @key in blocks and PDFs (#235)
+- Define v1 contracts, manifests and Rust guest SDK (#233)
+- Run WebAssembly plugins with local installs and device grants (#241)
+- Keep plugin-owned block properties hidden and out of personal undo (#242)
+- Sync typed plugin settings with the graph and keep secrets in the keychain (#244)
+- Serve graph, attachment, HTTP and command calls to plugins (#245)
+- Widen the page column, add Wide Mode and hang top-level bullets (#243)
+- Manage plugins in Settings, review their permissions and run their commands (#246)
+- Edit plugin settings in Settings and show plugin badges on blocks (#247)
+- Anki Bridge sends Typst cards to Anki (#248)
+- Align and harmonize diagram, drawing and image blocks (#250)
+- Spell checking with suggestions, languages and a personal dictionary (#251)
+- Logseq-style backspace, select all, block moves and file block placement (#252)
+- Organization packs like dokime's, with branded installers (#254)
+- Callout panels, slash snippets and Typst completion (#255)
+- Anki note kinds in the slash menu and Set Up Anki Cards (#257)
+- Fill Missing Audio speaks a page's cards that have no clip (#258)
+- Speech to Text and Dictate with Google Speech-to-Text (#260)
+- Local Whisper transcription in an isolated worker (opt-in) (#261)
+- Read PDFs beside the outline and highlight them into notes (#262)
+- Local Whisper on Candle, on by default, chosen in Settings (#263)
+- Read EPUB books beside the outline and highlight them into notes (#264)
+- On-device translation with OPUS-MT, chosen in Settings (#265)
+- Server presets in organization packs, update feed none, policy design (#268)
+- Organization policy for plugins, servers, updates, agents and settings (#269)
+- Annotate images and draw shapes (#272)
+- Text boxes on drawings and images (#274)
+- Notes beside an annotated image, and a Fit that fills the board (#276)
+- Order spelling languages by priority (#277)
+- **Breaking:** Redesign the package around pages and blocks (#279): redesign the package around pages and blocks (#279)
+- **Breaking:** One kastalia program with serve, mcp, import and graphs (#282): --import-outline is now kastalia import --from outline.
+- Make This Device a server like any other in the list (#291)
+- Redesign Graph View with one filter line and a myelin hover (#292)
+- Write files inline in block text (#293)
+- Export pages from every interface, also for graphs on a server (#294)
+- Remove a member and move the graph to a new key in one call (#299)
+- **Breaking:** Accounts with a Recovery Phrase, signed sharing and new keys (#300): a server and its apps have to be updated together, and the server starts on an empty data folder. Sync every graph to a device first and publish it again afterwards. Old accounts, share links, invites and backup keys stop working.
+
+A 12-word Recovery Phrase replaces the recovery password and kit, another device joins with one code, and a lost device can be reported. Who may open a graph is a list its owner signs. Names are encrypted, and keys are handed over with X-Wing.
+- Tokens for machines, such as CI jobs (#301)
+- Accounts from a login service, plans and a Graphs page for every place (#302)
+
+
+### Changed
+
+- Exercise the packaged Anki Bridge with a read-only send (#249)
+- Expect block commands off the menu bar and Enter to stay in mid-fence code (#253)
+- Redesign the README around screenshots and add a usage guide (#278)
+- Retake the screenshots and show annotation, callouts and the PDF reader (#280)
+- Press the sidebar shortcut as macOS binds it (#285)
+- Regenerate the bindings with tonic 0.14.11 (#287)
+- Take harmos 0.1.43 from crates.io and keep compiled queries (#296)
+- Confirm a benchmark regression over three alternating rounds (#298)
+
+
+### Fixed
+
+- Use the pack's mono family in Typst completion rows (#256)
+- Harden Fill Missing Audio and Anki card setup after review (#259)
+- Preserve quoted vocabulary and retry spurious Marian headings (#266)
+- Fit the restored window and its frame inside the work area (#267)
+- Size a one-line code box to one line (#270)
+- Embed the icons in debug builds (#271)
+- Show annotations on the image in the page (#273)
+- Place images on the left by default, diagrams and drawings centered (#275)
+- Print tasks, tags and headings as the app shows them (#281)
+- Reader focus, template tasks in queries and three more app flaws (#283)
+- Long page names, reader toolbar, page header and math baseline (#284)
+- Clear the nightly's audit and benchmark failures (#286)
+- Reopen the last graph on start (#288)
+- Run menu commands while a block is being edited (#289)
+- Show a page's namespace path only in the toolbar breadcrumb (#290)
+- Unlock a paired device instead of making a second account key (#295)
+- Keep the selection's keys out of text boxes (#297)
+- What clicking through the login found (#303)
+- Lead people through a server that starts empty (#304)
+
 ## [0.1.9] - 2026-12-21
 
 
