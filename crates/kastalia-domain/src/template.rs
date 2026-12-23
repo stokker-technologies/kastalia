@@ -95,7 +95,8 @@ impl Graph {
         self.templates().into_iter().filter(|template| template.name.to_lowercase() == name).map(|template| template.node).min()
     }
 
-    /// Whether `id` is a template or lies inside one, so views such as Tasks can leave it out.
+    /// Whether `id` is a template or lies inside one, so views such as Tasks can leave it out;
+    /// `kastalia_storage::query` applies the same rule to queries.
     pub fn in_template(&self, id: NodeId) -> bool {
         let mut current = Some(id);
         let mut steps = 0;
@@ -197,7 +198,7 @@ pub fn instantiate(
 /* === Private Functions === */
 
 /// A node's template name, when it is a template.
-fn template_name(node: &Node) -> Option<&str> {
+pub(crate) fn template_name(node: &Node) -> Option<&str> {
     node.properties.get(TEMPLATE).map(|value| value.value.trim()).filter(|name| !name.is_empty())
 }
 

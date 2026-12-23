@@ -7,7 +7,7 @@
  * ***
  */
 
-// Running queries: a [`Statement`] of the query language compiled to one SQL query over four stable
+// Running queries: a [`Statement`] of the query language compiled to one SQL query over five stable
 // views, so the language never names a table and a storage change only has to keep the views.
 //
 // The views are temporary, created on the connection the first time it runs a query, so they add
@@ -19,6 +19,7 @@
 // - `query_properties (node, key, member, type, value)`: every visible property value as text, one row
 //   per member of a multi-valued property.
 // - `query_tags (node, tag)`: a node's normalized tags, from its `#tags` and its `tags` property.
+// - `query_templates (node)`: every template and every block inside one.
 // - `query_links (node, target)`: the normalized titles a block links with `[[…]]`.
 //
 // `query_nodes` is a plain join, not a union, so SQLite flattens it into the query and drives the
@@ -47,6 +48,7 @@ use crate::store::{Store, parse_id};
 use kastalia_domain::markup::normalize;
 use kastalia_domain::query::{Column, Context, Expr, Field, Op, Source, Spanned, Statement, Value, View};
 use kastalia_domain::task::Day;
+use kastalia_domain::template::TEMPLATE;
 use kastalia_domain::{Kind, NodeId};
 
 /* === Constants === */
@@ -69,6 +71,11 @@ const VIEWS: &str = r"
         SELECT source, target_name FROM refs WHERE kind = 'tag'
         UNION ALL
         SELECT node, member FROM properties WHERE key = 'tags' AND member <> '' AND value IS NOT NULL;
+    CREATE TEMP VIEW IF NOT EXISTS query_templates (node) AS
+        WITH RECURSIVE inside (id) AS (
+            SELECT node FROM properties WHERE key = 'template' AND value IS NOT NULL AND trim(value_text) <> ''
+            UNION SELECT b.id FROM inside JOIN blocks b ON b.parent = inside.id
+        ) SELECT id FROM inside;
     CREATE TEMP VIEW IF NOT EXISTS query_links (node, target) AS
         SELECT source, target_name FROM refs WHERE kind = 'link';
 ";
@@ -261,7 +268,8 @@ impl<'a> Builder<'a> {
     }
 
     /// The WHERE conditions: the kinds of node the query can list, its `from` and `where`, and never
-    /// the query's own block or another query.
+    /// the query's own block, another query or, as in [`kastalia_domain::Graph::in_template`], a block
+    /// inside a template.
     ///
     /// SQLite drives a search from one `n.id IN (…)` and builds every other one in full before
     /// filtering, so the most selective condition of the top-level `and` is written as the driver
@@ -286,6 +294,13 @@ impl<'a> Builder<'a> {
         self.sql.push_str(if statement.includes_pages() { "1" } else { "n.kind = 'block'" });
         // Query Blocks Hold Queries, Not Notes, So No Query Lists Them.
         self.sql.push_str(" AND n.title NOT LIKE '```query%'");
+        // Templates Hold No Real Notes or Tasks, Unless the Query Asks About Templates Themselves. The
+        // List Is Built Once Per Query, From the Key and Parent Indexes.
+        let template = Field::Property(TEMPLATE.into());
+        if !statement.fields().iter().any(|field| field.value == template) {
+            self.sql.push_str(if statement.includes_pages() { " AND (n.kind = 'page' OR " } else { " AND (" });
+            self.sql.push_str("n.id NOT IN (SELECT node FROM query_templates))");
+        }
         if let Some(block) = self.scope.block {
             self.sql.push_str(" AND n.id <> ");
             self.param(block.to_string());
@@ -971,6 +986,40 @@ mod tests {
         assert_eq!(world.run("list from pages and not journals where title = acme"), ["Acme"]);
         assert_eq!(world.run("list where page = [[Acme]] sort title"), ["note", "done"]);
         assert_eq!(world.run("list where page = yesterday"), ["journal"]);
+    }
+
+    #[test]
+    fn blocks_inside_templates_are_left_out_before_the_limit() {
+        let mut world = world();
+        let text = PropertyKind::Text;
+        let kit = world.page("Kit", None);
+        let meeting = world.block("meeting", kit, "Meeting", &[("template", "Meeting", text), ("status", "todo", text)]);
+        let nested = NodeId::generate();
+        world.apply(InsertBlock {
+            block: nested,
+            parent: meeting,
+            order: "a".into(),
+            content: "Book a room #project".into(),
+        });
+        world.ids.insert("room", nested);
+        let status = PropertyChange {
+            key: "status".into(),
+            value: Some(Property { kind: text, value: "doing".into() }),
+        };
+        world.apply(SetProperties { node: nested, changes: vec![status] });
+        let daily = world.page("Daily", None);
+        world.block("morning", daily, "Plan the day #project", &[("status", "doing", text)]);
+        let template = PropertyChange {
+            key: "template".into(),
+            value: Some(Property { kind: text, value: "Daily".into() }),
+        };
+        world.apply(SetProperties { node: daily, changes: vec![template] });
+
+        assert_eq!(world.run("tasks where status = doing"), ["ship"]);
+        assert_eq!(world.run("tasks where status = doing limit 1"), ["ship"], "templates never use up the limit");
+        assert_eq!(world.run("list from #project sort title"), ["old", "plan", "ship"]);
+        assert_eq!(world.run("list from pages where title = daily"), ["Daily"], "a template page is still a page");
+        assert_eq!(world.run("list where template"), ["meeting"], "asking about templates lists them");
     }
 
     #[test]

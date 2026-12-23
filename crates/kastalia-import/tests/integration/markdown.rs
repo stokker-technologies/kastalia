@@ -129,6 +129,28 @@ fn an_outline_folder_keeps_kastalia_markup_as_written() {
 }
 
 #[test]
+fn numbered_items_keep_their_mark_in_an_outline_folder_only() {
+    let source = tempfile::tempdir().unwrap();
+    let list = b"- Steps\n  + Unpack\n    + Check the seal\n      and the label\n  - + Mount\n  + TODO Align\n";
+    write(source.path(), "pages/Nested.md", list);
+    write(source.path(), "pages/Plain.md", b"+ First\n+ Second\n");
+    let read = |import: fn(&mut Workspace, &Path) -> kastalia_import::Result<kastalia_import::Report>, page: &str| {
+        let target = tempfile::tempdir().unwrap();
+        let mut workspace = Workspace::open(target.path().join("graph.db")).unwrap();
+        import(&mut workspace, source.path()).unwrap();
+        let graph = workspace.read(kastalia_domain::Graph::clone);
+        let blocks = kastalia_domain::outline::of_blocks(&graph, &graph.node(graph.find_page(page).unwrap()).unwrap().children);
+        kastalia_domain::outline::write(&blocks)
+    };
+    assert_eq!(
+        read(import_outline, "Nested"),
+        "- Steps\n  - + Unpack\n    - + Check the seal\n      and the label\n  - + Mount\n  - + Align\n"
+    );
+    assert_eq!(read(import_outline, "Plain"), "- + First\n- + Second\n");
+    assert_eq!(read(import_markdown, "Plain"), "- First\n- Second\n", "Markdown's `+` is a plain bullet");
+}
+
+#[test]
 fn the_showcase_graph_imports_whole() {
     let showcase = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/showcase");
     let target = tempfile::tempdir().unwrap();
