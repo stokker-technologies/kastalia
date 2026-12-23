@@ -157,8 +157,8 @@ Editing these annotations changes only the block text and leaves the blob intact
 use the same format. The matching row's media type identifies a recording. A missing or generic type falls back to the file name extension.
 
 A named page can be filed under another through its `parent` page property, which
-`kastalia_domain::namespace` reads as a tree for All Pages, the path above a page's title and its
-Child Pages section. A page stores only its own name; `Graph::page_title` builds its title,
+`kastalia_domain::namespace` reads as a tree for All Pages, the toolbar's breadcrumb and a
+page's Child Pages section. A page stores only its own name; `Graph::page_title` builds its title,
 `Projects/Acme`, from the chain above it, and `Graph::find_page` and the index look pages up by that
 title. Opening a slash title creates the missing pages above it in one `ArrangePages` edit,
 `Workspace::rename_page` renames and moves, and `Workspace::arrange_namespaces` gives the pages of
