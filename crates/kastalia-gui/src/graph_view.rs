@@ -72,6 +72,9 @@ const MOST_LABELS: usize = 400;
 /// How far outside a circle the pointer still finds it.
 const GRAB: f32 = 5.;
 
+/// The side of the squares that sort what labels must not cover.
+const CELL: f32 = 64.;
+
 /// How many lines are stroked as one path.
 const BATCH: usize = 512;
 
@@ -79,11 +82,11 @@ const BATCH: usize = 512;
 /// circle is that many lines away.
 const STEPS: usize = 3;
 const HOP: Duration = Duration::from_millis(150);
-const GLOW: [f32; STEPS + 1] = [1., 0.48, 0.2, 0.09];
+const GLOW: [f32; STEPS + 1] = [1., 0.5, 0.26, 0.14];
 
 /// The length of a sheath's pieces and of the gaps between them.
-const PIECE: f32 = 15.;
-const GAP: f32 = 7.5;
+const PIECE: f32 = 20.;
+const GAP: f32 = 8.;
 
 /// The most pieces drawn at once: beyond them, as around a page everything links to, lines light up
 /// without a sheath.
@@ -98,6 +101,9 @@ const SHADES: usize = 24;
 
 /// A line's ends in the window.
 type Line = (Point<Pixels>, Point<Pixels>);
+
+/// A rectangle (left, top, right, bottom) from the canvas's corner.
+type Area = (f32, f32, f32, f32);
 
 /// A line the light runs along: where it starts from the canvas's corner, its direction, its length
 /// and the share of it that is lit.
@@ -121,6 +127,14 @@ pub(crate) struct GraphBoard {
 
     /// The layout's extent as last painted, to fit the view again when it changes.
     extent: Rc<Cell<(f32, f32, f32, f32)>>,
+}
+
+/// What circles and labels cover of the canvas, sorted into squares, so that a label's place is
+/// checked against its surroundings alone.
+struct Covered {
+    size: (f32, f32),
+    columns: usize,
+    cells: Vec<Vec<Area>>,
 }
 
 /// The light around the hovered circle.
@@ -160,6 +174,44 @@ impl GraphBoard {
         let mut view = self.view.get();
         (view.fitted, view.touched) = (false, false);
         self.view.set(view);
+    }
+}
+
+impl Covered {
+    fn new(size: (f32, f32)) -> Self {
+        let columns = (size.0 / CELL) as usize + 1;
+        let rows = (size.1 / CELL) as usize + 1;
+        Self {
+            size,
+            columns,
+            cells: vec![Vec::new(); columns * rows],
+        }
+    }
+
+    /// The squares `area` reaches into; what lies outside the canvas counts to those at its edge.
+    fn around(&self, area: Area) -> impl Iterator<Item = usize> + use<> {
+        let (columns, rows) = (self.columns, self.cells.len() / self.columns);
+        let square = |at: f32, count: usize| ((at / CELL).max(0.) as usize).min(count - 1);
+        let (left, right) = (square(area.0, columns), square(area.2, columns));
+        (square(area.1, rows)..=square(area.3, rows)).flat_map(move |row| (left..=right).map(move |column| row * columns + column))
+    }
+
+    fn add(&mut self, area: Area) {
+        for cell in self.around(area) {
+            self.cells[cell].push(area);
+        }
+    }
+
+    /// Whether nothing covers `area` and it lies inside the canvas.
+    fn is_free(&self, area: Area) -> bool {
+        self.crowding(area) == 0
+    }
+
+    /// How much is in the way of a label at `area`, the canvas's edge included.
+    fn crowding(&self, area: Area) -> usize {
+        let outside = area.0 < 0. || area.1 < 0. || area.2 > self.size.0 || area.3 > self.size.1;
+        let covers = |other: &&Area| area.0 < other.2 && area.2 > other.0 && area.1 < other.3 && area.3 > other.1;
+        usize::from(outside) + self.around(area).map(|cell| self.cells[cell].iter().filter(covers).count()).sum::<usize>()
     }
 }
 
@@ -595,6 +647,7 @@ fn paint(
         }
         let inside = |(x, y, r): (f32, f32, f32)| x + r >= 0. && y + r >= 0. && x - r <= width && y - r <= height;
         let mut circles = Vec::new();
+        let mut covered = Covered::new((width, height));
         for (index, node) in layout.nodes.iter().enumerate() {
             let place = places[index];
             if !inside(place) {
@@ -613,6 +666,7 @@ fn paint(
             }
             disc(r, colour(node.kind, &palette).opacity(0.28 + 0.72 * (bright * 1.5).min(1.)));
             circles.push((circle(r + GRAB), node.page));
+            covered.add((x - r, y - r, x + r, y + r));
         }
         // The Hovered Circle's Label Goes First, Then the Nearest Ones, Then Those With Most Lines. All
         // Find Their Places Before the Light Arrives, So None Moves as It Passes.
@@ -622,9 +676,9 @@ fn paint(
         }
         let scale = zoom(cx);
         let (text, line) = (LABEL_SIZE * scale, LABEL_LINE * scale);
-        let mut taken: Vec<(f32, f32, f32, f32)> = Vec::new();
+        let mut labels = 0;
         for index in order {
-            if taken.len() >= MOST_LABELS {
+            if labels >= MOST_LABELS {
                 break;
             }
             let (x, y, r) = places[index];
@@ -634,17 +688,16 @@ fn paint(
             let node = &layout.nodes[index];
             let whole = hovered == Some(index);
             let label = if whole { node.title.clone() } else { cut(&node.label) };
-            let top = y + r + LABEL_GAP;
-            // Labels Stay Inside the Canvas Sideways, Beside Circles at Its Edge.
-            let place = |width_of: f32| {
-                let left = (x - width_of / 2.).min(width - width_of - 4.).max(4.);
-                (left - 3., top, left + width_of + 3., top + line)
-            };
-            let clear = |spot: (f32, f32, f32, f32), taken: &[(f32, f32, f32, f32)]| {
-                !taken.iter().any(|other| spot.0 < other.2 && spot.2 > other.0 && spot.1 < other.3 && spot.3 > other.1)
+            // Below Its Circle, Else Above, Right or Left of It; Below and Above Stay Inside Sideways.
+            let spots_for = |wide: f32| {
+                let left = (x - wide / 2.).min(width - wide - 4.).max(4.) - 3.;
+                let (below, above, beside) = (y + r + LABEL_GAP, y - r - LABEL_GAP - line, y - line / 2.);
+                [(left, below), (left, above), (x + r + LABEL_GAP, beside), (x - r - LABEL_GAP - wide - 6., beside)]
+                    .map(|(left, top)| (left, top, left + wide + 6., top + line))
             };
             // A Guess at the Width Rules Out Most Labels of a Crowded Graph Before Any Is Shaped.
-            if !whole && !clear(place(label.chars().count() as f32 * text * 0.4), &taken) {
+            let guess = label.chars().count() as f32 * text * 0.4;
+            if !whole && !spots_for(guess).into_iter().any(|spot| covered.is_free(spot)) {
                 continue;
             }
             // The Hovered Page and Its Neighbours Read in Ink, Pages Further Away Fainter.
@@ -656,21 +709,25 @@ fn paint(
                     weight: if whole { FontWeight::MEDIUM } else { FontWeight::NORMAL },
                     ..font(sans_family())
                 },
-                color: ink.opacity(0.3 + 0.7 * (bright * 1.6).min(1.)),
+                color: ink.opacity(0.4 + 0.6 * (bright * 1.6).min(1.)),
                 background_color: None,
                 underline: None,
                 strikethrough: None,
             };
             let shaped = window.text_system().shape_line(label, px(text), &[run], None);
-            let spot = place(shaped.width.as_f32());
-            if !whole && !clear(spot, &taken) {
-                continue;
-            }
-            // A Label Sits on the Page Colour, So No Line Crosses Its Text.
+            let spots_shaped = spots_for(shaped.width.as_f32());
+            // The Hovered Page's Whole Title Always Shows, Where It Covers Least.
+            let found = match whole {
+                true => spots_shaped.into_iter().min_by_key(|spot| covered.crowding(*spot)),
+                false => spots_shaped.into_iter().find(|spot| covered.is_free(*spot)),
+            };
+            let Some(spot) = found else { continue };
+            // A Label Sits on the Page Colour, So No Line Crosses Its Text; Lit Lines Shine Through a Little.
             let plate = Bounds::new(to_window(spot.0, spot.1), size(px(spot.2 - spot.0), px(line)));
-            window.paint_quad(fill(plate, palette.ground.opacity(0.85)).corner_radii(px(2.)));
+            window.paint_quad(fill(plate, palette.ground.opacity(if light.is_some() { 0.7 } else { 0.85 })).corner_radii(px(4.)));
             shaped.paint(to_window(spot.0 + 3., spot.1), px(line), TextAlign::Left, None, window, cx).ok();
-            taken.push(spot);
+            covered.add(spot);
+            labels += 1;
             spots.push((plate, node.page));
         }
         spots.append(&mut circles);
@@ -694,7 +751,9 @@ fn paint_light(lit: &[Vec<LitLine>; STEPS], tone: Hsla, bounds: Bounds<Pixels>, 
                 if pieces >= MOST_PIECES {
                     break;
                 }
-                let piece = (at(start), at(end));
+                // Round Ends Reach Past Each Piece by Half Its Width, So It Is Drawn That Much Shorter.
+                let inset = ((2.5 + 5.5 * glow) / 2.).min((end - start) / 2. - 0.25).max(0.);
+                let piece = (at(start + inset), at(end - inset));
                 if seen.contains(&piece.0) {
                     shades[((glow * SHADES as f32).round() as usize).clamp(1, SHADES)].push(piece);
                     pieces += 1;
@@ -734,7 +793,7 @@ fn stroke(window: &mut Window, lines: &[Line], width: f32, line_cap: LineCap, ti
 #[cfg(test)]
 mod tests {
     // Named One by One: a Glob Would Bring In `gpui_kit::test` in Place of the Standard `#[test]`.
-    use super::{Field, Filter, GLOW, GraphFilter, LABEL_CHARS, Light, Route, cut, sheath};
+    use super::{Covered, Field, Filter, GLOW, GraphFilter, LABEL_CHARS, Light, Route, cut, sheath};
     use crate::app::tests::{act, open};
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{Hsla, Modifiers, Point, TestAppContext, VisualTestContext, px};
@@ -797,6 +856,16 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn labels_find_what_is_in_their_way() {
+        let mut covered = Covered::new((300., 200.));
+        covered.add((50., 50., 150., 70.));
+        assert!(covered.is_free((50., 71., 150., 90.)));
+        assert!(!covered.is_free((140., 60., 200., 80.)));
+        assert!(!covered.is_free((280., 100., 310., 120.)), "the canvas ends there");
+        assert!(covered.crowding((0., 0., 300., 200.)) >= 1);
+    }
+
+    #[::core::prelude::v1::test]
     fn light_runs_outwards_and_fades() {
         // A Chain of Four Lines, Hovered at Its Start, With the Light Halfway Along the Second.
         let light = Light {
@@ -814,11 +883,11 @@ mod tests {
         assert_eq!(rested.along(3, 4), None, "the last step lights no further line");
 
         let whole: Vec<_> = sheath(220., (1., 0.5), 1.).collect();
-        assert_eq!(whole.len(), 10);
+        assert_eq!(whole.len(), 8);
         assert!(whole.windows(2).all(|pair| pair[0].1 < pair[1].0 && pair[0].2 > pair[1].2), "{whole:?}");
-        assert!(whole[0].0 > 0. && whole[9].1 < 220.);
+        assert!(whole[0].0 > 0. && whole[7].1 < 220.);
         let half: Vec<_> = sheath(220., (1., 0.5), 0.5).collect();
-        assert!(half.len() == 5 && half[4].1 <= 110., "{half:?}");
+        assert!(half.len() == 4 && half[3].1 <= 110., "{half:?}");
         assert_eq!(sheath(4., (1., 0.5), 1.).count(), 0, "a line shorter than a gap has none");
     }
 
