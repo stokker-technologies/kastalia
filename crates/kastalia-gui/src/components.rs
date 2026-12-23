@@ -597,6 +597,7 @@ impl RenderOnce for Disclosure {
         let palette = Palette::get(cx);
         h_stack()
             .id(self.id)
+            .test_support()
             .gap_2()
             .cursor_pointer()
             .child(icon(if self.open { "chevron-down" } else { "chevron-right" }, palette.muted, 14.))
