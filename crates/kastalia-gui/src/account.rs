@@ -652,7 +652,7 @@ impl Outliner {
     }
 
     /// The graphs here that sync with the account.
-    fn account_graphs(&self, url: &str, account: &str) -> Vec<kastalia_registry::Graph> {
+    pub(crate) fn account_graphs(&self, url: &str, account: &str) -> Vec<kastalia_registry::Graph> {
         let syncs = |graph: &&kastalia_registry::Graph| graph.remotes.iter().any(|remote| remote.url == url && remote.account == account);
         self.registry.graphs.iter().filter(syncs).cloned().collect()
     }
@@ -948,7 +948,7 @@ mod tests {
                 this.registry.add_remote("Team", remote("old")).unwrap();
                 this.sync_servers(window, cx);
                 assert!(this.registry.server(URL, "old").unwrap().logged_out, "its place offers Log In");
-                this.forget_unreadable(URL, "new", window, cx);
+                assert_eq!(this.forget_unreadable(URL, "new", window, cx), 1);
             })
         });
         outliner.read_with(cx, |this, _| {

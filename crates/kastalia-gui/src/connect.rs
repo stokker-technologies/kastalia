@@ -69,6 +69,10 @@ pub(crate) struct ServerForm {
     pub(crate) busy: bool,
     pub(crate) error: Option<String>,
 
+    /// How many graphs here stopped syncing when the last login took the place of an account from an
+    /// older version.
+    pub(crate) unpublished: usize,
+
     /// The server account Publish to Server uploads to, by url and account id.
     pub(crate) publish_to: Option<(String, String)>,
 
@@ -150,6 +154,7 @@ impl ServerForm {
             graphs: Vec::new(),
             busy: false,
             error: None,
+            unpublished: 0,
             publish_to: None,
             facts: BTreeMap::new(),
             awaiting: BTreeSet::new(),
@@ -424,7 +429,7 @@ impl Outliner {
         if let Some(token) = earlier {
             self.end_sign_in(ServerAddress { url, token }, None);
         }
-        self.forget_unreadable(&session.url, &session.account, window, cx);
+        self.server.unpublished = self.forget_unreadable(&session.url, &session.account, window, cx);
         self.server.session = Some(session.clone());
         self.server.error = None;
         self.server_settings.chosen = Some(crate::server_settings::Shown::Account(session.url.clone(), session.account.clone()));
@@ -437,16 +442,23 @@ impl Outliner {
     }
 
     /// Forgets the accounts on `url`, other than `account`, whose keys an older version kept in a form
-    /// that opens nothing any more. Their graphs stay here, ready to be published again.
-    pub(crate) fn forget_unreadable(&mut self, url: &str, account: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// that opens nothing any more. Their graphs stay here, ready to be published again. How many
+    /// graphs that is.
+    pub(crate) fn forget_unreadable(&mut self, url: &str, account: &str, window: &mut Window, cx: &mut Context<Self>) -> usize {
         let others = self.registry.servers.iter().filter(|server| server.url == url && server.account != account);
-        let unreadable: Vec<String> = others
-            .map(|server| server.account.clone())
-            .filter(|other| self.secrets.get(&identity_key(url, other)).is_some() && self.stored_identity(url, other).is_none())
-            .collect();
+        let unreadable: Vec<String> = others.map(|server| server.account.clone()).filter(|other| self.is_unreadable(url, other)).collect();
+        let mut graphs = 0;
         for other in unreadable {
+            graphs += self.account_graphs(url, &other).len();
             self.forget_account(url, &other, window, cx);
         }
+        graphs
+    }
+
+    /// Whether an older version kept the keys of `account` in a form that opens nothing any more, so
+    /// the person needs a new account there.
+    pub(crate) fn is_unreadable(&self, url: &str, account: &str) -> bool {
+        self.secrets.get(&identity_key(url, account)).is_some() && self.stored_identity(url, account).is_none()
     }
 
     /// Ends the sign-in `address` holds, of `device` when it is known, without waiting for the
