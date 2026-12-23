@@ -650,8 +650,9 @@ order and report skipped files. The extension determines the type, so Ogg and M4
 audio and MP4 as video. With nothing loaded, `/timestamp` writes `#time()` with the caret inside the parentheses.
 
 Graphs are registered in `graphs.toml` in the config directory, in `kastalia-registry`: each has a
-name, its database path and a list of server accounts in `[[graph.remote]]`. One graph
-is the default opened on start. Each graph is a folder of its own: `graph.db` with its journal
+name, its database path and a list of server accounts in `[[graph.remote]]`. The app
+reopens the graph last opened, kept in `settings.toml`. One graph is the default: commands use it when
+none is named, and the app opens it when the last one is gone. Each graph is a folder of its own: `graph.db` with its journal
 files, `files` for attachments, and its migration backups. New graphs go in the Graph Library
 (`<data>/graphs` unless Settings names another folder). At start, before any graph opens, a loose
 graph left in the data folder (`graph.db` with `graph.files`) moves into `graphs/default`: its
