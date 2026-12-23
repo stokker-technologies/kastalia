@@ -3040,6 +3040,8 @@ pub(crate) mod tests {
         use gpui_kit::component::WindowExt as _;
         use gpui_kit::test::TestEventExt as _;
         let (window, outliner) = open(cx);
+        // Only an Active Window Tells a Field That It Lost the Focus.
+        act(window, cx, |window, _| window.activate_window());
         let first = outliner.update(cx, |this, _| {
             let today = this.workspace.today().unwrap();
             this.workspace.read(|graph| graph.node(today).unwrap().children[0])
