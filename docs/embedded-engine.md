@@ -18,7 +18,7 @@ server.
   thread it does today. There is no socket, no serialization and no task hop between a keystroke
   and the repaint. Sync and fan-out run on background tasks that observe
   committed changes, so they can never slow typing down, and benchmarks gate that.
-- **Any desktop can host.** "Share From This PC" makes the app one relay for that graph and
+- **Any desktop can host.** "Share From This Device" makes the app one relay for that graph and
   exposes the same sync API that `kastalia-server` serves, to peers only. Others join with an
   invite and get a remote graph in their library, with a full local replica.
 - **Peers connect by key, not by address.** The transport is iroh (QUIC, MIT or Apache-2.0,
@@ -73,7 +73,7 @@ Speed is the product, so the embedded design has to cost nothing on the paths pe
 
 ### Sharing and Joining
 
-1. The owner chooses "Share From This PC" on a local graph. The app becomes the graph's host:
+1. The owner chooses "Share From This Device" on a local graph. The app becomes the graph's host:
    its iroh endpoint starts (if it is not already running for another hosted graph), the graph
    gets a local receipt log for the history it serves.
 2. The owner creates an invite with a role (viewer or editor), an expiry and a number of uses:
@@ -187,7 +187,7 @@ The desktop code is being written in the MVP thread, so these are its changes to
 3. Sync with every link in the registry's list, where today only the first one syncs.
 4. Instance settings move behind the engine as described under Settings: the `library` key leaves
    `settings.toml` for `config.toml`, the registry becomes engine state, and the Settings dialog
-   gains a Sharing page (relays, whether this PC may host) backed by the engine.
+   gains a Sharing page (relays, whether this device may host) backed by the engine.
 
 Every graph change remains an `Edit` committed through the workspace.
 See the [sync rollout](sync.md#phased-plan) for storage and protocol changes.
@@ -197,7 +197,7 @@ See the [sync rollout](sync.md#phased-plan) for storage and protocol changes.
 The engine follows one host. Field versions and ordered tree moves decide conflicts. The desktop runs a server through an iroh tunnel.
 Schema 5 removed the graph's peer and invite tables. The server checks account roles.
 
-- **App.** File > Join Shared Graph…, the Share dialog's Share From This PC (people, roles,
+- **App.** File > Join Shared Graph…, the Share dialog's Share From This Device (people, roles,
   invites, revoke, Stop Sharing), a status line in the top bar ("Shared · 2 Others Here",
   "Waiting for Dana's PC"), and peers' cursors through the agents' presence. The device key is
   `device.key` in the app's data folder.

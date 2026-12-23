@@ -121,7 +121,7 @@ impl Outliner {
         let star = graph.name.clone();
         let (open, remove, disconnect, rename) = (graph.name.clone(), graph.name.clone(), graph.name.clone(), graph.name.clone());
         let where_ = if graph.remotes.is_empty() {
-            "Local only".to_owned()
+            "On this device".to_owned()
         } else {
             graph
                 .remotes

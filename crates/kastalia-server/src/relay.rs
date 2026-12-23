@@ -59,7 +59,7 @@ pub(crate) struct Relays {
     shared: Arc<Shared>,
 }
 
-/// The sync service the server answers: the host service for graphs shared from this PC, the
+/// The sync service the server answers: the host service for graphs shared from this device, the
 /// relay for every other graph.
 #[derive(Clone)]
 pub(crate) struct SyncRouter {
@@ -469,7 +469,7 @@ impl SyncRouter {
         Routes::new(SyncServiceServer::new(self.clone()).max_decoding_message_size(MAX_MESSAGE).max_encoding_message_size(MAX_MESSAGE))
     }
 
-    /// Whether the graph is one this PC shares from the app, rather than one the server relays.
+    /// Whether the graph is one this device shares from the app, rather than one the server relays.
     fn hosts(&self, graph: &str) -> bool {
         NodeId::parse(graph).is_some_and(|id| self.host.is_shared(id)) && !self.relays.relays(graph)
     }

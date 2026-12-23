@@ -28,7 +28,7 @@ graph open, tools answer that none is. Their calls queue on the app like any SDK
 first write still asks the person (see [Asking the Person](#asking-the-person)). The endpoint
 refuses requests without a paired agent's token, requests that name a host other than a loopback
 one (DNS rebinding) and requests with a browser `Origin`. The token matters even on loopback: Share
-from This PC opens a tunnel to the same server, and calls through it arrive from loopback too.
+From This Device opens a tunnel to the same server, and calls through it arrive from loopback too.
 
 `kastalia_mcp::AgentRoutes` is the route itself, behind a `Gate` that admits tokens and names the
 graph; `kastalia-server` mounts it with `Server::pair_agent`, `unpair_agent`, `paired_agents`,

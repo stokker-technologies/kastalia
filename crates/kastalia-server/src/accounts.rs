@@ -285,9 +285,15 @@ impl AccountService for Accounts {
         let session = session(&request)?;
         let request = request.into_inner();
         let after = cursor(&request.page_token)?;
-        let after = after.as_ref().map(|(name, id)| (name.as_str(), id.as_str()));
         let limit = page_size(request.page_size);
-        let mut graphs = self.server.control().graphs(Some(&session.account.id), after, limit + 1).map_err(internal)?;
+        let server = self.server.clone();
+        let mut graphs = tokio::task::spawn_blocking(move || {
+            let after = after.as_ref().map(|(name, id)| (name.as_str(), id.as_str()));
+            server.graphs(&session.account.id, after, limit + 1)
+        })
+        .await
+        .map_err(internal)?
+        .map_err(internal)?;
         let next_page_token = next_page(&mut graphs, limit, |(graph, _)| (graph.name.clone(), graph.id.clone()));
         Ok(Response::new(pb::ListGraphsResponse {
             graphs: graphs.iter().map(|(graph, role)| graph_to_pb(graph, *role)).collect(),

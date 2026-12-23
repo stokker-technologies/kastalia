@@ -169,6 +169,14 @@ impl Store {
         Self::load(connection, OpenOutcome::Current, false).map(|(store, _)| store)
     }
 
+    /// The id of the graph in the database at `path`, read without loading the graph. It works beside
+    /// a writer and at any schema version.
+    pub fn id_at(path: impl AsRef<Path>) -> Result<NodeId> {
+        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        connection.busy_timeout(std::time::Duration::from_secs(5))?;
+        parse_id(&connection.query_row("SELECT value FROM meta WHERE key = 'graph_id'", [], |row| row.get::<_, String>(0))?)
+    }
+
     fn with(mut connection: Connection, indexed: bool) -> Result<(Self, Index)> {
         let outcome = schema::migrate(&mut connection)?;
         claim_device(&connection)?;

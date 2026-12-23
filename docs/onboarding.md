@@ -4,7 +4,7 @@ Status: design. Nothing here is built yet. [server.md](server.md) describes toda
 setup codes, invites and pairing codes; [server-deployment.md](server-deployment.md) the
 `/.well-known/kastalia` discovery and the planned OIDC sign-in; [sync.md](sync.md) multi-server
 sync and the end-to-end encryption reserved in its phases 4 and 5;
-[embedded-engine.md](embedded-engine.md) Share from This PC. This document decides what a person
+[embedded-engine.md](embedded-engine.md) Share From This Device. This document decides what a person
 sees from first launch to everyday use: the Welcome screen, signing in to a server, the one-time
 recovery step for encryption keys, approving new devices, running a private device network, and
 the Security page with biometric unlock and app lock. The cryptography itself (key types,
@@ -176,10 +176,10 @@ it could read, and refuses its future uploads.
 A person who wants no cloud has two shapes, and can combine them:
 
 - **A home hub.** Every app already runs the embedded server. The always-on PC chooses Share from
-  This PC, and the person's other devices pair with it through Pair Another Device (pairing code
+  This Device, and the person's other devices pair with it through Pair Another Device (pairing code
   or the approval above). iroh connects them directly on the LAN and through hole punching or a
   relay elsewhere, so no ports are opened. The catch is availability: a laptop only catches up
-  while the hub is on. The app says so on the hub ("Your other devices sync while this PC is on").
+  while the hub is on. The app says so on the hub ("Your other devices sync while this device is on").
 - **A small always-on server.** The public `kastalia-server` image on a VPS, a NAS (Synology,
   Unraid, TrueNAS apps) or a Raspberry Pi. Same flow as any server: paste its address, sign in
   with a setup code, an invite or the server's own OIDC, done. This is the reliable version of the

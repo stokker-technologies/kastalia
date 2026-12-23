@@ -28,7 +28,7 @@ use tokio::sync::oneshot;
 use kastalia_engine::model::{NodeId, Position};
 use kastalia_engine::sync::{Identity, Replica, ReplicaOptions, Role, Status, follow_state, join_server, publishable_at, set_follow_state};
 use kastalia_engine::{Access, Graph, Host, Outcome};
-use kastalia_server::{Config, Server};
+use kastalia_server::{Config, LibraryGraph, Server};
 
 mod keys;
 mod relay;
@@ -740,6 +740,62 @@ async fn a_graph_shared_from_the_apps_server_syncs_through_a_tunnel_with_a_share
     let refused =
         join_server(&ServerAddress { url, token: ana.token }, id, &tempfile::tempdir().unwrap().path().join("Notes"), ana_keys).await;
     assert!(refused.is_err(), "nobody reaches a graph its host stopped sharing");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_app_calls_its_own_server_as_it_calls_any_other() {
+    let data = tempfile::tempdir().unwrap();
+    let config = Config {
+        open_graphs: false,
+        ..Config::local(data.path())
+    };
+    let server = tokio::task::spawn_blocking(move || Server::open(config)).await.unwrap().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let serving = server.clone();
+    tokio::spawn(async move { serving.serve_on(listener, std::future::pending()).await.unwrap() });
+
+    // Signed In, the App Is the Person Whose Device It Is, and No Device on Their List.
+    let token = server.sign_in_app();
+    let owner = server.local_owner("Dana").unwrap();
+    let mut client = accounts(&url, &token);
+    let me = client.who_am_i(pb::WhoAmIRequest {}).await.unwrap().into_inner().account.unwrap();
+    assert_eq!((me.id.as_str(), me.name.as_str(), me.owner), (owner.id.as_str(), "Dana", true));
+    assert!(client.list_devices(pb::ListDevicesRequest::default()).await.unwrap().into_inner().devices.is_empty());
+
+    // The Graphs on the Device Are Listed Where They Are, a Page at a Time, by Name.
+    let library = tempfile::tempdir().unwrap();
+    let folder = library.path().to_owned();
+    let (mut graphs, ids) = tokio::task::spawn_blocking(move || {
+        let made = ["Work", "Notes"].map(|name| {
+            let graph = Graph::create(folder.join(name)).unwrap();
+            let database = graph.path().unwrap().to_owned();
+            (LibraryGraph { name: name.into(), database }, graph.id().to_string())
+        });
+        made.into_iter().unzip::<_, _, Vec<_>, Vec<_>>()
+    })
+    .await
+    .unwrap();
+    graphs.push(LibraryGraph {
+        name: "Gone".into(),
+        database: library.path().join("Gone").join("graph.db"),
+    });
+    server.set_library(graphs);
+    let first = client.list_graphs(pb::ListGraphsRequest { page_size: 1, page_token: String::new() }).await.unwrap().into_inner();
+    let request = pb::ListGraphsRequest {
+        page_size: 1,
+        page_token: first.next_page_token.clone(),
+    };
+    let second = client.list_graphs(request).await.unwrap().into_inner();
+    let listed: Vec<_> = first.graphs.iter().chain(&second.graphs).map(|graph| (graph.name.as_str(), graph.id.as_str())).collect();
+    assert_eq!(listed, [("Notes", ids[1].as_str()), ("Work", ids[0].as_str())]);
+    assert!(second.next_page_token.is_empty(), "a graph whose file is gone is not listed");
+    assert!(!library.path().join("Gone").exists(), "listing makes no file");
+
+    // Signing In Again Ends the Token Before It, and a Guess Is Nobody.
+    let again = server.sign_in_app();
+    assert_eq!(client.who_am_i(pb::WhoAmIRequest {}).await.unwrap_err().code(), tonic::Code::Unauthenticated);
+    assert!(accounts(&url, &again).who_am_i(pb::WhoAmIRequest {}).await.is_ok());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
