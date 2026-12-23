@@ -23,9 +23,9 @@
 // The first word picks the view (`table` with its columns, `list` or `tasks`). Then, in any order,
 // `from` names where results come from (`#tag`, `[[page]]`, `journals`, `pages`, `blocks`, joined
 // with `and`, `or`, `not` and parentheses), `where` filters them, `group by`, `sort` and `limit`
-// shape them. Fields are property keys plus `title`, `page`, `created`, `updated`, `tags` and `kind`.
-// Dates are `YYYY-MM-DD` or relative to today: `today`, `yesterday`, `tomorrow`, `this-week`,
-// `last-month`, …, moved with `+ 7d`, `- 2w`, `+ 1m` or `+ 1y`. `//` starts a comment.
+// shape them. Fields are property keys plus `title`, `page`, `created`, `updated`, `tags`, `kind`
+// and `namespace`, which holds for a page and everything filed under it. Dates are
+// `YYYY-MM-DD` or relative to today: `today`, `yesterday`, `tomorrow`, `this-week`, `last-month`, …, moved with `+ 7d`, `- 2w`, `+ 1m` or `+ 1y`. `//` starts a comment.
 //
 // Parsing never gives up: a clause it cannot read becomes a [`Problem`] on its own span and the rest
 // of the query still runs, so a typo underlines one line instead of blanking the results. This
@@ -80,7 +80,7 @@ const ANCHORS: [&str; 14] = [
 ];
 
 /// The fields every node has, whatever its properties.
-pub const BUILT_IN: [&str; 7] = ["title", "page", "created", "updated", "tags", "kind", "text"];
+pub const BUILT_IN: [&str; 8] = ["title", "page", "namespace", "created", "updated", "tags", "kind", "text"];
 
 /* === Macros === */
 
@@ -222,6 +222,8 @@ pub enum Field {
     Title,
     /// The page a block is on, or a page itself.
     Page,
+    /// The page a node's page is filed under; compared, that page and everything under it.
+    Namespace,
     Created,
     Updated,
     Tags,
@@ -361,6 +363,7 @@ impl Field {
         match word.to_ascii_lowercase().as_str() {
             "title" | "text" | "name" => Self::Title,
             "page" => Self::Page,
+            "namespace" => Self::Namespace,
             "created" | "created-at" => Self::Created,
             "updated" | "updated-at" => Self::Updated,
             "tags" | "tag" => Self::Tags,
@@ -374,6 +377,7 @@ impl Field {
         match self {
             Self::Title => "title",
             Self::Page => "page",
+            Self::Namespace => "namespace",
             Self::Created => "created",
             Self::Updated => "updated",
             Self::Tags => "tags",
@@ -405,7 +409,7 @@ impl Statement {
         }
         let mut fields = vec![Field::Title, Field::Page];
         let mut add = |field: &Field| {
-            if !fields.contains(field) && !matches!(field, Field::Tags | Field::Kind) {
+            if !fields.contains(field) && !matches!(field, Field::Tags | Field::Kind | Field::Namespace) {
                 fields.push(field.clone());
             }
         };
@@ -1067,6 +1071,28 @@ pub fn filter(text: &str) -> Parsed {
     parser.parse()
 }
 
+/// The filter line `line` with `term` added, so that both must hold: beside the terms it has, or as
+/// a `where` clause of its own after an `or` or another clause, which `term` would else join.
+pub fn narrow(line: &str, term: &str) -> String {
+    let line = line.trim();
+    if line.is_empty() {
+        return term.to_owned();
+    }
+    let tokens = tokens(line);
+    let word = |token: &Token| (token.kind == TokenKind::Word).then(|| line[token.span.clone()].to_ascii_lowercase());
+    let clauses = tokens.first().and_then(word).is_some_and(|first| VIEWS.contains(&first.as_str()))
+        || tokens.iter().filter_map(word).any(|word| word == "or" || CLAUSES.contains(&word.as_str()));
+    format!("{line}{} {term}", if clauses { " where" } else { "" })
+}
+
+/// A page title as a value of the language: `[[Title]]`, or quoted when the title holds `]]`.
+pub fn page_value(title: &str) -> String {
+    match title.contains("]]") {
+        true => format!("\"{}\"", title.replace('\\', "\\\\").replace('"', "\\\"")),
+        false => format!("[[{title}]]"),
+    }
+}
+
 /// Splits a query's text into tokens, comments included, covering every non-space character.
 pub fn tokens(text: &str) -> Vec<Token> {
     let mut out = Vec::new();
@@ -1630,6 +1656,25 @@ mod tests {
         assert!(matches!(&filter("Page 0999").statement.filter, Some(Expr::And(terms)) if terms[1] == Expr::Contains("0999".into())));
         let either = filter("status in (todo, doing) or #urgent");
         assert!(matches!(either.statement.filter, Some(Expr::Or(_))), "{:?}", either.statement.filter);
+    }
+
+    #[test]
+    fn a_term_added_to_a_filter_line_must_hold_too() {
+        let hide = format!("not namespace = {}", page_value("Projects/Acme"));
+        assert_eq!(narrow("  ", &hide), "not namespace = [[Projects/Acme]]");
+        assert_eq!(narrow("#book dune", &hide), "#book dune not namespace = [[Projects/Acme]]");
+        for line in ["#book dune", "#book or #film", "#book sort title", "from #book", "list", "#book or #film where not #seen"] {
+            let parsed = filter(&narrow(line, &hide));
+            assert!(parsed.problems.is_empty(), "{line}: {:?}", parsed.problems);
+            let last = match parsed.statement.filter {
+                Some(Expr::And(terms)) => terms.last().cloned(),
+                only => only,
+            };
+            let Some(Expr::Not(inner)) = last else { panic!("{line}: {last:?}") };
+            assert!(matches!(*inner, Expr::Compare { ref field, op: Op::Eq, .. } if field.value == Field::Namespace), "{line}");
+        }
+        let odd = filter(&format!("page = {}", page_value("a \"b\" [[c]]")));
+        assert!(matches!(&odd.statement.filter, Some(Expr::Compare { value: Value::Text(title), .. }) if title == "a \"b\" [[c]]"));
     }
 
     #[test]
