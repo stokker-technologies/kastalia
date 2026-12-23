@@ -1361,7 +1361,6 @@ pub fn v_stack() -> Div {
 
 /* === Private Functions === */
 
-/// The shared shape of clickable rows.
 /// The toolbar over a PDF or a book: the contents button, the title and the controls on one row, which
 /// go under the title only where the pane is too narrow for both.
 pub(crate) fn reader_toolbar(contents: ToolButton, title: impl Into<SharedString>, controls: Vec<AnyElement>) -> Div {
@@ -1412,6 +1411,7 @@ fn is_namespaced(title: &str) -> bool {
     title.contains(kastalia_domain::namespace::DIVIDER)
 }
 
+/// The shared shape of clickable rows.
 fn row(id: ElementId, palette: &Palette, active: bool) -> Stateful<Div> {
     let palette = *palette;
     h_stack()
