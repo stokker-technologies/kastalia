@@ -19,7 +19,7 @@ Kastalia is twenty-eight crates with dependencies pointing down the list, plus t
 | `kastalia-math` | Typesetting `$math$` formulas with Typst into cached coverage masks, with the bundled New Computer Modern Math font |
 | `kastalia-ink` | ```` ```drawing ```` blocks and image annotations: the stroke, shape and text box format, pressure-aware outlines, text layout, erasing, PNG and SVG |
 | `kastalia-export` | Writing a page as a Typst document and exporting it to PDF or PDF/A-2b with bundled fonts |
-| `kastalia-registry` | The graph list and graph folders: names, paths, the default graph, optional remotes with secrets in the system keychain, moving and trashing graphs |
+| `kastalia-registry` | The graph list and graph folders: names, paths, the default graph, optional remotes with secrets in the system keychain, moving and trashing graphs, and the servers the organization's policy allows |
 | `kastalia-runtime` | The `Workspace`, which composes Harmos managed state with the store and the blob store |
 | `kastalia-diagram` | D2 diagrams for ```` ```d2 ```` blocks: drawn to themed SVG in a worker process, cached, and turned into images |
 | `kastalia-import` | Readers for other outliners' graphs, starting with Logseq DB graphs, and the neutral outline they read into |
@@ -28,7 +28,7 @@ Kastalia is twenty-eight crates with dependencies pointing down the list, plus t
 | `kastalia-plugins` | Plugin manifests and, with the optional `runtime` feature, local packages, device grants and Harmos guests ([plugins](plugins.md)) |
 | `kastalia-server` | The sync server: accounts signed in with one-time codes, device tokens, and graphs hosted per account over gRPC and gRPC-Web ([server.md](server.md)) |
 | `kastalia-mcp` | MCP tools and page resources for agents, as a client of the graph service: stdio and streamable HTTP servers, and `AgentRoutes`, the `/mcp` route the app's embedded server mounts with a token per agent |
-| `kastalia-cli` | The `kastalia` command line: `serve`, `mcp`, `export`, `import` and `graphs`, and finding the graph a command names ([Command Line](cli.md)) |
+| `kastalia-cli` | The `kastalia` command line: `serve`, `mcp`, `export`, `import` and `graphs`, and finding the graph a command names, on this device or on a server it is signed in to ([Command Line](cli.md)) |
 | `kastalia-update` | Self-update: the signed release feed, minisign checks while downloading, telling installs apart and replacing the app in place ([Updates](updates.md)) |
 | `kastalia-update-helper` | The separate executable that applies an update |
 | `kastalia-gui` | The `kastalia` binary: GPUI views, themes and settings, and no graph state of its own |

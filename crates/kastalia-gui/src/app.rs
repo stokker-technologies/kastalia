@@ -860,9 +860,20 @@ impl Outliner {
     /// only until the app quits.
     pub(crate) fn save_registry(&mut self) {
         let Some(dir) = &self.config_dir else { return };
-        if let Err(error) = crate::registry::save(&self.registry, dir) {
+        if let Err(error) = crate::registry::save(&mut self.registry, dir) {
             self.status =
                 Some(format!("Cannot save the graph list; this change is lost when {} quits: {error}", crate::pack::label()).into());
+        }
+    }
+
+    /// Takes in graphs a command added to the list while the app runs, such as one that
+    /// `kastalia export` downloaded.
+    pub(crate) fn adopt_graphs(&mut self) {
+        let Some(dir) = &self.config_dir else { return };
+        match self.registry.adopt(&dir.join(kastalia_registry::FILE)) {
+            Ok(true) => self.save_registry(),
+            Ok(false) => {}
+            Err(error) => tracing::warn!(%error, "cannot read the graph list"),
         }
     }
 
@@ -1689,6 +1700,9 @@ impl Outliner {
     }
 
     pub(crate) fn navigate(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
+        if route == Route::Graphs {
+            self.adopt_graphs();
+        }
         if route != self.route {
             self.back.push(self.route);
             if self.back.len() > HISTORY {

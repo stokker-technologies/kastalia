@@ -347,7 +347,7 @@ fn database(target: Option<kastalia_cli::Target>) -> (PathBuf, String, Option<Ve
         Ok(graph) => {
             let graph = graph.clone();
             registry.default = Some(graph.name.clone());
-            let _ = registry::save(&registry, &config);
+            let _ = registry::save(&mut registry, &config);
             (graph.path, graph.name, Some(graph.remotes))
         }
         Err(error) => {

@@ -2,7 +2,8 @@
 
 An organization that deploys Kastalia needs some rules enforced: which plugins may run, which
 servers graphs may sync with, and which settings people may not change. Kastalia reads the machine
-policy once at launch. Restart the app after changing it.
+policy once at launch. Restart the app after changing it. The [command line](cli.md) obeys the same
+file: its commands reach only the allowed servers.
 
 ## Who Decides What
 

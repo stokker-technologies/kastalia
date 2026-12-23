@@ -120,6 +120,12 @@ impl Secrets for Session {
 
 /* === Public Functions === */
 
+/// The keychain entry that holds this device's account and device keys for `account` on the server
+/// at `url`.
+pub fn identity_key(url: &str, account: &str) -> String {
+    format!("identity|{url}|{account}")
+}
+
 /* === Private Functions === */
 
 /* === Tests === */

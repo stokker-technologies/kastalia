@@ -27,6 +27,7 @@ mod mcp;
 #[cfg(windows)]
 mod path;
 mod serve;
+mod servers;
 mod target;
 
 /* === Re-Exports === */
@@ -49,6 +50,7 @@ use clap::{Args, Parser, Subcommand};
 /* === Constants === */
 
 const GRAPHS: &str = "GRAPH is a graph's name in the app, its folder, or its graph.db. Left out, it is the default graph.
+`export` and `serve` also take the name of a graph on a server this device is signed in to.
 Write ./name for a folder that shares its name with a command.";
 
 /* === Structs === */
@@ -181,7 +183,12 @@ mod tests {
     fn export_needs_a_graph_and_an_output() {
         assert!(parse(&["export", "notes", "notes.pdf"]).is_ok());
         assert!(parse(&["export", "notes", "out", "--page", "Plans", "--page", "Ideas", "--no-child-pages", "--format", "pdf-a"]).is_ok());
-        for arguments in [&["export", "notes"][..], &["export", "notes", "out", "--no-child-pages"]] {
+        assert!(parse(&["export", "notes", "notes.pdf", "--server", "sync.example.com", "--delete-copy"]).is_ok());
+        for arguments in [
+            &["export", "notes"][..],
+            &["export", "notes", "out", "--no-child-pages"],
+            &["export", "notes", "out", "--no-sync", "--server", "sync.example.com"],
+        ] {
             assert!(parse(arguments).is_err(), "{arguments:?}");
         }
     }

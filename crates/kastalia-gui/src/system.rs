@@ -99,28 +99,7 @@ pub fn open(path: &Path) -> Opening {
 /// The user's Downloads folder.
 #[cfg(windows)]
 pub fn downloads() -> PathBuf {
-    known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Downloads).unwrap_or_else(|| home().join("Downloads"))
-}
-
-/// Resolve a Windows shell folder independently of the caller's environment.
-#[cfg(windows)]
-pub(crate) fn known_folder(folder: &windows_sys::core::GUID) -> Option<PathBuf> {
-    use std::os::windows::ffi::OsStringExt;
-    use windows_sys::Win32::System::Com::CoTaskMemFree;
-    use windows_sys::Win32::UI::Shell::SHGetKnownFolderPath;
-    let mut raw: *mut u16 = std::ptr::null_mut();
-    // SAFETY: The Folder Id Is a Static GUID and `raw` Receives a Shell-Allocated, NUL-Terminated
-    // String, Read Up to Its NUL and Then Freed With CoTaskMemFree, as the Function Documents.
-    #[allow(unsafe_code)]
-    unsafe {
-        let result = SHGetKnownFolderPath(folder, 0, std::ptr::null_mut(), &mut raw);
-        let path = (result >= 0 && !raw.is_null()).then(|| {
-            let length = (0..).take_while(|index| *raw.add(*index) != 0).count();
-            PathBuf::from(std::ffi::OsString::from_wide(std::slice::from_raw_parts(raw, length)))
-        });
-        CoTaskMemFree(raw.cast());
-        path
-    }
+    kastalia_registry::known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Downloads).unwrap_or_else(|| home().join("Downloads"))
 }
 
 /// The user's Downloads folder.

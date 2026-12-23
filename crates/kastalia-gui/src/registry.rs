@@ -50,9 +50,11 @@ pub fn load(config: &Path) -> Registry {
     }
 }
 
-/// Writes the graph list. A failure is logged and returned; the list in memory stays usable.
-pub fn save(registry: &Registry, config: &Path) -> kastalia_registry::Result<()> {
-    let saved = registry.save(&config.join(FILE));
+/// Writes the graph list, with the graphs other programs added to it meanwhile. A failure is logged
+/// and returned; the list in memory stays usable.
+pub fn save(registry: &mut Registry, config: &Path) -> kastalia_registry::Result<()> {
+    let path = config.join(FILE);
+    let saved = registry.adopt(&path).and_then(|_| registry.save(&path));
     if let Err(error) = &saved {
         tracing::warn!(%error, "cannot save the graph list");
     }

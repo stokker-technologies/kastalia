@@ -17,21 +17,19 @@
 /* === Imports === */
 
 // Standard Library Imports
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::OnceLock;
 
 // Third Party Imports
 use gpui_kit::{App, Global};
 use kastalia_plugins::PackageRule;
+use kastalia_registry::policy::{Servers, location, web_host};
 use serde::Deserialize;
-use tonic::transport::Uri;
 
 // Local Imports
 use crate::settings::Settings;
 
 /* === Constants === */
-
-const SERVER_DENIED: &str = "Your organization does not allow connections to this server.";
 
 /* === Macros === */
 
@@ -64,13 +62,6 @@ struct Plugins {
     block: Vec<PackageRule>,
     install: Option<bool>,
     developer_mode: Option<bool>,
-}
-
-#[derive(Clone, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct Servers {
-    allow: Option<Vec<String>>,
-    share_from_this_pc: Option<bool>,
 }
 
 #[derive(Clone, Default, Deserialize)]
@@ -117,7 +108,7 @@ impl Policy {
                 let mut policy = Self::default();
                 policy.rules.plugins.allow = Some(Vec::new());
                 policy.rules.plugins.install = Some(false);
-                policy.rules.servers.allow = Some(Vec::new());
+                policy.rules.servers = Servers::none();
                 tracing::warn!(%error, path = %path.display(), "cannot load organization policy");
                 policy.notice = Some(format!(
                     "Cannot load organization policy from {}. Plugins and server connections are blocked. {error}",
@@ -130,12 +121,7 @@ impl Policy {
 
     fn parse(source: &str) -> Result<Self, String> {
         let mut rules: Rules = toml::from_str(source).map_err(|error| error.to_string())?;
-        for host in rules.servers.allow.iter_mut().flatten() {
-            host.make_ascii_lowercase();
-            if !valid_host(host.strip_prefix("*.").unwrap_or(host)) {
-                return Err(format!("Invalid server host {host}"));
-            }
-        }
+        rules.servers.normalize()?;
         let settings = &mut rules.settings;
         if settings.get("plugin_developer_mode").is_some_and(|value| value.as_bool() != Some(false)) {
             return Err("A policy cannot turn on Developer Mode.".into());
@@ -211,13 +197,7 @@ impl Policy {
     }
 
     pub(crate) fn server(&self, url: &str) -> Result<(), String> {
-        let Some(allowed) = &self.rules.servers.allow else { return Ok(()) };
-        if let Some(host) = web_host(url)
-            && allowed.iter().any(|pattern| matches_host(pattern, &host))
-        {
-            return Ok(());
-        }
-        Err(SERVER_DENIED.into())
+        self.rules.servers.check(url)
     }
 
     pub(crate) fn share(&self) -> Result<(), String> {
@@ -260,50 +240,6 @@ pub(crate) fn install(cx: &mut App) {
 }
 
 /* === Private Functions === */
-
-fn location() -> PathBuf {
-    #[cfg(debug_assertions)]
-    if let Some(path) = std::env::var_os("KASTALIA_POLICY") {
-        return path.into();
-    }
-    #[cfg(windows)]
-    let folder = crate::system::known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_ProgramData)
-        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
-        .join("Kastalia");
-    #[cfg(target_os = "macos")]
-    let folder = PathBuf::from("/Library/Application Support/Kastalia");
-    #[cfg(not(any(windows, target_os = "macos")))]
-    let folder = PathBuf::from("/etc/kastalia");
-    folder.join("policy.toml")
-}
-
-fn valid_host(host: &str) -> bool {
-    host.len() <= 253
-        && host.split('.').all(|label| {
-            !label.is_empty()
-                && label.len() <= 63
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-                && label.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        })
-}
-
-/// Parse the same URI as the transport. A tunnel address has no web host.
-fn web_host(url: &str) -> Option<String> {
-    let uri = url.parse::<Uri>().ok()?;
-    if !matches!(uri.scheme_str(), Some("http" | "https")) || uri.authority()?.as_str().contains('@') {
-        return None;
-    }
-    let host = uri.host()?.trim_end_matches('.').to_ascii_lowercase();
-    (valid_host(&host) || host.parse::<std::net::Ipv6Addr>().is_ok()).then_some(host)
-}
-
-fn matches_host(pattern: &str, host: &str) -> bool {
-    match pattern.strip_prefix('*') {
-        Some(suffix) => host.len() > suffix.len() && host.ends_with(suffix),
-        None => host == pattern,
-    }
-}
 
 /// The personal preferences, separate from recent graphs, approval records and other bookkeeping.
 /// Use each field's settings.toml type for validation and the same list to restore it on save.
