@@ -212,18 +212,15 @@ impl Outliner {
         let palette = self.palette;
         let shown = self.workspace.read(|graph| {
             let node = graph.node(page)?;
-            // The Parent Shows as the Path Above the Title; Description, Tags and Attributes Under It.
+            // The Pages Above It Show in the Toolbar's Breadcrumb; Description, Tags and Attributes Under the Title.
             let properties: Vec<(String, String)> = crate::page_settings::attributes(node)
                 .into_iter()
                 .map(|(key, property)| (key, crate::page_settings::shown_value(graph, &property)))
                 .collect();
             let aliases = kastalia_domain::alias::aliases(node);
-            let mut path = graph.page_path(page);
-            path.pop();
             let description = node.properties.get(metadata::DESCRIPTION).map(|property| property.value.clone());
             Some((
                 kastalia_domain::namespace::display(&graph.short_title(page)),
-                path,
                 description,
                 metadata::tags(node),
                 properties,
@@ -231,14 +228,13 @@ impl Outliner {
                 node.journal.is_some(),
             ))
         });
-        let Some((title, path, description, tags, properties, aliases, journal)) = shown else {
+        let Some((title, description, tags, properties, aliases, journal)) = shown else {
             return column(cx).child("This page no longer exists.");
         };
         let favorite = self.derived.favorites(&self.workspace).contains(&page);
         let is_tag = self.workspace.read(|graph| graph.node(page).is_some_and(kastalia_domain::tag::is_tag));
         column(cx)
             .pt_10()
-            .when(!path.is_empty(), |column| column.child(self.render_path(&path, cx)))
             .child(
                 // The Buttons Go Under a Title That Leaves Them No Room, Even in the Page's Margin.
                 h_stack()
@@ -427,25 +423,8 @@ impl Outliner {
             .into_any_element()
     }
 
-    fn render_path(&self, path: &[(NodeId, String)], cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.palette;
-        h_stack().gap_1p5().flex_wrap().text_size(ui(13.)).text_color(palette.muted).children(path.iter().enumerate().flat_map(
-            |(position, (above, title))| {
-                let link = div()
-                    .id(("page-path", key(*above)))
-                    .cursor_pointer()
-                    .hover(|link| link.text_color(palette.link))
-                    .child(title.clone())
-                    .on_click(self.opener(*above, cx))
-                    .context_menu(self.page_menu(*above, cx))
-                    .into_any_element();
-                let separator = (position > 0).then(|| crumb_separator(&palette).into_any_element());
-                separator.into_iter().chain(std::iter::once(link))
-            },
-        ))
-    }
-
-    /// The toolbar's breadcrumb: the graph's name, then `trail`, each page in it a link.
+    /// The toolbar's breadcrumb: the graph's name, then `trail`, each page in it a link
+    /// with the page menu on a right-click.
     fn render_trail(&self, trail: Vec<(Option<NodeId>, String)>, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
         let steps = trail.into_iter().flat_map(|(page, title)| {
@@ -459,6 +438,7 @@ impl Outliner {
                     .hover(|link| link.text_color(palette.link))
                     .child(title)
                     .on_click(self.opener(page, cx))
+                    .context_menu(self.page_menu(page, cx))
                     .into_any_element(),
                 None => div().min_w_0().truncate().child(title).into_any_element(),
             };
