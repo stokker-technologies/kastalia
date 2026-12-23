@@ -240,7 +240,7 @@ impl Outliner {
             .pt_10()
             .when(!path.is_empty(), |column| column.child(self.render_path(&path, cx)))
             .child(
-                // The Buttons Go Under a Title That Needs the Whole Width.
+                // The Buttons Go Under a Title That Leaves Them No Room, Even in the Page's Margin.
                 h_stack()
                     .flex_wrap()
                     .gap_x_3()
@@ -262,6 +262,7 @@ impl Outliner {
                     .when(!self.reader, |title| {
                         let buttons = h_stack()
                             .flex_none()
+                            .mr(ui(-36.))
                             .gap_3()
                             .child(
                                 div()
