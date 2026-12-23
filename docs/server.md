@@ -223,10 +223,12 @@ manifest before it lands.
 ## Upgrading to Server Protocol 2
 
 Accounts, graph keys and backup keys are new, and nothing is converted. An older server does not talk to
-this version's app, nor the other way round, and an older `control.db` does not open. To move a server:
+this version's app, nor the other way round. Started on an older data folder, the server moves what is in
+it to `old/version-<n>-<time>` there and starts empty. To move a server:
 
 1. Sync every graph to a device, and check in Graphs that nothing waits to upload.
-2. Back up the server, then start the new version on an empty data folder.
+2. Back up the server, then start the new version. With `KASTALIA_DATA` set to a new folder the old one
+   stays as it is, so going back only takes the old version and the old setting.
 3. Sign in with its setup code, keep the Recovery Phrase, and publish the graphs again from that
    device. They keep their ids and their history.
 4. Invite the others, and share the graphs with new links. Old links and invites no longer work.
