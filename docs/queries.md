@@ -30,7 +30,9 @@ limit 50
 | `sort field [asc\|desc], …` | Orders rows; priorities and statuses sort by rank, numbers numerically, empty values last |
 | `limit n` | Shows at most `n` rows |
 
-Fields are `title`, `page`, `created`, `updated`, `tags`, `kind` and any property key. Values are
+Fields are `title`, `page`, `namespace`, `created`, `updated`, `tags`, `kind` and any property key.
+`namespace = [[Projects]]` holds for that page and everything filed under it at any depth, and for
+blocks by their page; `namespace` alone holds for pages filed under another. Values are
 words, quoted text, numbers, `[[Page]]`, `#tag`, `this` (the page the block is on), dates
 (`2026-12-24`) and relative dates: `today`, `today+7d`, `today-2w`, `this-week`, `next-month`,
 `last-year`, and ranges such as `deadline in this-week`. Words compare ignoring case. Keywords are
@@ -46,12 +48,12 @@ offers completions for clause words, fields, `#tags` and `[[pages]]`.
 
 ## Filter Lines
 
-All Pages and the Tasks view take a one-line form of the language: a `where` condition without the
+All Pages, Graph View and the Tasks view take a one-line form of the language: a `where` condition without the
 word. Terms set side by side or split by commas must all hold, `key:` asks only that a property is
 set, `key: value` compares like `=`, and a bare word, number or quoted phrase finds titles holding
 it. Clauses can follow (`#book rating >= 4 sort rating desc`), and a line that starts with a view or
 clause word is a whole query. All Pages lists the pages it selects, with a column per property it
-names; the Tasks view lists the tasks it selects under the status chips. A `:` compares like `=` in
+names; Graph View draws only those pages; the Tasks view lists the tasks it selects under the status chips. A `:` compares like `=` in
 query blocks too.
 
 ## Graph Service, SDKs and MCP

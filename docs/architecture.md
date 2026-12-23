@@ -558,7 +558,9 @@ unchanged.
 | `page` | Page, journal and reference rendering |
 | `media` | Recording probes, session playback, inline audio controls and the compact player |
 | `panels` | The right sidebar and its panels (Pages, Agent Edits with agent pairing), chosen under View > Panels |
-| `views` | All pages, tags, properties and the graph view |
+| `views` | Tags, properties and the headings the views share |
+| `graph_view` | Graph View: the board that pans and zooms, its filters (kept per graph in `settings.toml`) and its menus |
+| `graph_layout` | Which pages Graph View shows and the force-directed layout that places them |
 | `tasks` | Task markers, chips and time logs on blocks, the task menu, typed markers, the clock ticker, the Tasks view and Edit Statuses |
 | `document` | Document Layout for long-form pages (View menu, page menu, palette) |
 | `vim` | Vim mode: the `[VimNormal]` commands (block-level Normal mode while no block is edited) and the NORMAL/INSERT badge; off by default, switched under View, Settings > Editor or `ToggleVimMode` |

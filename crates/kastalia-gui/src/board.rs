@@ -120,11 +120,16 @@ impl View {
     /// pointer touches the board, whenever its size changes, no larger than its own size; true when it
     /// fitted.
     pub fn follow(&mut self, size: (f32, f32), extent: (f32, f32, f32, f32)) -> bool {
+        self.follow_up_to(size, extent, 1.)
+    }
+
+    /// As [`Self::follow`], fitting at a zoom of `most` at most.
+    pub fn follow_up_to(&mut self, size: (f32, f32), extent: (f32, f32, f32, f32), most: f32) -> bool {
         let resized = self.size != size;
         self.size = size;
         let fit = !self.fitted || (resized && !self.touched);
         if fit {
-            self.fit(extent, 1.);
+            self.fit(extent, most);
         }
         fit
     }
@@ -188,11 +193,19 @@ pub fn separator(palette: Palette) -> Div {
     div().w(px(1.)).h(px(18.)).mx_1().bg(palette.rule)
 }
 
-/// The view tools of an open board: zoom out, the zoom, zoom in, Fit, and the shrink button that
-/// closes the board.
+/// The view tools of an open board: the zoom tools, and the shrink button that closes the board.
 pub fn view_tools(
     zoom: f32, palette: Palette, cx: &mut Context<Outliner>, zoom_by: ZoomBy, close: fn(&mut Outliner, &mut Window, &mut Context<Outliner>),
 ) -> Div {
+    zoom_tools(zoom, palette, cx, zoom_by).child(
+        ToolButton::new("shrink", "minimize-2")
+            .tooltip("Exit Full Screen")
+            .on_click(cx.listener(move |this, _, window, cx| close(this, window, cx))),
+    )
+}
+
+/// Zoom out, the zoom, zoom in and Fit.
+pub fn zoom_tools(zoom: f32, palette: Palette, cx: &mut Context<Outliner>, zoom_by: ZoomBy) -> Div {
     h_stack()
         .gap_0p5()
         .child(
@@ -207,11 +220,6 @@ pub fn view_tools(
                 .on_click(cx.listener(move |this, _, _, cx| zoom_by(this, Some(ZOOM_STEP), cx))),
         )
         .child(ToolButton::new("fit", "scan").tooltip("Fit").on_click(cx.listener(move |this, _, _, cx| zoom_by(this, None, cx))))
-        .child(
-            ToolButton::new("shrink", "minimize-2")
-                .tooltip("Exit Full Screen")
-                .on_click(cx.listener(move |this, _, window, cx| close(this, window, cx))),
-        )
 }
 
 /// The Done button that ends a toolbar: an open drawing's, a whiteboard's and the code box's.

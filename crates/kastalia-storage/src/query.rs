@@ -48,6 +48,7 @@ use rusqlite::{OptionalExtension, params_from_iter};
 use crate::error::Result;
 use crate::store::{Store, parse_id};
 use kastalia_domain::markup::normalize;
+use kastalia_domain::namespace::PARENT;
 use kastalia_domain::query::{Column, Context, Expr, Field, Op, Source, Spanned, Statement, Value, View};
 use kastalia_domain::task::Day;
 use kastalia_domain::template::TEMPLATE;
@@ -512,6 +513,10 @@ impl<'a> Builder<'a> {
             Field::Property(key) => self.member(properties(key), |builder| builder.key(key)),
             Field::Tags => self.member("query_tags", |builder| builder.sql.push('1')),
             Field::Page => self.sql.push_str("n.page IS NOT NULL"),
+            Field::Namespace => {
+                self.parent_title();
+                self.sql.push_str(" IS NOT NULL");
+            }
             Field::Title => self.sql.push_str("n.title <> ''"),
             Field::Created | Field::Updated | Field::Kind => self.sql.push('1'),
         }
@@ -557,6 +562,7 @@ impl<'a> Builder<'a> {
                     self.page_is(op, &title);
                 }
             },
+            Field::Namespace => self.under(op, value),
             Field::Title => self.test("n.title", op, value, Scale::Text),
             Field::Kind => self.test("n.kind", op, value, Scale::Text),
             Field::Created => self.test("n.created_at", op, value, Scale::Millis),
@@ -589,6 +595,46 @@ impl<'a> Builder<'a> {
                 self.sql.push_str(" COLLATE NOCASE");
             }
         }
+    }
+
+    /// The node's page is, or is not, the page `value` names or one filed under it at any depth.
+    /// The pages are walked once per query, through the key and value index; `UNION` ends a cycle.
+    fn under(&mut self, op: Op, value: &Value) {
+        let page = match value {
+            Value::This => self.scope.page,
+            other => self.scope.resolve.and_then(|resolve| resolve(&plain(other))).map(|(page, _)| page),
+        };
+        let negated = op == Op::Ne;
+        let Some(page) = page else {
+            self.sql.push(if negated { '1' } else { '0' });
+            return;
+        };
+        let drives = !self.correlated && !negated;
+        self.sql.push_str(match (drives, negated) {
+            (true, _) => "n.id IN (",
+            (false, true) => "n.page NOT IN (",
+            (false, false) => "n.page IN (",
+        });
+        self.sql.push_str("WITH RECURSIVE under (id) AS (SELECT ");
+        self.param(page.to_string());
+        self.sql
+            .push_str(" UNION SELECT c.id FROM under JOIN properties p ON p.value_text = under.id AND p.value IS NOT NULL AND p.key = ");
+        self.param(PARENT.to_owned());
+        self.sql.push_str(" JOIN nodes c ON c.id = p.node AND c.kind = 'page' AND c.deleted_at IS NULL) SELECT id FROM under");
+        if drives {
+            self.sql.push_str(" UNION ALL SELECT b.id FROM under JOIN blocks b ON b.page = under.id");
+        }
+        self.sql.push(')');
+    }
+
+    /// The name of the page the node's page is filed under, or null.
+    fn parent_title(&mut self) {
+        self.sql.push_str(
+            "(SELECT above.title FROM properties p JOIN nodes a ON a.id = p.value_text AND a.deleted_at IS NULL \
+             JOIN pages above ON above.id = a.id WHERE p.node = n.page AND p.value IS NOT NULL AND +p.key = ",
+        );
+        self.param(PARENT.to_owned());
+        self.sql.push(')');
     }
 
     /// `column op value`, with dates and numbers on the column's scale.
@@ -703,6 +749,7 @@ impl<'a> Builder<'a> {
         match field {
             Field::Title => self.sql.push_str("n.title"),
             Field::Page => self.sql.push_str("n.page_title"),
+            Field::Namespace => self.parent_title(),
             Field::Created => self.sql.push_str("n.created_at"),
             Field::Updated => self.sql.push_str("n.updated_at"),
             Field::Kind => self.sql.push_str("n.kind"),
@@ -860,6 +907,7 @@ fn selectivity(expr: &Expr) -> Option<u8> {
         } => Some(1),
         Expr::Compare { field, op, .. } if matches!(field.value, Field::Property(_)) && *op != Op::Ne => Some(4),
         Expr::In { field, .. } if matches!(field.value, Field::Property(_)) => Some(4),
+        Expr::Compare { field, op: Op::Eq, .. } if matches!(field.value, Field::Namespace) => Some(5),
         Expr::Source(Source::Journals) => Some(5),
         Expr::Exists(Spanned { value: Field::Property(_), .. }) | Expr::Source(Source::Tasks) => Some(6),
         _ => None,
@@ -1063,6 +1111,32 @@ mod tests {
         assert_eq!(world.run("list from pages and not journals where title = acme"), ["Acme"]);
         assert_eq!(world.run("list where page = [[Acme]] sort title"), ["note", "done"]);
         assert_eq!(world.run("list where page = yesterday"), ["journal"]);
+    }
+
+    #[test]
+    fn a_namespace_holds_its_page_and_everything_filed_under_it() {
+        let mut world = world();
+        let (acme, work) = (world.ids["Acme"], world.ids["Work"]);
+        let launch = world.page("Launch", None);
+        world.block("brief", launch, "The brief", &[]);
+        let file = |world: &mut World, page: NodeId, parent: NodeId| {
+            let change = PropertyChange {
+                key: PARENT.into(),
+                value: Some(kastalia_domain::namespace::parent_property(parent)),
+            };
+            world.apply(SetProperties { node: page, changes: vec![change] });
+        };
+        file(&mut world, acme, work);
+        file(&mut world, launch, acme);
+        assert_eq!(world.run("list from pages where namespace = [[Work/Acme]] sort title"), ["Acme", "Launch"]);
+        assert_eq!(world.run("list from pages where namespace: Work sort title"), ["Acme", "Launch", "Work"]);
+        assert_eq!(world.run("list from pages where not namespace = Work and title = launch"), Vec::<&str>::new());
+        assert_eq!(world.run("list from pages where namespace != [[Work/Acme]] and title in (work, acme)"), ["Work"]);
+        assert_eq!(world.run("list from pages where namespace: sort title"), ["Acme", "Launch"], "filed under a page");
+        assert_eq!(world.run("list where namespace = [[Work/Acme]] sort title"), ["note", "done", "brief"], "blocks go by their page");
+        assert_eq!(world.run("list from #project where namespace = Work and status = doing"), ["ship"]);
+        assert_eq!(world.run("list from pages where namespace = [[Nowhere]]"), Vec::<&str>::new());
+        assert_eq!(world.run("list from pages where not namespace = [[Nowhere]] and title = work"), ["Work"]);
     }
 
     #[test]

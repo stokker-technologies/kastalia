@@ -90,67 +90,7 @@ impl Outliner {
         &self, page: NodeId, cx: &mut Context<Self>,
     ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
         let outliner = cx.entity().downgrade();
-        move |menu, _, cx| {
-            let favorite = outliner.upgrade().is_some_and(|entity| {
-                entity.read(cx).workspace.read(|graph| {
-                    graph.node(page).and_then(|node| node.properties.get(FAVORITE)).is_some_and(|property| property.value == "true")
-                })
-            });
-            let (open, aside, star, export, delete, rename) =
-                (outliner.clone(), outliner.clone(), outliner.clone(), outliner.clone(), outliner.clone(), outliner.clone());
-            let markdown = outliner.clone();
-            let merge = outliner.clone();
-            let layout = outliner.clone();
-            let settings = outliner.clone();
-            let document = outliner.upgrade().is_some_and(|entity| entity.read(cx).is_document(page));
-            let journal = outliner
-                .upgrade()
-                .is_none_or(|entity| entity.read(cx).workspace.read(|graph| graph.node(page).is_none_or(|node| node.journal.is_some())));
-            let commands = outliner.upgrade().map(|entity| entity.read(cx).plugins.page_commands()).unwrap_or_default();
-            let plugins = outliner.clone();
-            let menu = menu
-                .item(PopupMenuItem::new("Open").on_click(move |_, window, cx| {
-                    open.update(cx, |this, cx| this.open(page, window, cx)).ok();
-                }))
-                .item(PopupMenuItem::new("Open in Right Sidebar").on_click(move |_, _, cx| {
-                    aside.update(cx, |this, cx| this.open_aside(page, cx)).ok();
-                }))
-                .item(PopupMenuItem::new(if favorite { "Remove From Favorites" } else { "Add to Favorites" }).on_click(move |_, _, cx| {
-                    star.update(cx, |this, cx| this.toggle_favorite(page, cx)).ok();
-                }))
-                .item(PopupMenuItem::new("Rename Page").disabled(journal).on_click(move |_, window, cx| {
-                    rename
-                        .update(cx, |this, cx| {
-                            this.open(page, window, cx);
-                            this.start_rename(page, window, cx);
-                        })
-                        .ok();
-                }))
-                .item(PopupMenuItem::new("Merge Into Page…").disabled(journal).on_click(move |_, window, cx| {
-                    merge.update(cx, |this, cx| this.open_merge_page(page, window, cx)).ok();
-                }))
-                .item(PopupMenuItem::new("Document Layout").checked(document).on_click(move |_, _, cx| {
-                    layout.update(cx, |this, cx| this.toggle_document(page, cx)).ok();
-                }))
-                .item(PopupMenuItem::new("Page Settings…").on_click(move |_, window, cx| {
-                    settings
-                        .update(cx, |this, cx| this.open_page_settings(page, crate::page_settings::Section::General, None, window, cx))
-                        .ok();
-                }))
-                .separator()
-                .item(PopupMenuItem::new("Export as PDF…").on_click(move |_, window, cx| {
-                    export.update(cx, |this, cx| this.open_export(Some(page), crate::export::Format::Pdf, window, cx)).ok();
-                }))
-                .item(PopupMenuItem::new("Export as Markdown…").on_click(move |_, window, cx| {
-                    markdown.update(cx, |this, cx| this.open_export(Some(page), crate::export::Format::Markdown, window, cx)).ok();
-                }));
-            let menu = crate::plugins::page_items(menu, commands, page, plugins);
-            menu.separator().item(PopupMenuItem::new("Delete Page…").icon(Icon::empty().path("icons/trash.svg")).on_click(
-                move |_, window, cx| {
-                    delete.update(cx, |this, cx| this.confirm_delete_page(page, window, cx)).ok();
-                },
-            ))
-        }
+        move |menu, _, cx| page_items(menu, page, &outliner, cx)
     }
 
     /// What deleting `page` would take and leave, or `None` when it is not a live page.
@@ -201,6 +141,66 @@ impl Outliner {
 }
 
 /* === Public Functions === */
+
+/// Adds the page menu's items for `page` to `menu`.
+pub(crate) fn page_items(menu: PopupMenu, page: NodeId, outliner: &WeakEntity<Outliner>, cx: &mut Context<PopupMenu>) -> PopupMenu {
+    let favorite = outliner.upgrade().is_some_and(|entity| {
+        entity
+            .read(cx)
+            .workspace
+            .read(|graph| graph.node(page).and_then(|node| node.properties.get(FAVORITE)).is_some_and(|property| property.value == "true"))
+    });
+    let (open, aside, star, export, delete, rename) =
+        (outliner.clone(), outliner.clone(), outliner.clone(), outliner.clone(), outliner.clone(), outliner.clone());
+    let markdown = outliner.clone();
+    let merge = outliner.clone();
+    let layout = outliner.clone();
+    let settings = outliner.clone();
+    let document = outliner.upgrade().is_some_and(|entity| entity.read(cx).is_document(page));
+    let journal = outliner
+        .upgrade()
+        .is_none_or(|entity| entity.read(cx).workspace.read(|graph| graph.node(page).is_none_or(|node| node.journal.is_some())));
+    let commands = outliner.upgrade().map(|entity| entity.read(cx).plugins.page_commands()).unwrap_or_default();
+    let plugins = outliner.clone();
+    let menu = menu
+        .item(PopupMenuItem::new("Open").on_click(move |_, window, cx| {
+            open.update(cx, |this, cx| this.open(page, window, cx)).ok();
+        }))
+        .item(PopupMenuItem::new("Open in Right Sidebar").on_click(move |_, _, cx| {
+            aside.update(cx, |this, cx| this.open_aside(page, cx)).ok();
+        }))
+        .item(PopupMenuItem::new(if favorite { "Remove From Favorites" } else { "Add to Favorites" }).on_click(move |_, _, cx| {
+            star.update(cx, |this, cx| this.toggle_favorite(page, cx)).ok();
+        }))
+        .item(PopupMenuItem::new("Rename Page").disabled(journal).on_click(move |_, window, cx| {
+            rename
+                .update(cx, |this, cx| {
+                    this.open(page, window, cx);
+                    this.start_rename(page, window, cx);
+                })
+                .ok();
+        }))
+        .item(PopupMenuItem::new("Merge Into Page…").disabled(journal).on_click(move |_, window, cx| {
+            merge.update(cx, |this, cx| this.open_merge_page(page, window, cx)).ok();
+        }))
+        .item(PopupMenuItem::new("Document Layout").checked(document).on_click(move |_, _, cx| {
+            layout.update(cx, |this, cx| this.toggle_document(page, cx)).ok();
+        }))
+        .item(PopupMenuItem::new("Page Settings…").on_click(move |_, window, cx| {
+            settings.update(cx, |this, cx| this.open_page_settings(page, crate::page_settings::Section::General, None, window, cx)).ok();
+        }))
+        .separator()
+        .item(PopupMenuItem::new("Export as PDF…").on_click(move |_, window, cx| {
+            export.update(cx, |this, cx| this.open_export(Some(page), crate::export::Format::Pdf, window, cx)).ok();
+        }))
+        .item(PopupMenuItem::new("Export as Markdown…").on_click(move |_, window, cx| {
+            markdown.update(cx, |this, cx| this.open_export(Some(page), crate::export::Format::Markdown, window, cx)).ok();
+        }));
+    let menu = crate::plugins::page_items(menu, commands, page, plugins);
+    menu.separator().item(PopupMenuItem::new("Delete Page…").icon(Icon::empty().path("icons/trash.svg")).on_click(move |_, window, cx| {
+        delete.update(cx, |this, cx| this.confirm_delete_page(page, window, cx)).ok();
+    }))
+}
 
 /* === Private Functions === */
 
