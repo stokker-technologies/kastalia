@@ -40,6 +40,7 @@ use crate::dragdrop::{DraggedBlocks, drop_line};
 use crate::fenced::Fenced;
 use crate::math::Shown;
 use crate::page_list::tag_pill;
+use crate::page_menu::plural;
 use crate::page_settings::{Field, Section};
 use crate::problem::Problem;
 use crate::text::{self, Body, Hit, Rendered, Segment};
@@ -239,9 +240,10 @@ impl Outliner {
             .pt_10()
             .when(!path.is_empty(), |column| column.child(self.render_path(&path, cx)))
             .child(
+                // The Buttons Go Under a Title That Leaves Them No Room, Even in the Page's Margin.
                 h_stack()
-                    .group("title")
-                    .gap_3()
+                    .flex_wrap()
+                    .gap_x_3()
                     .pb_2()
                     .child(self.render_title(page, title, journal, cx))
                     .when(is_tag, |row| {
@@ -258,12 +260,15 @@ impl Outliner {
                     })
                     // The What's New Notes Are Read Only: No Star, Page Menu or New Properties.
                     .when(!self.reader, |title| {
-                        title
+                        let buttons = h_stack()
+                            .flex_none()
+                            .mr(ui(-36.))
+                            .gap_3()
                             .child(
                                 div()
                                     .id("favorite")
+                                    .test_support()
                                     .cursor_pointer()
-                                    .when(!favorite, |star| star.opacity(0.).group_hover("title", |style| style.opacity(1.)))
                                     .child(icon("star", if favorite { palette.bronze } else { palette.faint }, 18.))
                                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_favorite(page, cx))),
                             )
@@ -284,7 +289,8 @@ impl Outliner {
                                     .small()
                                     .tooltip("More")
                                     .dropdown_menu_with_anchor(Anchor::TopLeft, self.page_menu(page, cx)),
-                            )
+                            );
+                        title.child(buttons)
                     }),
             )
             .when_some(description, |page_column, description| {
@@ -292,6 +298,7 @@ impl Outliner {
                     h_stack()
                         .id("description")
                         .group("description")
+                        .items_start()
                         .gap_2()
                         .pb_2()
                         .text_size(ui(15.))
@@ -299,6 +306,8 @@ impl Outliner {
                         .child(
                             div()
                                 .id("description-text")
+                                .test_support()
+                                .min_w_0()
                                 .when(!self.reader, |text| {
                                     text.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
                                         this.open_page_settings(page, Section::General, Some(Field::Description), window, cx)
@@ -309,6 +318,10 @@ impl Outliner {
                         .child(
                             div()
                                 .id("remove-description")
+                                .flex_none()
+                                .h(ui(22.))
+                                .flex()
+                                .items_center()
                                 .cursor_pointer()
                                 .opacity(0.)
                                 .group_hover("description", |style| style.opacity(1.))
@@ -405,6 +418,8 @@ impl Outliner {
         div()
             .id("page-title")
             .test_support()
+            .min_w_0()
+            .max_w_full()
             .when(!journal, |title| {
                 title.cursor_text().on_click(cx.listener(move |this, _, window, cx| this.start_rename(page, window, cx)))
             })
@@ -748,6 +763,22 @@ impl Outliner {
                 )
                 .into_any_element(),
         };
+        // An Agent's Change Flashes in Its Colour, and Its Cursor Sits on the Block It Last Changed, With Its
+        // Name at the Right End of the First Line, Clear of the Text and the Chips.
+        let now = Instant::now();
+        let (flash, cursor) = match self.agents.is_empty() {
+            true => (None, None),
+            false => (self.agents.flash(id, now), self.agents.cursor_at(id, now)),
+        };
+        let text = match &cursor {
+            None => text,
+            Some((identity, seq)) => h_stack()
+                .items_start()
+                .w_full()
+                .child(div().flex_1().min_w_0().child(text))
+                .child(div().flex_none().h(line_height).flex().items_center().pl_2().child(agent_tag(id, identity, *seq)))
+                .into_any_element(),
+        };
         let referrers = (references > 0 && self.refs_open.contains(&id)).then(|| self.render_referrers(id, hosts, cx));
         let badge = template.map(|name| self.render_template_badge(id, name, cx).into_any_element());
         let logbook = task.as_ref().and_then(|task| self.render_logbook(id, task));
@@ -760,12 +791,6 @@ impl Outliner {
             .when(!problems.is_empty(), |body| body.child(self.render_problems(id, problems, cx)))
             .when_some(referrers, |body, referrers| body.child(referrers));
         let palette = self.palette;
-        // An Agent's Change Flashes in Its Colour, and Its Cursor Sits on the Block It Last Changed.
-        let now = Instant::now();
-        let (flash, cursor) = match self.agents.is_empty() {
-            true => (None, None),
-            false => (self.agents.flash(id, now), self.agents.cursor_at(id, now)),
-        };
         let selected = self.selected_now.contains(&id);
         let dragged = self.dragged(id);
         // A Click on the Bullet Zooms Into the Block; a Drag Moves It.
@@ -1003,7 +1028,8 @@ impl Outliner {
         formula.mb(px(below - (shown.height - shown.baseline))).child(image)
     }
 
-    /// Linked references, open by default, and unlinked references, computed only when opened.
+    /// Linked references, open by default and left out when there are none, and unlinked references,
+    /// computed only when opened.
     fn render_references(&self, page: NodeId, cx: &mut Context<Self>) -> impl IntoElement {
         let tagging = self.derived.tagging(&self.workspace, page);
         let (tagged_pages, tagged_blocks) = (&tagging.0, &tagging.1);
@@ -1013,7 +1039,7 @@ impl Outliner {
         let linked_count: usize = linked.iter().map(|(_, blocks)| blocks.len()).sum();
         let unlinked = self.unlinked_open.then(|| self.derived.unlinked(&self.workspace, page));
         let unlinked_title = match &unlinked {
-            Some(groups) => format!("{} Unlinked References", groups.iter().map(|(_, blocks)| blocks.len()).sum::<usize>()),
+            Some(groups) => plural(groups.iter().map(|(_, blocks)| blocks.len()).sum(), "Unlinked Reference"),
             None => "Unlinked References".to_owned(),
         };
         v_stack()
@@ -1054,19 +1080,21 @@ impl Outliner {
                         }),
                 )
             })
-            .child(
-                v_stack()
-                    .gap_3()
-                    .child(Disclosure::new("linked", self.linked_open, format!("{linked_count} Linked References")).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.linked_open = !this.linked_open;
-                            cx.notify();
-                        },
-                    )))
-                    .when(self.linked_open, |section| {
-                        section.children(linked.iter().map(|(source, blocks)| self.render_group(*source, blocks, cx)))
-                    }),
-            )
+            .when(linked_count > 0, |sections| {
+                sections.child(
+                    v_stack()
+                        .gap_3()
+                        .child(Disclosure::new("linked", self.linked_open, plural(linked_count, "Linked Reference")).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.linked_open = !this.linked_open;
+                                cx.notify();
+                            },
+                        )))
+                        .when(self.linked_open, |section| {
+                            section.children(linked.iter().map(|(source, blocks)| self.render_group(*source, blocks, cx)))
+                        }),
+                )
+            })
             .child(
                 v_stack()
                     .gap_3()
@@ -1160,28 +1188,35 @@ fn agent_flash(id: NodeId, color: Hsla, seq: i64) -> impl IntoElement {
     )
 }
 
-/// An agent's cursor on the block it last changed: a caret before the text and its name above the
-/// row's end. It slides in when the agent arrives, standing in for typing an agent never does.
+/// An agent's cursor on the block it last changed: a caret before the text. It slides in when the
+/// agent arrives, standing in for typing an agent never does.
 fn agent_cursor(id: NodeId, depth: usize, identity: &Identity, seq: i64) -> impl IntoElement {
     let left = depth as f32 * INDENT + TEXT_OFFSET - 5.;
     let caret = div().absolute().top(px(3.)).bottom(px(3.)).left(px(left)).w(px(2.)).rounded_full().bg(identity.color);
-    let tag = h_stack()
-        .absolute()
-        .top(px(-9.))
-        .right(px(4.))
-        .px_2()
-        .h(px(18.))
-        .rounded_full()
-        .bg(identity.color)
-        .text_color(white())
-        .text_size(ui(11.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(identity.name.clone());
-    div().absolute().inset_0().child(caret).child(tag).with_animation(
+    div().absolute().inset_0().child(caret).with_animation(
         ElementId::Name(format!("agent-cursor-{}-{seq}", key(id)).into()),
         Animation::new(std::time::Duration::from_millis(280)).with_easing(ease_in_out),
         |cursor, delta| cursor.opacity(delta).top(px(8. * (1. - delta))),
     )
+}
+
+/// The agent's name on the block its cursor sits on, fading in with the cursor.
+fn agent_tag(id: NodeId, identity: &Identity, seq: i64) -> impl IntoElement {
+    h_stack()
+        .px_2()
+        .h(ui(18.))
+        .rounded_full()
+        .bg(identity.color)
+        .text_color(white())
+        .text_size(ui(11.))
+        .line_height(ui(18.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(identity.name.clone())
+        .with_animation(
+            ElementId::Name(format!("agent-tag-{}-{seq}", key(id)).into()),
+            Animation::new(std::time::Duration::from_millis(280)).with_easing(ease_in_out),
+            |tag, delta| tag.opacity(delta),
+        )
 }
 
 /// The centred page column. Measure both the text and its padding in zoomed UI units.

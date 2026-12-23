@@ -37,6 +37,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 // Third Party Imports
 use typst::diag::{FileError, FileResult};
 use typst::foundations::{Bytes, Datetime, Duration};
+use typst::introspection::{MetadataElem, Tag};
 use typst::layout::{Abs, Frame, FrameItem, Point};
 use typst::syntax::{FileId, Source};
 use typst::text::{Font, FontBook};
@@ -165,7 +166,7 @@ impl Typesetter {
         Ok(Formula {
             width: size.x.to_pt() as f32,
             height: size.y.to_pt() as f32,
-            baseline: baseline(&page.frame, Point::zero()).unwrap_or(size.y).to_pt() as f32,
+            baseline: marked(&page.frame, Point::zero()).or_else(|| baseline(&page.frame, Point::zero())).unwrap_or(size.y).to_pt() as f32,
             display,
             pixel_width: pixmap.width(),
             pixel_height: pixmap.height(),
@@ -280,20 +281,36 @@ pub fn has_code(source: &str) -> bool {
 }
 
 /// The Typst document for one formula: a page that fits the formula's ink, with no margin or fill.
+/// The invisible mark after the formula sits on its line's baseline, which the page's size and a
+/// lone glyph do not tell; the spaces of no width keep it in the line.
 fn document(source: &str, size: f32) -> String {
     format!(
         "#set page(width: auto, height: auto, margin: 0pt, fill: none)\n\
          #set text(font: \"New Computer Modern Math\", size: {size}pt, top-edge: \"bounds\", bottom-edge: \"bounds\")\n\
          #set par(spacing: 0pt)\n\
-         ${source}$"
+         ${source}$#h(0pt)#metadata(none)#h(0pt)"
     )
+}
+
+/// Where [`document`]'s mark sits, from the page's top.
+fn marked(frame: &Frame, offset: Point) -> Option<Abs> {
+    frame.items().find_map(|(position, item)| match item {
+        FrameItem::Tag(Tag::Start(element, _)) if element.is::<MetadataElem>() => Some((offset + *position).y),
+        FrameItem::Group(group) => marked(&group.frame, offset + *position),
+        _ => None,
+    })
 }
 
 /// The baseline of the first line in `frame`, from the page's top.
 pub(crate) fn baseline(frame: &Frame, offset: Point) -> Option<Abs> {
     for (position, item) in frame.items() {
-        let FrameItem::Group(group) = item else { continue };
         let at = offset + *position;
+        let group = match item {
+            FrameItem::Group(group) => group,
+            // Text Is Placed by Its Baseline.
+            FrameItem::Text(_) => return Some(at.y),
+            _ => continue,
+        };
         if group.frame.has_baseline() {
             return Some(at.y + group.frame.baseline());
         }
@@ -323,6 +340,22 @@ mod tests {
         assert_eq!(formula.pixel_width, (formula.width * 2.).round() as u32);
         assert_eq!(formula.mask.len(), (formula.pixel_width * formula.pixel_height) as usize);
         assert!(formula.mask.iter().any(|&alpha| alpha >= 250));
+    }
+
+    #[::core::prelude::v1::test]
+    fn every_inline_formula_reaches_as_far_below_the_baseline_as_its_ink() {
+        let typesetter = Typesetter::new();
+        let depth = |source: &str| {
+            let formula = typesetter.typeset(&request(source)).unwrap();
+            formula.height - formula.baseline
+        };
+        // An `M` Stands on the Baseline and Adds No Depth, and With It the Line Is More Than One Glyph.
+        for source in ["xi", "x", "p", "Q", "beta", "a/b", "x_1", "sqrt(y)", "integral", "a^2 + b^2"] {
+            let (alone, beside) = (depth(source), depth(&format!("M {source}")));
+            assert!((alone - beside).abs() < 0.01, "{source}: {alone} alone, {beside} beside a letter");
+        }
+        assert!(depth("xi") > 2., "a xi hangs below the line");
+        assert!(depth("x") < 0.5, "an x stands on it");
     }
 
     #[::core::prelude::v1::test]

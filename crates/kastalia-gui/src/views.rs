@@ -25,7 +25,7 @@ use gpui_kit::*;
 
 // Local Imports
 use crate::app::{Outliner, key};
-use crate::components::{Chip, h_stack, v_stack};
+use crate::components::{Chip, h_stack, page_name, v_stack, whole_name};
 use crate::page::column;
 use crate::theme::{Palette, mono_family, serif_family, ui};
 use kastalia_domain::markup::normalize;
@@ -440,20 +440,19 @@ impl Outliner {
                             .gap_0p5()
                             .cursor_pointer()
                             .when(dim, |node| node.opacity(0.25))
+                            .when_some(whole_name(title), |node, whole| node.tooltip(whole))
                             .child(
                                 div().size(px(size)).rounded_full().bg(fill).when(focused, |dot| dot.border_2().border_color(palette.ink)),
                             )
                             // Labels Sit Above the Lines on the Canvas Colour, So No Line Crosses Text.
                             .child(
-                                div()
+                                page_name(title.clone())
                                     .px_1()
                                     .rounded(px(2.))
                                     .bg(palette.sidebar)
                                     .text_size(ui(11.5))
                                     .text_color(if focused { palette.ink } else { palette.muted })
-                                    .truncate()
-                                    .max_w(px(140.))
-                                    .child(title.clone()),
+                                    .max_w(px(140.)),
                             )
                             .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
                                 let next = if *hovering { Some(index) } else { this.graph_hover.filter(|&node| node != index) };

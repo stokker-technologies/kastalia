@@ -328,7 +328,8 @@ impl RenderOnce for NavRow {
                 let color = color.unwrap_or(if active { palette.accent } else { palette.muted });
                 row.child(icon(&name, color, 15.))
             })
-            .child(div().flex_1().truncate().child(self.label))
+            .when_some(whole_name(&self.label), |row, whole| row.tooltip(whole))
+            .child(page_name(self.label).flex_1())
             .when_some(self.trailing, |row, trailing| row.child(trailing))
             .when_some(self.on_click, |row, handler| row.on_click(move |event, window, cx| handler(event, window, cx)));
         match self.menu {
@@ -596,6 +597,7 @@ impl RenderOnce for Disclosure {
         let palette = Palette::get(cx);
         h_stack()
             .id(self.id)
+            .test_support()
             .gap_2()
             .cursor_pointer()
             .child(icon(if self.open { "chevron-down" } else { "chevron-right" }, palette.muted, 14.))
@@ -1359,6 +1361,56 @@ pub fn v_stack() -> Div {
 
 /* === Private Functions === */
 
+/// The toolbar over a PDF or a book: the contents button, the title and the controls on one row, which
+/// go under the title only where the pane is too narrow for both.
+pub(crate) fn reader_toolbar(contents: ToolButton, title: impl Into<SharedString>, controls: Vec<AnyElement>) -> Div {
+    h_stack()
+        .w_full()
+        .flex_wrap()
+        .gap_x_2()
+        .px_2()
+        .py_1()
+        .child(
+            h_stack()
+                .flex_1()
+                .min_w(ui(120.))
+                .gap_1()
+                .child(contents)
+                .child(div().flex_1().min_w_0().truncate().text_size(ui(13.)).font_weight(FontWeight::MEDIUM).child(title.into())),
+        )
+        .child(h_stack().flex_wrap().max_w_full().gap_0p5().children(controls))
+}
+
+/// The find row that opens under a reader's toolbar: the field, what was found and the steps through it.
+pub(crate) fn reader_find(input: AnyElement, found: Option<String>, steps: [ToolButton; 3], palette: &Palette) -> Div {
+    h_stack()
+        .w_full()
+        .gap_2()
+        .px_2()
+        .pb_1p5()
+        .child(div().flex_1().min_w_0().child(input))
+        .children(found.map(|found| div().text_size(ui(12.)).text_color(palette.muted).whitespace_nowrap().child(found)))
+        .children(steps)
+}
+
+/// A page's shown title on one line. Where it does not fit, a namespaced title is cut at its start, as
+/// `…Stations / Telemetry`, since the pages filed under one parent differ only at their end.
+pub(crate) fn page_name(title: impl Into<SharedString>) -> Div {
+    let title = title.into();
+    let namespaced = is_namespaced(&title);
+    div().min_w_0().truncate().when(namespaced, |name| name.text_ellipsis_start()).child(title)
+}
+
+/// The tooltip that shows a namespaced title whole, for where [`page_name`] may cut it.
+pub(crate) fn whole_name(title: &SharedString) -> Option<impl Fn(&mut Window, &mut App) -> AnyView + 'static> {
+    let title = is_namespaced(title).then(|| title.clone())?;
+    Some(move |window: &mut Window, cx: &mut App| gpui_kit::component::tooltip::Tooltip::new(title.clone()).build(window, cx))
+}
+
+fn is_namespaced(title: &str) -> bool {
+    title.contains(kastalia_domain::namespace::DIVIDER)
+}
+
 /// The shared shape of clickable rows.
 fn row(id: ElementId, palette: &Palette, active: bool) -> Stateful<Div> {
     let palette = *palette;
@@ -1413,5 +1465,12 @@ mod tests {
         // Equal tiles wrap row by row.
         assert_eq!(masonry_place(&[10.; 5], 2), vec![vec![0, 2, 4], vec![1, 3]]);
         assert_eq!(masonry_place(&[], 0), vec![Vec::<usize>::new()]);
+    }
+
+    #[::core::prelude::v1::test]
+    fn only_a_namespaced_name_is_cut_at_its_start() {
+        assert!(is_namespaced("Projects / Parnassus Stations / Telemetry"));
+        assert!(!is_namespaced("and/or") && !is_namespaced("Parnassus Stations"));
+        assert!(whole_name(&"Projects / Telemetry".into()).is_some() && whole_name(&"Telemetry".into()).is_none());
     }
 }

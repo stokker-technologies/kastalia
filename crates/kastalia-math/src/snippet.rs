@@ -824,6 +824,12 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn a_word_with_descenders_keeps_its_baseline() {
+        let depth = |source: &str| typeset(&request(source)).map(|snippet| snippet.height - snippet.baseline).unwrap();
+        assert!((depth("#text(red)[gap]") - depth("#text(red)[M]#text(red)[gap]")).abs() < 0.01);
+    }
+
+    #[::core::prelude::v1::test]
     fn callouts_typeset_without_an_import() {
         for source in ["#warning[Mind the gap]", "#tip(title: \"Shortcut\")[Press *Tab*]", "#callout(\"example\")[x]"] {
             let result = typeset(&request(source));

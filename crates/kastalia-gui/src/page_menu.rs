@@ -204,7 +204,7 @@ impl Outliner {
 
 /* === Private Functions === */
 
-fn plural(count: usize, noun: &str) -> String {
+pub(crate) fn plural(count: usize, noun: &str) -> String {
     if count == 1 { format!("1 {noun}") } else { format!("{count} {noun}s") }
 }
 
@@ -212,7 +212,15 @@ fn plural(count: usize, noun: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::DeletionImpact;
+    use super::{DeletionImpact, plural};
+
+    #[test]
+    fn one_of_a_thing_is_not_plural() {
+        assert_eq!(
+            [0, 1, 2].map(|count| plural(count, "Linked Reference")),
+            ["0 Linked References", "1 Linked Reference", "2 Linked References"]
+        );
+    }
 
     #[test]
     fn the_confirmation_names_what_goes_and_what_stays() {

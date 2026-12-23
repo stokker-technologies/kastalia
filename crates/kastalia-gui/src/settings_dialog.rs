@@ -45,9 +45,10 @@ use crate::theme::{Palette, mono_family, ui};
 
 /* === Constants === */
 
-/// The widest and tallest the dialog grows; a smaller window shrinks it.
+/// The widest and tallest the dialog grows; a smaller window shrinks it. The height shows the whole page
+/// list, with a page's groups unfolded.
 const WIDTH: f32 = 860.;
-const HEIGHT: f32 = 560.;
+const HEIGHT: f32 = 680.;
 
 /// The room left around the dialog when the window is small.
 const MARGIN: f32 = 48.;

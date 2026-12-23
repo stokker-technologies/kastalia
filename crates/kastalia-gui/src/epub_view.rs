@@ -32,7 +32,7 @@ use image::Frame as Still;
 
 // Local Imports
 use crate::app::Outliner;
-use crate::components::{ToolButton, h_stack, v_stack};
+use crate::components::{ToolButton, h_stack, reader_find, reader_toolbar, v_stack};
 use crate::menu::{DecreaseTextSize, IncreaseTextSize, ResetTextSize};
 use crate::pdf_view::swatch;
 use crate::theme::{Palette, mono_family, sans_family, serif_family, ui};
@@ -95,6 +95,8 @@ struct Open {
 }
 
 struct Find {
+    /// Whether the find row is shown.
+    open: bool,
     input: Entity<InputState>,
     query: String,
     matches: Vec<kastalia_epub::Match>,
@@ -216,6 +218,7 @@ impl EpubView {
             size: TEXT.1,
             contents: false,
             find: Find {
+                open: false,
                 input,
                 query: String::new(),
                 matches: Vec::new(),
@@ -728,7 +731,38 @@ impl EpubView {
         self.go_to(chapter, start, cx);
     }
 
+    /// Shows the find row with its text selected, ready to type over.
+    fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find.open = true;
+        self.find.input.update(cx, |input, cx| {
+            input.focus(window, cx);
+            input.select_all(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// Steps through the matches, or opens the find row first.
+    fn step_find(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        match self.find.open {
+            true => self.find_next(forward, window, cx),
+            false => self.open_find(window, cx),
+        }
+    }
+
+    /// Escape closes the find row, from the row itself or once nothing is selected, and otherwise lets go
+    /// of what is selected.
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let resting = self.selection.is_none() && self.menu.is_none() && self.flash.is_none();
+        match self.focus.is_focused(window) {
+            _ if self.find.open && (resting || self.find.input.focus_handle(cx).is_focused(window)) => self.close_find(window, cx),
+            true => self.dismiss(),
+            false => window.focus(&self.focus, cx),
+        }
+        cx.notify();
+    }
+
     fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find.open = false;
         self.find.generation += 1;
         self.find.searching = false;
         self.find.matches.clear();
@@ -759,8 +793,8 @@ impl EpubView {
             "right" if !secondary => self.step_chapter(1, cx),
             "left" if !secondary => self.step_chapter(-1, cx),
             "c" if secondary => self.copy(cx),
-            "f" if secondary => window.focus(&self.find.input.focus_handle(cx), cx),
-            "escape" => self.dismiss(),
+            "f" if secondary => self.open_find(window, cx),
+            "escape" => self.escape(window, cx),
             _ => return,
         }
         cx.stop_propagation();
@@ -803,13 +837,8 @@ impl EpubView {
         let info = self.info();
         let count = info.map_or(0, |info| info.chapters.len());
         let at = self.here();
-        let place = match (at, info) {
-            (Some(at), Some(info)) => match info.chapters.get(at).and_then(|chapter| chapter.title.clone()) {
-                Some(title) => format!("{title} ({} of {count})", at + 1),
-                None => format!("Part {} of {count}", at + 1),
-            },
-            _ => String::new(),
-        };
+        let chapter = at.and_then(|at| info?.chapters.get(at)?.title.clone());
+        let place = at.map_or_else(String::new, |at| format!("{} / {count}", at + 1));
         let found = match (&self.find.current, self.find.matches.len(), self.find.searching) {
             (_, _, true) => Some("Finding…".to_owned()),
             (Some(at), count, _) => Some(format!("{} of {count}{}", at + 1, if count >= MATCHES { "+" } else { "" })),
@@ -817,113 +846,79 @@ impl EpubView {
             _ => None,
         };
         let title = info.map(|info| info.title.clone()).filter(|title| !title.trim().is_empty()).unwrap_or(self.file.name.clone());
+        let title = match chapter {
+            Some(chapter) if chapter != title => format!("{title} · {chapter}"),
+            _ => title,
+        };
         let file = self.file.clone();
-        v_stack()
-            .w_full()
-            .border_b_1()
-            .border_color(palette.rule)
-            .child(
-                h_stack()
-                    .w_full()
-                    .gap_1()
-                    .px_2()
-                    .py_1()
-                    .child(ToolButton::new("epub-contents", "list-tree").tooltip("Contents").active(self.contents).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.contents = !this.contents;
-                            cx.notify();
-                        },
-                    )))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .text_size(ui(13.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(title),
-                    )
-                    .child(ToolButton::new("epub-open", "external-link").tooltip("Open Externally").on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            let file = file.clone();
-                            this.outliner.update(cx, |outliner, cx| outliner.open_file(&file, cx)).ok();
-                        },
-                    )))
-                    .child(ToolButton::new("epub-close", "x").tooltip("Close").on_click(cx.listener(|this, _, _, cx| {
-                        // The Outliner Must Not Read This View While It Is Being Updated.
-                        let (hash, place) = (this.file.hash.clone(), this.position());
-                        this.outliner.update(cx, |outliner, cx| outliner.forget_epub(hash, place, cx)).ok();
-                    }))),
-            )
-            .child(
-                h_stack()
-                    .w_full()
-                    .gap_1()
-                    .px_2()
-                    .pb_1()
-                    .child(
-                        ToolButton::new("epub-previous", "chevron-left")
-                            .tooltip("Previous Chapter")
-                            .enabled(at.is_some_and(|at| at > 0))
-                            .on_click(cx.listener(|this, _, _, cx| this.step_chapter(-1, cx))),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .text_size(ui(12.))
-                            .text_color(palette.muted)
-                            .child(place),
-                    )
-                    .child(
-                        ToolButton::new("epub-next", "chevron-right")
-                            .tooltip("Next Chapter")
-                            .enabled(at.is_some_and(|at| at + 1 < count))
-                            .on_click(cx.listener(|this, _, _, cx| this.step_chapter(1, cx))),
-                    )
-                    .child(
-                        ToolButton::new("epub-smaller", "a-arrow-down")
-                            .tooltip("Smaller Text")
-                            .on_click(cx.listener(|this, _, _, cx| this.set_size(this.size - 1., cx))),
-                    )
-                    .child(
-                        ToolButton::new("epub-larger", "a-arrow-up")
-                            .tooltip("Larger Text")
-                            .on_click(cx.listener(|this, _, _, cx| this.set_size(this.size + 1., cx))),
-                    ),
-            )
-            .child(
-                h_stack()
-                    .w_full()
-                    .gap_1()
-                    .px_2()
-                    .pb_1()
-                    .child(div().flex_1().child(Input::new(&self.find.input).small()))
-                    .children(found.map(|found| div().text_size(ui(12.)).text_color(palette.muted).whitespace_nowrap().child(found)))
-                    .child(
-                        ToolButton::new("epub-find-previous", "chevron-up")
-                            .tooltip("Previous Match")
-                            .enabled(!self.find.matches.is_empty())
-                            .on_click(cx.listener(|this, _, window, cx| this.find_next(false, window, cx))),
-                    )
-                    .child(
-                        ToolButton::new("epub-find-next", "chevron-down")
-                            .tooltip("Next Match")
-                            .on_click(cx.listener(|this, _, window, cx| this.find_next(true, window, cx))),
-                    )
-                    .when(!self.find.query.is_empty(), |row| {
-                        row.child(
-                            ToolButton::new("epub-find-close", "x")
-                                .tooltip("Clear")
-                                .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))),
-                        )
-                    }),
-            )
+        let controls = vec![
+            ToolButton::new("epub-previous", "chevron-left")
+                .tooltip("Previous Chapter")
+                .enabled(at.is_some_and(|at| at > 0))
+                .on_click(cx.listener(|this, _, _, cx| this.step_chapter(-1, cx)))
+                .into_any_element(),
+            div().text_size(ui(12.)).text_color(palette.muted).whitespace_nowrap().child(place).into_any_element(),
+            ToolButton::new("epub-next", "chevron-right")
+                .tooltip("Next Chapter")
+                .enabled(at.is_some_and(|at| at + 1 < count))
+                .on_click(cx.listener(|this, _, _, cx| this.step_chapter(1, cx)))
+                .into_any_element(),
+            ToolButton::new("epub-smaller", "a-arrow-down")
+                .tooltip("Smaller Text")
+                .on_click(cx.listener(|this, _, _, cx| this.set_size(this.size - 1., cx)))
+                .into_any_element(),
+            ToolButton::new("epub-larger", "a-arrow-up")
+                .tooltip("Larger Text")
+                .on_click(cx.listener(|this, _, _, cx| this.set_size(this.size + 1., cx)))
+                .into_any_element(),
+            ToolButton::new("epub-find", "search")
+                .tooltip("Find")
+                .active(self.find.open)
+                .on_click(cx.listener(|this, _, window, cx| match this.find.open {
+                    true => this.close_find(window, cx),
+                    false => this.open_find(window, cx),
+                }))
+                .into_any_element(),
+            ToolButton::new("epub-open", "external-link")
+                .tooltip("Open Externally")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let file = file.clone();
+                    this.outliner.update(cx, |outliner, cx| outliner.open_file(&file, cx)).ok();
+                }))
+                .into_any_element(),
+            ToolButton::new("epub-close", "x")
+                .tooltip("Close")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    // The Outliner Must Not Read This View While It Is Being Updated.
+                    let (hash, place) = (this.file.hash.clone(), this.position());
+                    this.outliner.update(cx, |outliner, cx| outliner.forget_epub(hash, place, cx)).ok();
+                }))
+                .into_any_element(),
+        ];
+        let contents = ToolButton::new("epub-contents", "list-tree").tooltip("Contents").active(self.contents).on_click(cx.listener(
+            |this, _, _, cx| {
+                this.contents = !this.contents;
+                cx.notify();
+            },
+        ));
+        v_stack().w_full().border_b_1().border_color(palette.rule).child(reader_toolbar(contents, title, controls)).when(
+            self.find.open,
+            |bar| {
+                let steps = [
+                    ToolButton::new("epub-find-previous", "chevron-up")
+                        .tooltip("Previous Match")
+                        .enabled(!self.find.matches.is_empty())
+                        .on_click(cx.listener(|this, _, window, cx| this.find_next(false, window, cx))),
+                    ToolButton::new("epub-find-next", "chevron-down")
+                        .tooltip("Next Match")
+                        .on_click(cx.listener(|this, _, window, cx| this.find_next(true, window, cx))),
+                    ToolButton::new("epub-find-close", "x")
+                        .tooltip("Close")
+                        .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))),
+                ];
+                bar.child(reader_find(Input::new(&self.find.input).small().into_any_element(), found, steps, &palette))
+            },
+        )
     }
 
     fn render_contents(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1086,17 +1081,10 @@ impl Render for EpubView {
             .on_action(cx.listener(|this, _: &IncreaseTextSize, _, cx| this.set_size(this.size + 1., cx)))
             .on_action(cx.listener(|this, _: &DecreaseTextSize, _, cx| this.set_size(this.size - 1., cx)))
             .on_action(cx.listener(|this, _: &ResetTextSize, _, cx| this.set_size(TEXT.1, cx)))
-            .on_action(cx.listener(|this, _: &crate::find::Find, window, cx| window.focus(&this.find.input.focus_handle(cx), cx)))
-            .on_action(cx.listener(|this, _: &crate::find::FindNext, window, cx| this.find_next(true, window, cx)))
-            .on_action(cx.listener(|this, _: &crate::find::FindPrevious, window, cx| this.find_next(false, window, cx)))
-            .on_action(cx.listener(|this, _: &crate::app::StopEditing, window, cx| {
-                // Escape Leaves the Find Field for the Text, Then Clears the Selection.
-                match this.focus.is_focused(window) {
-                    true => this.dismiss(),
-                    false => window.focus(&this.focus, cx),
-                }
-                cx.notify();
-            }))
+            .on_action(cx.listener(|this, _: &crate::find::Find, window, cx| this.open_find(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::find::FindNext, window, cx| this.step_find(true, window, cx)))
+            .on_action(cx.listener(|this, _: &crate::find::FindPrevious, window, cx| this.step_find(false, window, cx)))
+            .on_action(cx.listener(|this, _: &crate::app::StopEditing, window, cx| this.escape(window, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, event: &MouseUpEvent, _, cx| this.release(event.position, cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, event: &MouseUpEvent, _, cx| this.release(event.position, cx)))
             .child(self.render_toolbar(palette, cx))

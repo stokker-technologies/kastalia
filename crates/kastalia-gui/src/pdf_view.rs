@@ -40,7 +40,7 @@ use image::{Frame, RgbaImage};
 
 // Local Imports
 use crate::app::Outliner;
-use crate::components::{ToolButton, h_stack, v_stack};
+use crate::components::{ToolButton, h_stack, reader_find, reader_toolbar, v_stack};
 use crate::menu::{DecreaseTextSize, IncreaseTextSize, ResetTextSize};
 use crate::theme::{Palette, ui};
 use kastalia_domain::highlight::{self, Anchor, Color};
@@ -144,6 +144,8 @@ enum Menu {
 
 /// The find bar's state.
 struct Find {
+    /// Whether the find row is shown.
+    open: bool,
     input: Entity<InputState>,
     query: String,
     matches: Vec<Match>,
@@ -223,10 +225,11 @@ impl PdfView {
                     this.find_next(!shift, window, cx);
                 }
             }),
-            cx.subscribe_in(&page_input, window, |this: &mut Self, input, event: &InputEvent, _, cx| {
+            cx.subscribe_in(&page_input, window, |this: &mut Self, input, event: &InputEvent, window, cx| {
                 if let InputEvent::PressEnter { .. } = event {
                     let typed = input.read(cx).value().trim().to_owned();
                     this.go_to_label(&typed, cx);
+                    window.focus(&this.focus, cx);
                 }
             }),
         ];
@@ -263,6 +266,7 @@ impl PdfView {
             pressed_at: Point::default(),
             menu: None,
             find: Find {
+                open: false,
                 input,
                 query: String::new(),
                 matches: Vec::new(),
@@ -784,7 +788,38 @@ impl PdfView {
         }
     }
 
+    /// Shows the find row with its text selected, ready to type over.
+    fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find.open = true;
+        self.find.input.update(cx, |input, cx| {
+            input.focus(window, cx);
+            input.select_all(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// Steps through the matches, or opens the find row first.
+    fn step_find(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        match self.find.open {
+            true => self.find_next(forward, window, cx),
+            false => self.open_find(window, cx),
+        }
+    }
+
+    /// Escape closes the find row, from the row itself or once nothing is selected, and otherwise lets go
+    /// of what is selected.
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let resting = self.selection.is_none() && self.menu.is_none() && self.flash.is_none();
+        match self.focus.is_focused(window) {
+            _ if self.find.open && (resting || self.find.input.focus_handle(cx).is_focused(window)) => self.close_find(window, cx),
+            true => self.dismiss(),
+            false => window.focus(&self.focus, cx),
+        }
+        cx.notify();
+    }
+
     fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find.open = false;
         self.find.generation += 1;
         self.find.searching = false;
         self.find.matches.clear();
@@ -956,17 +991,30 @@ impl PdfView {
                 cx.stop_propagation();
             }
             "f" if secondary => {
-                window.focus(&self.find.input.focus_handle(cx), cx);
+                self.open_find(window, cx);
                 cx.stop_propagation();
             }
             "escape" => {
-                self.selection = None;
-                self.menu = None;
-                self.flash = None;
+                self.escape(window, cx);
                 cx.stop_propagation();
-                cx.notify();
             }
             _ => {}
+        }
+    }
+
+    /// Clears the selection, its menu and a revealed place.
+    fn dismiss(&mut self) {
+        self.selection = None;
+        self.menu = None;
+        self.flash = None;
+    }
+
+    /// Keeps the page field on the page in view while no one types in it.
+    fn sync_page_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let place = self.info().and(self.position()).map(|(page, _)| (page + 1).to_string()).unwrap_or_default();
+        let input = self.page_input.clone();
+        if !input.focus_handle(cx).is_focused(window) && input.read(cx).value().as_ref() != place {
+            input.update(cx, |input, cx| input.set_value(place, window, cx));
         }
     }
 
@@ -983,11 +1031,8 @@ impl PdfView {
     fn render_toolbar(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let pages = self.info().map_or(0, |info| info.pages.len());
         let at = self.position().map_or(0, |(page, _)| page);
-        let label = self.info().and_then(|info| info.labels.get(at).cloned().flatten());
-        let place = match label {
-            Some(label) => format!("{label} ({} of {pages})", at + 1),
-            None => format!("{} of {pages}", at + 1),
-        };
+        // The Document's Own Name for the Page, Such as `iv`, Where It Differs From Its Place.
+        let label = self.info().and_then(|info| info.labels.get(at).cloned().flatten()).filter(|label| *label != (at + 1).to_string());
         let found = match (&self.find.current, self.find.matches.len(), self.find.searching) {
             (_, _, true) => Some("Finding…".to_owned()),
             (Some(at), count, _) => Some(format!("{} of {count}{}", at + 1, if count >= MATCHES { "+" } else { "" })),
@@ -997,106 +1042,87 @@ impl PdfView {
         let title =
             self.info().and_then(|info| info.title.clone()).filter(|title| !title.trim().is_empty()).unwrap_or(self.file.name.clone());
         let file = self.file.clone();
-        v_stack()
-            .w_full()
-            .border_b_1()
-            .border_color(palette.rule)
-            .child(
-                h_stack()
-                    .w_full()
-                    .gap_1()
-                    .px_2()
-                    .py_1()
-                    .child(ToolButton::new("pdf-contents", "list-tree").tooltip("Contents").active(self.contents).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.contents = !this.contents;
-                            cx.notify();
-                        },
-                    )))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .text_size(ui(13.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(title),
-                    )
-                    .child(ToolButton::new("pdf-open", "external-link").tooltip("Open Externally").on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            let file = file.clone();
-                            this.outliner.update(cx, |outliner, cx| outliner.open_file(&file, cx)).ok();
-                        },
-                    )))
-                    .child(ToolButton::new("pdf-close", "x").tooltip("Close").on_click(cx.listener(|this, _, _, cx| {
-                        // The Outliner Must Not Read This View While It Is Being Updated.
-                        let (hash, place) = (this.file.hash.clone(), this.position());
-                        this.outliner.update(cx, |outliner, cx| outliner.forget_pdf(hash, place, cx)).ok();
-                    }))),
-            )
-            .child(
-                h_stack()
-                    .w_full()
-                    .gap_1()
-                    .px_2()
-                    .pb_1()
-                    .child(div().w(ui(64.)).child(Input::new(&self.page_input).small()))
-                    .child(div().text_size(ui(12.)).text_color(palette.muted).whitespace_nowrap().child(place))
-                    .child(div().flex_1())
-                    .child(
-                        ToolButton::new("pdf-zoom-out", "zoom-out")
-                            .tooltip("Zoom Out")
-                            .on_click(cx.listener(|this, _, _, cx| this.step_zoom(1. / STEP, cx))),
-                    )
-                    .child(
-                        div()
-                            .w(ui(44.))
-                            .text_center()
-                            .text_size(ui(12.))
-                            .text_color(palette.muted)
-                            .child(format!("{:.0}%", self.zoom * 100. / (96. / 72.))),
-                    )
-                    .child(
-                        ToolButton::new("pdf-zoom-in", "zoom-in")
-                            .tooltip("Zoom In")
-                            .on_click(cx.listener(|this, _, _, cx| this.step_zoom(STEP, cx))),
-                    )
-                    .child(
-                        ToolButton::new("pdf-fit", "move-horizontal")
-                            .tooltip("Fit Width")
-                            .active(self.fit)
-                            .on_click(cx.listener(|this, _, _, cx| this.fit_width(cx))),
-                    ),
-            )
-            .child(
-                h_stack()
-                    .w_full()
-                    .gap_1()
-                    .px_2()
-                    .pb_1()
-                    .child(div().flex_1().child(Input::new(&self.find.input).small()))
-                    .children(found.map(|found| div().text_size(ui(12.)).text_color(palette.muted).whitespace_nowrap().child(found)))
-                    .child(
-                        ToolButton::new("pdf-find-previous", "chevron-up")
-                            .tooltip("Previous Match")
-                            .enabled(!self.find.matches.is_empty())
-                            .on_click(cx.listener(|this, _, window, cx| this.find_next(false, window, cx))),
-                    )
-                    .child(
-                        ToolButton::new("pdf-find-next", "chevron-down")
-                            .tooltip("Next Match")
-                            .on_click(cx.listener(|this, _, window, cx| this.find_next(true, window, cx))),
-                    )
-                    .when(!self.find.query.is_empty(), |row| {
-                        row.child(
-                            ToolButton::new("pdf-find-close", "x")
-                                .tooltip("Clear")
-                                .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))),
-                        )
-                    }),
-            )
+        let place = div()
+            .id("pdf-place")
+            .pr_1()
+            .text_size(ui(12.))
+            .text_color(palette.muted)
+            .whitespace_nowrap()
+            .child(format!("/ {pages}"))
+            .when_some(label, |place, label| {
+                place.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(format!("Page {label}")).build(window, cx))
+            });
+        let controls = vec![
+            div().w(ui(44.)).child(Input::new(&self.page_input).small()).into_any_element(),
+            place.into_any_element(),
+            ToolButton::new("pdf-zoom-out", "zoom-out")
+                .tooltip("Zoom Out")
+                .on_click(cx.listener(|this, _, _, cx| this.step_zoom(1. / STEP, cx)))
+                .into_any_element(),
+            div()
+                .w(ui(40.))
+                .text_center()
+                .text_size(ui(12.))
+                .text_color(palette.muted)
+                .child(format!("{:.0}%", self.zoom * 100. / (96. / 72.)))
+                .into_any_element(),
+            ToolButton::new("pdf-zoom-in", "zoom-in")
+                .tooltip("Zoom In")
+                .on_click(cx.listener(|this, _, _, cx| this.step_zoom(STEP, cx)))
+                .into_any_element(),
+            ToolButton::new("pdf-fit", "move-horizontal")
+                .tooltip("Fit Width")
+                .active(self.fit)
+                .on_click(cx.listener(|this, _, _, cx| this.fit_width(cx)))
+                .into_any_element(),
+            ToolButton::new("pdf-find", "search")
+                .tooltip("Find")
+                .active(self.find.open)
+                .on_click(cx.listener(|this, _, window, cx| match this.find.open {
+                    true => this.close_find(window, cx),
+                    false => this.open_find(window, cx),
+                }))
+                .into_any_element(),
+            ToolButton::new("pdf-open", "external-link")
+                .tooltip("Open Externally")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let file = file.clone();
+                    this.outliner.update(cx, |outliner, cx| outliner.open_file(&file, cx)).ok();
+                }))
+                .into_any_element(),
+            ToolButton::new("pdf-close", "x")
+                .tooltip("Close")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    // The Outliner Must Not Read This View While It Is Being Updated.
+                    let (hash, place) = (this.file.hash.clone(), this.position());
+                    this.outliner.update(cx, |outliner, cx| outliner.forget_pdf(hash, place, cx)).ok();
+                }))
+                .into_any_element(),
+        ];
+        let contents = ToolButton::new("pdf-contents", "list-tree").tooltip("Contents").active(self.contents).on_click(cx.listener(
+            |this, _, _, cx| {
+                this.contents = !this.contents;
+                cx.notify();
+            },
+        ));
+        v_stack().w_full().border_b_1().border_color(palette.rule).child(reader_toolbar(contents, title, controls)).when(
+            self.find.open,
+            |bar| {
+                let steps = [
+                    ToolButton::new("pdf-find-previous", "chevron-up")
+                        .tooltip("Previous Match")
+                        .enabled(!self.find.matches.is_empty())
+                        .on_click(cx.listener(|this, _, window, cx| this.find_next(false, window, cx))),
+                    ToolButton::new("pdf-find-next", "chevron-down")
+                        .tooltip("Next Match")
+                        .on_click(cx.listener(|this, _, window, cx| this.find_next(true, window, cx))),
+                    ToolButton::new("pdf-find-close", "x")
+                        .tooltip("Close")
+                        .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))),
+                ];
+                bar.child(reader_find(Input::new(&self.find.input).small().into_any_element(), found, steps, &palette))
+            },
+        )
     }
 
     fn render_contents(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1364,6 +1390,7 @@ impl Render for PdfView {
             self.show_quads(page, quads, cx);
         }
         self.request(cx);
+        self.sync_page_input(window, cx);
         let body = match (&self.problem, &self.document) {
             (Some(problem), _) => div()
                 .flex_1()
@@ -1412,7 +1439,10 @@ impl Render for PdfView {
             .on_action(cx.listener(|this, _: &IncreaseTextSize, _, cx| this.step_zoom(STEP, cx)))
             .on_action(cx.listener(|this, _: &DecreaseTextSize, _, cx| this.step_zoom(1. / STEP, cx)))
             .on_action(cx.listener(|this, _: &ResetTextSize, _, cx| this.fit_width(cx)))
-            .on_action(cx.listener(|this, _: &crate::find::Find, window, cx| window.focus(&this.find.input.focus_handle(cx), cx)))
+            .on_action(cx.listener(|this, _: &crate::find::Find, window, cx| this.open_find(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::find::FindNext, window, cx| this.step_find(true, window, cx)))
+            .on_action(cx.listener(|this, _: &crate::find::FindPrevious, window, cx| this.step_find(false, window, cx)))
+            .on_action(cx.listener(|this, _: &crate::app::StopEditing, window, cx| this.escape(window, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))

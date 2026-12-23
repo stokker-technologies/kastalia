@@ -2821,6 +2821,48 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_long_description_wraps_and_empty_references_stay_away(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let page = outliner.update(cx, |this, _| this.workspace.page("Reading").unwrap());
+        let mut heights = Vec::new();
+        for text in ["Short.".to_owned(), "A description longer than the page is wide. ".repeat(12)] {
+            act(window, cx, |window, cx| {
+                outliner.update(cx, |this, cx| {
+                    this.set_description(page, &text, cx);
+                    this.open(page, window, cx);
+                })
+            });
+            act(window, cx, |window, _| heights.push(window.find("description-text").bounds().size.height));
+        }
+        assert!(heights[1] >= heights[0] * 2., "{heights:?}");
+        // So Does a Long Title, With Its Buttons Under It; a Short One Has Them Beside It.
+        let long = outliner.update(cx, |this, _| this.workspace.page(&"A Title Wider Than the Page ".repeat(4)).unwrap());
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.open(long, window, cx)));
+        act(window, cx, |window, _| {
+            let (title, star) = (window.find("page-title").bounds(), window.find("favorite").bounds());
+            assert!(title.size.height > px(80.) && title.right() < px(1200.) && star.top() >= title.bottom(), "{title:?} {star:?}");
+        });
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.open(page, window, cx)));
+        act(window, cx, |window, _| assert!(window.find("favorite").bounds().left() > window.find("page-title").bounds().right()));
+        // Nothing Links Here Yet, So Only the Unlinked Section Shows, Folded.
+        let sections = |cx: &mut TestAppContext| {
+            let mut shown = (false, false);
+            act(window, cx, |window, _| shown = (window.try_find("linked").is_some(), window.try_find("unlinked").is_some()));
+            shown
+        };
+        assert_eq!(sections(cx), (false, true));
+        act(window, cx, |window, cx| {
+            outliner.update(cx, |this, cx| {
+                let block = this.workspace.page("Aside").unwrap();
+                let block = this.workspace.read(|graph| graph.node(block).unwrap().children[0]);
+                this.workspace.apply(EditBlock { block, content: "See [[Reading]]".into() }).unwrap();
+                this.open(page, window, cx);
+            })
+        });
+        assert_eq!(sections(cx), (true, true));
+    }
+
+    #[gpui_kit::test]
     fn closing_a_side_pane_returns_the_focus_to_the_outline(cx: &mut TestAppContext) {
         let (window, outliner) = open(cx);
         let (page, aside, block) = outliner.update(cx, |this, _| {
@@ -2841,6 +2883,12 @@ pub(crate) mod tests {
                     _ => drop(this.open_epub(page, file(name), window, cx)),
                 })
             });
+            // The Find Row Opens From Its Button and Closes From Its Own.
+            let part = |suffix: &str| gpui_kit::ElementId::from(gpui_kit::SharedString::from(close.replace("close", suffix)));
+            for (button, open) in [("find", true), ("find-close", false), ("find", true), ("find", false)] {
+                act(window, cx, |window, cx| window.click(part(button), cx));
+                act(window, cx, |window, _| assert_eq!(window.try_find(part("find-next")).is_some(), open, "{name} {button}"));
+            }
             act(window, cx, |window, cx| window.click(close, cx));
             outliner.read_with(cx, |this, _| assert!(this.pdf.view.is_none() && this.pdf.epub.is_none(), "{name} closes"));
             act(window, cx, |window, cx| window.press("alt-1", cx));
