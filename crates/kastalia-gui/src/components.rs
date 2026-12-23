@@ -1361,6 +1361,38 @@ pub fn v_stack() -> Div {
 /* === Private Functions === */
 
 /// The shared shape of clickable rows.
+/// The toolbar over a PDF or a book: the contents button, the title and the controls on one row, which
+/// go under the title only where the pane is too narrow for both.
+pub(crate) fn reader_toolbar(contents: ToolButton, title: impl Into<SharedString>, controls: Vec<AnyElement>) -> Div {
+    h_stack()
+        .w_full()
+        .flex_wrap()
+        .gap_x_2()
+        .px_2()
+        .py_1()
+        .child(
+            h_stack()
+                .flex_1()
+                .min_w(ui(120.))
+                .gap_1()
+                .child(contents)
+                .child(div().flex_1().min_w_0().truncate().text_size(ui(13.)).font_weight(FontWeight::MEDIUM).child(title.into())),
+        )
+        .child(h_stack().flex_wrap().max_w_full().gap_0p5().children(controls))
+}
+
+/// The find row that opens under a reader's toolbar: the field, what was found and the steps through it.
+pub(crate) fn reader_find(input: AnyElement, found: Option<String>, steps: [ToolButton; 3], palette: &Palette) -> Div {
+    h_stack()
+        .w_full()
+        .gap_2()
+        .px_2()
+        .pb_1p5()
+        .child(div().flex_1().min_w_0().child(input))
+        .children(found.map(|found| div().text_size(ui(12.)).text_color(palette.muted).whitespace_nowrap().child(found)))
+        .children(steps)
+}
+
 /// A page's shown title on one line. Where it does not fit, a namespaced title is cut at its start, as
 /// `…Stations / Telemetry`, since the pages filed under one parent differ only at their end.
 pub(crate) fn page_name(title: impl Into<SharedString>) -> Div {

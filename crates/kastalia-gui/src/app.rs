@@ -2841,6 +2841,12 @@ pub(crate) mod tests {
                     _ => drop(this.open_epub(page, file(name), window, cx)),
                 })
             });
+            // The Find Row Opens From Its Button and Closes From Its Own.
+            let part = |suffix: &str| gpui_kit::ElementId::from(gpui_kit::SharedString::from(close.replace("close", suffix)));
+            for (button, open) in [("find", true), ("find-close", false), ("find", true), ("find", false)] {
+                act(window, cx, |window, cx| window.click(part(button), cx));
+                act(window, cx, |window, _| assert_eq!(window.try_find(part("find-next")).is_some(), open, "{name} {button}"));
+            }
             act(window, cx, |window, cx| window.click(close, cx));
             outliner.read_with(cx, |this, _| assert!(this.pdf.view.is_none() && this.pdf.epub.is_none(), "{name} closes"));
             act(window, cx, |window, cx| window.press("alt-1", cx));
