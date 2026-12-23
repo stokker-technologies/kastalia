@@ -1223,40 +1223,16 @@ pub(crate) async fn all_graphs(client: &mut AccountServiceClient<Transport>) -> 
     kastalia_engine::sync::all_graphs(client).await.map_err(status)
 }
 
-/// The graphs on the server, among those this account is on, that `account` holds keys for.
-pub(crate) async fn graphs_with(client: &mut AccountServiceClient<Transport>, account: &str) -> Result<Vec<String>, String> {
-    let mut with = Vec::new();
-    for graph in all_graphs(client).await? {
-        let members = client.get_member_keys(pb::GetMemberKeysRequest { graph: graph.id.clone() }).await;
-        // A graph whose members this account may not list is one it cannot move to a new key either.
-        let Ok(members) = members else { continue };
-        if members.into_inner().members.iter().any(|member| member.account == account) {
-            with.push(graph.id);
-        }
+/// What to say once someone was removed from a graph.
+pub(crate) fn removed_text(removed: kastalia_engine::sync::sealed::Removed) -> String {
+    let mut text = String::from("Removed. They keep what they already synced.");
+    if removed.rekeyed {
+        text.push_str(" New edits use a new key.");
     }
-    Ok(with)
-}
-
-/// Moves each of `graphs` to a new key after someone left them, so what is written next stays
-/// closed to them. Graphs this device holds no key for are skipped: it never shared them.
-pub(crate) async fn rotate_keys(url: &str, token: &str, identity: &Identity, graphs: &[String]) -> Result<(), String> {
-    crate::policy::get().server(url)?;
-    let server = ServerAddress {
-        url: url.to_owned(),
-        token: token.to_owned(),
-    };
-    let mut failed = Vec::new();
-    for graph in graphs {
-        let Some(id) = kastalia_domain::NodeId::parse(graph) else { continue };
-        match kastalia_engine::sync::sealed::rotate(&server, identity, id).await {
-            Ok(_) | Err(kastalia_engine::Error::Denied(_)) => {}
-            Err(error) => failed.push(error.to_string()),
-        }
+    if removed.links_ended > 0 {
+        text.push_str(" The link they joined with no longer works.");
     }
-    match failed.first() {
-        None => Ok(()),
-        Some(error) => Err(format!("Removed, but {} graph(s) could not move to a new key: {error}", failed.len())),
-    }
+    text
 }
 
 /// Every signed-in device of the account, following the server's pages.

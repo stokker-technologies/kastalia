@@ -599,7 +599,12 @@ async fn a_share_code_lets_someone_open_one_graph_with_its_role() {
         [("Ana", "viewer"), ("Sam", "editor")]
     );
     let sam_id = sam.account.unwrap().id;
-    client.remove_member(pb::RemoveMemberRequest { graph: graph.id.clone(), account: sam_id }).await.unwrap();
+    let remove = pb::RemoveMemberRequest {
+        graph: graph.id.clone(),
+        account: sam_id,
+        keys: Vec::new(),
+    };
+    client.remove_member(remove).await.unwrap();
     let sam_server = ServerAddress {
         url: url.clone(),
         token: sam.token.clone(),
@@ -646,9 +651,11 @@ async fn a_share_code_lets_someone_open_one_graph_with_its_role() {
     assert!(client.list_share_codes(pb::ListShareCodesRequest::default()).await.unwrap().into_inner().share_codes.is_empty());
     assert_eq!(client.revoke_share_code(revoke).await.unwrap_err().code(), tonic::Code::NotFound);
     let ana_id = ana.account.unwrap().id;
-    client.remove_person(pb::RemovePersonRequest { account: ana_id.clone() }).await.unwrap();
+    let owner_keys = identity(&url, &owner.token).await.unwrap();
+    let removed = kastalia_engine::sync::sealed::remove_person(&mut client, Some(&owner_keys), &ana_id).await.unwrap();
+    assert!(removed.rekeyed, "every graph they lost moved to a new key");
     assert!(ana_client.list_graphs(pb::ListGraphsRequest::default()).await.unwrap().into_inner().graphs.is_empty());
-    let again = client.remove_person(pb::RemovePersonRequest { account: ana_id }).await.unwrap_err();
+    let again = client.remove_person(pb::RemovePersonRequest { account: ana_id, rekeys: Vec::new() }).await.unwrap_err();
     assert_eq!(again.code(), tonic::Code::NotFound);
     running.stop().await;
 }

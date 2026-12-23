@@ -23,7 +23,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 // Third Party Imports
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 // Local Imports
 use crate::Role;
@@ -36,7 +36,7 @@ use crate::store::now;
 const MADE_OPERATOR: i64 = 2;
 
 /// The control database's schema version, kept in `user_version`.
-pub const VERSION: i64 = 5;
+pub const VERSION: i64 = 6;
 
 const V1: &str = "
 CREATE TABLE accounts (
@@ -168,6 +168,21 @@ const V5: &str = "
 ALTER TABLE shares ADD COLUMN sealed_keys BLOB;
 ";
 
+/// Version 6: which accounts redeemed each share code, so removing someone ends the links that would
+/// let them back in. For members from before, every code that could have been theirs counts. Codes
+/// that are used up go, and with them the graph keys they carried.
+const V6: &str = "
+CREATE TABLE share_uses (
+    share TEXT NOT NULL REFERENCES shares (hash) ON DELETE CASCADE,
+    account TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    PRIMARY KEY (share, account)
+);
+DELETE FROM shares WHERE uses_left <= 0;
+INSERT INTO share_uses (share, account)
+    SELECT s.hash, m.account FROM members m JOIN shares s ON s.graph = m.graph
+    WHERE s.uses_left IS NULL OR s.created_at <= m.added_at;
+";
+
 /* === Structs === */
 
 /// What a share code grants: a role on a graph, and the graph keys its link carries, sealed.
@@ -191,6 +206,13 @@ pub struct WrappedGraphKey {
     pub account: String,
     pub epoch: u32,
     pub wrapped: Vec<u8>,
+}
+
+/// A graph's next key, sealed to everyone who keeps access once someone is removed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rekey {
+    pub graph: String,
+    pub keys: Vec<WrappedGraphKey>,
 }
 
 /// The server's control database.
@@ -321,6 +343,25 @@ pub enum CodeKind {
     Pairing,
 }
 
+/// What came of removing someone from an owner's graphs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Removal {
+    Removed {
+        /// The graphs they lost.
+        graphs: Vec<String>,
+
+        /// How many open share codes ended with them, because they had redeemed them.
+        links: usize,
+    },
+
+    /// None of the graphs was shared with them.
+    NotMember,
+
+    /// Nothing changed: a new key was not sealed to exactly the people who remain, or a newer key
+    /// exists already. The caller reads the members and keys again and retries.
+    Stale,
+}
+
 /// Where a sign-in waiting for approval stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SignIn {
@@ -373,12 +414,14 @@ impl Control {
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.pragma_update(None, "synchronous", "FULL")?;
         connection.pragma_update(None, "foreign_keys", true)?;
+        // Sealed Keys That Are Deleted Leave the File Too, Not Just the Table.
+        connection.pragma_update(None, "secure_delete", true)?;
         connection.busy_timeout(std::time::Duration::from_secs(5))?;
         let found: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if found > VERSION {
             return Err(crate::Error::NeedsMigration { found, supported: VERSION });
         }
-        for (version, step) in [(1, V1), (2, V2), (3, V3), (4, V4), (5, V5)] {
+        for (version, step) in [(1, V1), (2, V2), (3, V3), (4, V4), (5, V5), (6, V6)] {
             if found < version {
                 let transaction = connection.transaction()?;
                 transaction.execute_batch(step)?;
@@ -386,7 +429,9 @@ impl Control {
                 transaction.commit()?;
             }
         }
-        Ok(Self { connection, admins: HashSet::new() })
+        let mut control = Self { connection, admins: HashSet::new() };
+        control.drop_expired()?;
+        Ok(control)
     }
 
     // --- Accounts ---
@@ -892,7 +937,14 @@ impl Control {
         Ok(())
     }
 
-    /// Spends one use of a live share code and returns what it grants.
+    /// Deletes the share codes that ran out of time, with the graph keys they carried, and returns
+    /// how many there were.
+    pub fn drop_expired(&mut self) -> Result<usize> {
+        Ok(self.connection.execute("DELETE FROM shares WHERE expires_at <= ?1", [now()])?)
+    }
+
+    /// Spends one use of a live share code and returns what it grants. The last use deletes the
+    /// code, with the graph keys it carried.
     pub fn take_share(&mut self, hash: &str) -> Result<Option<ShareGrant>> {
         let transaction = self.connection.transaction()?;
         let found: Option<(String, String, Option<Vec<u8>>)> = transaction
@@ -905,6 +957,7 @@ impl Control {
             .optional()?;
         if found.is_some() {
             transaction.execute("UPDATE shares SET uses_left = uses_left - 1 WHERE hash = ?1 AND uses_left IS NOT NULL", [hash])?;
+            transaction.execute("DELETE FROM shares WHERE hash = ?1 AND uses_left <= 0", [hash])?;
         }
         transaction.commit()?;
         Ok(found.and_then(|(graph, role, sealed_keys)| {
@@ -914,6 +967,16 @@ impl Control {
                 sealed_keys,
             })
         }))
+    }
+
+    /// Remembers that `account` redeemed the share code with `hash`, while the code still works for
+    /// others, so [`Control::remove`] can end it.
+    pub fn record_share_use(&mut self, hash: &str, account: &str) -> Result<()> {
+        self.connection.execute(
+            "INSERT OR IGNORE INTO share_uses (share, account) SELECT hash, ?2 FROM shares WHERE hash = ?1",
+            params![hash, account],
+        )?;
+        Ok(())
     }
 
     /// Gives `account` `role` on `graph`, keeping the better role when it has one already. The
@@ -949,9 +1012,41 @@ impl Control {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Stops sharing `graph` with `account`; returns whether it was shared with them.
-    pub fn remove_member(&mut self, graph: &str, account: &str) -> Result<bool> {
-        Ok(self.connection.execute("DELETE FROM members WHERE graph = ?1 AND account = ?2", params![graph, account])? > 0)
+    /// Stops sharing `owner`'s live graph `graph`, or every one when `None`, with `account`, all in
+    /// one step: they lose their role and their copies of the graph keys, the share codes they
+    /// redeemed end, and each graph in `rekeys` moves to its new key. Either all of it happens or
+    /// none does, so nobody who left stays able to read under the newest key. A graph without a
+    /// rekey keeps its key, for a device that cannot open it.
+    pub fn remove(&mut self, owner: &str, account: &str, graph: Option<&str>, rekeys: &[Rekey]) -> Result<Removal> {
+        let transaction = self.connection.transaction()?;
+        let graphs: Vec<String> = transaction
+            .prepare(
+                "SELECT m.graph FROM members m JOIN graphs g ON g.id = m.graph
+                 WHERE m.account = ?1 AND g.owner = ?2 AND g.deleted_at IS NULL AND (?3 IS NULL OR g.id = ?3) ORDER BY m.graph",
+            )?
+            .query_map(params![account, owner, graph], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        if graphs.is_empty() {
+            return Ok(Removal::NotMember);
+        }
+        let mut links = 0;
+        for graph in &graphs {
+            transaction.execute("DELETE FROM members WHERE graph = ?1 AND account = ?2", params![graph, account])?;
+            transaction.execute("DELETE FROM graph_keys WHERE graph = ?1 AND account = ?2", params![graph, account])?;
+            links += transaction.execute(
+                "DELETE FROM shares WHERE graph = ?1 AND hash IN (SELECT share FROM share_uses WHERE account = ?2)",
+                params![graph, account],
+            )?;
+        }
+        let mut moved = HashSet::new();
+        for Rekey { graph, keys } in rekeys {
+            if !graphs.contains(graph) || !moved.insert(graph) || !fits(&transaction, graph, keys)? {
+                return Ok(Removal::Stale);
+            }
+            insert_graph_keys(&transaction, graph, keys)?;
+        }
+        transaction.commit()?;
+        Ok(Removal::Removed { graphs, links })
     }
 
     /// Everyone `owner` shares a live graph with, by name, after the person `after` names by name
@@ -979,14 +1074,6 @@ impl Control {
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
-    }
-
-    /// Stops sharing every graph of `owner` with `account`; returns how many it was shared.
-    pub fn remove_person(&mut self, owner: &str, account: &str) -> Result<usize> {
-        Ok(self.connection.execute(
-            "DELETE FROM members WHERE account = ?2 AND graph IN (SELECT id FROM graphs WHERE owner = ?1)",
-            params![owner, account],
-        )?)
     }
 
     /// The share codes for `owner`'s live graphs that can still be redeemed, newest first, after the
@@ -1075,6 +1162,35 @@ fn graph(row: &Row<'_>) -> rusqlite::Result<GraphRecord> {
     })
 }
 
+fn insert_graph_keys(transaction: &Transaction<'_>, graph: &str, keys: &[WrappedGraphKey]) -> Result<()> {
+    for key in keys {
+        transaction.execute(
+            "INSERT INTO graph_keys (graph, account, epoch, wrapped, created_at) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (graph, account, epoch) DO NOTHING",
+            params![graph, key.account, key.epoch, key.wrapped, now()],
+        )?;
+    }
+    Ok(())
+}
+
+/// Whether `keys` is one new key for `graph`, above every epoch it has, with a copy for exactly
+/// the owner and members who have public keys.
+fn fits(transaction: &Transaction<'_>, graph: &str, keys: &[WrappedGraphKey]) -> Result<bool> {
+    let newest: Option<u32> = transaction.query_row("SELECT MAX(epoch) FROM graph_keys WHERE graph = ?1", [graph], |row| row.get(0))?;
+    let Some(epoch) = keys.first().map(|key| key.epoch).filter(|epoch| newest.is_none_or(|newest| *epoch > newest)) else {
+        return Ok(false);
+    };
+    let remain: HashSet<String> = transaction
+        .prepare(
+            "SELECT k.account FROM account_public_keys k
+             WHERE k.account IN (SELECT owner FROM graphs WHERE id = ?1 UNION SELECT account FROM members WHERE graph = ?1)",
+        )?
+        .query_map([graph], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let sealed: HashSet<String> = keys.iter().map(|key| key.account.clone()).collect();
+    Ok(keys.iter().all(|key| key.epoch == epoch) && sealed.len() == keys.len() && sealed == remain)
+}
+
 fn role(row: &Row<'_>, index: usize) -> rusqlite::Result<Role> {
     let text: String = row.get(index)?;
     Role::parse(&text).ok_or_else(|| rusqlite::Error::InvalidColumnType(index, text, rusqlite::types::Type::Text))
@@ -1135,13 +1251,7 @@ impl Control {
     /// its first value, so a later upload cannot replace a key members already use.
     pub fn put_graph_keys(&mut self, graph: &str, keys: &[WrappedGraphKey]) -> Result<()> {
         let transaction = self.connection.transaction()?;
-        for key in keys {
-            transaction.execute(
-                "INSERT INTO graph_keys (graph, account, epoch, wrapped, created_at) VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT (graph, account, epoch) DO NOTHING",
-                params![graph, key.account, key.epoch, key.wrapped, now()],
-            )?;
-        }
+        insert_graph_keys(&transaction, graph, keys)?;
         transaction.commit()?;
         Ok(())
     }
@@ -1412,7 +1522,9 @@ mod tests {
         let seen = control.graphs(Some("a2"), None, 10).unwrap();
         assert_eq!(seen.iter().map(|(graph, role)| (graph.id.as_str(), *role)).collect::<Vec<_>>(), [("g1", Role::Editor)]);
         assert_eq!(control.members("g1").unwrap().iter().map(|member| member.name.as_str()).collect::<Vec<_>>(), ["Sam"]);
-        assert!(control.remove_member("g1", "a2").unwrap());
+        let removed = Removal::Removed { graphs: vec!["g1".into()], links: 0 };
+        assert_eq!(control.remove("a1", "a2", Some("g1"), &[]).unwrap(), removed);
+        assert_eq!(control.remove("a1", "a2", Some("g1"), &[]).unwrap(), Removal::NotMember);
         assert_eq!(control.role("g1", "a2").unwrap(), None);
         control.add_share("s2", "g1", Role::Editor, "a1", now() + DAY, None, None).unwrap();
         assert!(control.delete_graph("a1", "g1").unwrap());
@@ -1435,7 +1547,11 @@ mod tests {
         let people = control.people("a1", "", None, usize::MAX).unwrap();
         assert_eq!(people.len(), 1, "only people sharing the owner's graphs: {people:?}");
         assert_eq!((people[0].name.as_str(), people[0].graphs, people[0].role), ("Sam", 2, Role::Editor));
-        assert_eq!(control.remove_person("a1", "a2").unwrap(), 2);
+        let removed = Removal::Removed {
+            graphs: vec!["g1".into(), "g2".into()],
+            links: 0,
+        };
+        assert_eq!(control.remove("a1", "a2", None, &[]).unwrap(), removed);
         assert!(control.people("a1", "", None, usize::MAX).unwrap().is_empty());
         assert_eq!(control.role("g3", "a2").unwrap(), Some(Role::Editor), "another owner's sharing stays");
 
@@ -1448,6 +1564,105 @@ mod tests {
         assert!(control.remove_share("a1", "s1").unwrap());
         assert_eq!(control.take_share("s1").unwrap(), None, "a withdrawn code shares nothing");
         assert!(control.shares("a1", "", None, usize::MAX).unwrap().is_empty());
+    }
+
+    #[test]
+    fn removing_someone_ends_their_links_and_moves_the_graph_to_a_new_key_at_once() {
+        let mut control = Control::open_in_memory().unwrap();
+        for id in ["a1", "a2", "a3"] {
+            control.create_account(id, id, "", false).unwrap();
+            let keys = AccountPublicKeys {
+                exchange: vec![1; 32],
+                signing: vec![2; 32],
+            };
+            control.set_account_public_keys(id, &keys).unwrap();
+        }
+        control.add_graph("g1", "a1", "Notes", "Notes").unwrap();
+        let key = |account: &str, epoch: u32| WrappedGraphKey {
+            account: account.into(),
+            epoch,
+            wrapped: vec![7; 80],
+        };
+        control.add_share("theirs", "g1", Role::Editor, "a1", now() + DAY, None, Some(b"sealed")).unwrap();
+        control.add_share("other", "g1", Role::Editor, "a1", now() + DAY, None, Some(b"sealed")).unwrap();
+        for (account, share) in [("a2", "theirs"), ("a3", "other")] {
+            control.take_share(share).unwrap().unwrap();
+            control.record_share_use(share, account).unwrap();
+            control.add_member("g1", account, Role::Editor).unwrap();
+        }
+        control.put_graph_keys("g1", &[key("a1", 5), key("a2", 5), key("a3", 5)]).unwrap();
+
+        // A Key That Misses Someone, Still Reaches Them or Is Not New Changes Nothing.
+        let rekey = |keys: Vec<WrappedGraphKey>| [Rekey { graph: "g1".into(), keys }];
+        for keys in [
+            vec![key("a1", 6)],
+            vec![key("a1", 6), key("a2", 6), key("a3", 6)],
+            vec![key("a1", 5), key("a3", 5)],
+            vec![key("a1", 6), key("a3", 7)],
+            vec![],
+        ] {
+            assert_eq!(control.remove("a1", "a2", Some("g1"), &rekey(keys)).unwrap(), Removal::Stale);
+            assert_eq!(control.role("g1", "a2").unwrap(), Some(Role::Editor));
+            assert_eq!(control.graph_epoch("g1").unwrap(), Some(5));
+        }
+        assert_eq!(control.remove("a3", "a2", Some("g1"), &[]).unwrap(), Removal::NotMember, "only the owner removes");
+
+        let removed = control.remove("a1", "a2", Some("g1"), &rekey(vec![key("a1", 6), key("a3", 6)])).unwrap();
+        assert_eq!(removed, Removal::Removed { graphs: vec!["g1".into()], links: 1 });
+        assert_eq!(control.graph_epoch("g1").unwrap(), Some(6));
+        assert!(control.graph_keys("g1", "a2").unwrap().is_empty(), "their copies are gone");
+        assert_eq!(control.take_share("theirs").unwrap(), None, "the link they joined with no longer works");
+        assert!(control.take_share("other").unwrap().is_some(), "a link only others used still does");
+    }
+
+    #[test]
+    fn members_from_before_version_6_lose_the_links_that_could_have_been_theirs() {
+        let connection = Connection::open_in_memory().unwrap();
+        for step in [V1, V2, V3, V4, V5] {
+            connection.execute_batch(step).unwrap();
+        }
+        connection.pragma_update(None, "user_version", 5).unwrap();
+        let later = now() + DAY;
+        connection
+            .execute_batch(&format!(
+                "INSERT INTO accounts (id, name, created_at) VALUES ('a1', 'Dana', 1), ('a2', 'Sam', 1);
+                 INSERT INTO graphs (id, owner, name, created_at) VALUES ('g1', 'a1', 'Notes', 1);
+                 INSERT INTO members (graph, account, role, added_at) VALUES ('g1', 'a2', 'editor', 10);
+                 INSERT INTO shares (hash, graph, role, created_by, created_at, expires_at, uses_left, sealed_keys) VALUES
+                    ('spent', 'g1', 'editor', 'a1', 5, {later}, 0, x'01'),
+                    ('open', 'g1', 'editor', 'a1', 5, {later}, NULL, x'01'),
+                    ('newer', 'g1', 'editor', 'a1', 20, {later}, 1, x'01');"
+            ))
+            .unwrap();
+        let mut control = Control::migrate(connection).unwrap();
+        assert_eq!(control.take_share("spent").unwrap(), None);
+        let removed = Removal::Removed { graphs: vec!["g1".into()], links: 1 };
+        assert_eq!(control.remove("a1", "a2", Some("g1"), &[]).unwrap(), removed);
+        assert_eq!(control.take_share("open").unwrap(), None, "the link they may have joined with is gone");
+        assert!(control.take_share("newer").unwrap().is_some(), "one made for someone else after they joined stays");
+    }
+
+    #[test]
+    fn a_spent_or_expired_share_code_leaves_no_keys_behind() {
+        let mut control = Control::open_in_memory().unwrap();
+        control.create_account("a1", "Dana", "", false).unwrap();
+        control.add_graph("g1", "a1", "Notes", "Notes").unwrap();
+        control.add_share("once", "g1", Role::Viewer, "a1", now() + DAY, Some(1), Some(b"sealed")).unwrap();
+        control.add_share("late", "g1", Role::Viewer, "a1", now() - 1, None, Some(b"sealed")).unwrap();
+        control.add_share("open", "g1", Role::Viewer, "a1", now() + DAY, Some(2), Some(b"sealed")).unwrap();
+        for hash in ["once", "open"] {
+            assert_eq!(control.take_share(hash).unwrap().unwrap().sealed_keys.as_deref(), Some(&b"sealed"[..]));
+        }
+        assert_eq!(control.drop_expired().unwrap(), 1);
+        let left: Vec<String> = control
+            .connection
+            .prepare("SELECT hash FROM shares")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(left, ["open"]);
     }
 
     #[test]

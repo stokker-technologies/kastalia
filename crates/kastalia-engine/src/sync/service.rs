@@ -110,6 +110,9 @@ struct Graph {
 
     /// Set once the graph is unshared, which ends its live streams.
     unshared: watch::Sender<bool>,
+
+    /// Bumped when someone loses access, so live streams check whether theirs still stands.
+    access: watch::Sender<u64>,
     presence: broadcast::Sender<Presence>,
     present: Mutex<HashMap<String, Presence>>,
     hosted: Hosted,
@@ -148,6 +151,7 @@ impl HostService {
             blobs: Folder::open(&hosted.files)?,
             log: Mutex::new(log),
             unshared: watch::channel(false).0,
+            access: watch::channel(0).0,
             presence: broadcast::channel(256).0,
             present: Mutex::new(HashMap::new()),
             hosted,
@@ -160,6 +164,13 @@ impl HostService {
     pub fn unshare(&self, graph: NodeId) {
         if let Some(graph) = self.shared.graphs.write().expect("graphs lock").remove(&graph.to_string()) {
             graph.unshared.send_replace(true);
+        }
+    }
+
+    /// Ends the live streams of whoever may no longer open `graph`.
+    pub fn access_changed(&self, graph: &str) {
+        if let Some(graph) = self.graph(graph) {
+            graph.access.send_modify(|version| *version += 1);
         }
     }
 
@@ -196,14 +207,19 @@ impl HostService {
     /// the caller may open but its host does not serve right now is unavailable, so replicas wait
     /// for it rather than give up.
     fn admit<T>(&self, request: &Request<T>, graph: &str, needs: Role) -> Result<(Arc<Graph>, Caller), Status> {
-        let id = NodeId::parse(graph).ok_or_else(|| Status::invalid_argument("not a graph id"))?;
-        let caller = match self.shared.gate.admit(request.extensions(), id)? {
-            Some(caller) if caller.role >= needs => caller,
-            Some(_) => return Err(Status::permission_denied("your role on this graph does not allow this")),
-            None => return Err(Status::permission_denied("this graph is not shared with you")),
-        };
+        let caller = self.check(request.extensions(), graph, needs)?;
         let found = self.graph(graph).ok_or_else(|| Status::unavailable("the graph's host is not sharing it right now"))?;
         Ok((found, caller))
+    }
+
+    /// The caller behind `extensions`, when their role on the graph is at least `needs`.
+    fn check(&self, extensions: &tonic::Extensions, graph: &str, needs: Role) -> Result<Caller, Status> {
+        let id = NodeId::parse(graph).ok_or_else(|| Status::invalid_argument("not a graph id"))?;
+        match self.shared.gate.admit(extensions, id)? {
+            Some(caller) if caller.role >= needs => Ok(caller),
+            Some(_) => Err(Status::permission_denied("your role on this graph does not allow this")),
+            None => Err(Status::permission_denied("this graph is not shared with you")),
+        }
     }
 
     fn host_name(&self) -> String {
@@ -344,6 +360,10 @@ impl SyncService for HostService {
     async fn subscribe(&self, request: Request<pb::SubscribeRequest>) -> Result<Response<Self::SubscribeStream>, Status> {
         let graph = request.get_ref().graph.clone();
         let (found, Caller { id: me, name, .. }) = self.admit(&request, &graph, Role::Viewer)?;
+        let (service, extensions) = (self.clone(), request.extensions().clone());
+        let mut access = found.access.subscribe();
+        // Someone Removed Between the Check Above and Here Is Caught by a First Check in the Stream.
+        access.mark_changed();
         let mut cursor = request.into_inner().after;
         let (sender, receiver) = mpsc::channel::<Result<pb::SubscribeResponse, Status>>(16);
         let mut changed = found.hosted.host.subscribe();
@@ -384,6 +404,12 @@ impl SyncService for HostService {
                             Ok(()) => woke = true,
                             Err(_) => break 'stream,
                         },
+                        _ = access.changed() => {
+                            if let Err(refused) = service.check(&extensions, &graph, Role::Viewer) {
+                                let _ = sender.send(Err(refused)).await;
+                                break 'stream;
+                            }
+                        }
                         event = presence.recv() => match event {
                             Ok(event) if event.device != me => {
                                 if sender.send(Ok(presence_event(event))).await.is_err() {

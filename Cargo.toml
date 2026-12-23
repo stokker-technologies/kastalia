@@ -200,11 +200,12 @@ tokio-stream = { version = "=0.1.19", default-features = false }
 tokio-util = { version = "0.7.20", default-features = false }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
 hyper-util = { version = "0.1.22", default-features = false, features = ["tokio"] }
-hyper-rustls = { version = "0.27.10", default-features = false, features = ["http1", "ring", "tls12", "native-tokio", "webpki-tokio"] }
-rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+# AWS-LC, Which Harmos Already Builds, Because Ring Has No Post-Quantum Key Exchange.
+hyper-rustls = { version = "0.27.10", default-features = false, features = ["aws-lc-rs", "http1", "tls12", "native-tokio", "webpki-tokio"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 http = { version = "1.6.0", default-features = false, features = ["std"] }
 # Peer Connections for Hosting From the Desktop: QUIC Dialled by Public Key, With Hole Punching and Relays.
-iroh = { version = "1.7.0", default-features = false, features = ["tls-ring", "portmapper", "fast-apple-datapath"] }
+iroh = { version = "1.7.0", default-features = false, features = ["tls-aws-lc-rs", "portmapper", "fast-apple-datapath"] }
 tower = { version = "0.5.3", default-features = false, features = ["util"] }
 # Model Context Protocol; chrono Stays Off (RUSTSEC-2026-0543), So Default Features Are Listed.
 rmcp = { version = "=3.13.0", default-features = false, features = ["base64", "macros", "server"] }

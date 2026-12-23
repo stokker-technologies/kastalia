@@ -303,25 +303,18 @@ impl Outliner {
             Ok(Some(Target { url, token, account: me, graph, .. })) => {
                 let gone = account.clone();
                 let identity = self.stored_identity(&url, &me);
-                let rotates = identity.is_some();
-                let address = (url.clone(), token.clone());
                 let call = move |mut client: Client| async move {
-                    client.remove_member(pb::RemoveMemberRequest { graph: graph.clone(), account }).await.map_err(status)?;
-                    // What is written from now on is sealed with a key the person who left never gets.
-                    match identity {
-                        Some(identity) => crate::connect::rotate_keys(&url, &token, &identity, &[graph]).await,
-                        None => Ok(()),
-                    }
+                    let graph = kastalia_domain::NodeId::parse(&graph).ok_or("This graph has no valid id.")?;
+                    let removed = kastalia_engine::sync::sealed::remove_member(&mut client, identity.as_deref(), graph, &account).await;
+                    removed.map_err(|error| error.to_string())
                 };
                 self.remote_call(
-                    address,
+                    (url, token),
                     call,
-                    move |this, (), _| {
+                    move |this, removed, _| {
                         this.share.people.retain(|person| person.account != gone);
-                        this.inform(match rotates {
-                            true => "Removed. They keep what they already synced; new edits use a new key.",
-                            false => "Removed. They keep what they already synced.",
-                        });
+                        this.forget_server_list();
+                        this.inform(crate::connect::removed_text(removed));
                     },
                     cx,
                 );

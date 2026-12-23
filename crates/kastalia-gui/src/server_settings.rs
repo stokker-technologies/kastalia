@@ -271,15 +271,12 @@ impl Source {
         let (url, token, identity) = (self.url.clone(), self.token.clone(), self.identity.clone());
         Box::pin(async move {
             let mut client = crate::connect::accounts(&url, &token)?;
-            if let (Kind::People, Some(identity)) = (kind, identity) {
-                // Their graphs move to new keys once they are gone, so later writes stay closed to them.
-                let graphs = crate::connect::graphs_with(&mut client, &id).await?;
-                client.remove_person(pb::RemovePersonRequest { account: id }).await.map_err(crate::connect::status)?;
-                return crate::connect::rotate_keys(&url, &token, &identity, &graphs).await;
-            }
             match kind {
                 Kind::Devices => client.revoke_device(pb::RevokeDeviceRequest { id }).await.map(drop),
-                Kind::People => client.remove_person(pb::RemovePersonRequest { account: id }).await.map(drop),
+                Kind::People => {
+                    let removed = kastalia_engine::sync::sealed::remove_person(&mut client, identity.as_deref(), &id).await;
+                    return removed.map(drop).map_err(|error| error.to_string());
+                }
                 Kind::Invites => client.revoke_share_code(pb::RevokeShareCodeRequest { id }).await.map(drop),
                 Kind::Graphs => return Err("Graphs are removed from the graph list.".into()),
             }

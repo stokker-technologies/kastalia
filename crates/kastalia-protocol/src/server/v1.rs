@@ -300,7 +300,7 @@ pub struct ListMembersResponse {
 }
 /// Asks to stop sharing a graph with someone.
 #[allow(clippy::all)]
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct RemoveMemberRequest {
     /// The graph's id.
     #[prost(string, tag = "1")]
@@ -308,11 +308,23 @@ pub struct RemoveMemberRequest {
     /// The member's account id.
     #[prost(string, tag = "2")]
     pub account: ::prost::alloc::string::String,
+    /// The graph's next key, sealed to everyone who remains and has public keys. Refused as aborted,
+    /// with nothing changed, when it misses someone or is not newer than the graph's keys. Empty for a
+    /// graph without keys, or from a device that cannot open it.
+    #[prost(message, repeated, tag = "3")]
+    pub keys: ::prost::alloc::vec::Vec<WrappedGraphKey>,
 }
 /// The graph is no longer shared with them.
 #[allow(clippy::all)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct RemoveMemberResponse {}
+pub struct RemoveMemberResponse {
+    /// Whether the graph moved to the key the request carried.
+    #[prost(bool, tag = "1")]
+    pub rekeyed: bool,
+    /// How many share codes ended because the member had redeemed them.
+    #[prost(uint32, tag = "2")]
+    pub links_ended: u32,
+}
 /// Asks who the caller shares its graphs with.
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -341,16 +353,26 @@ pub struct ListPeopleResponse {
 }
 /// Asks to stop sharing all of the caller's graphs with someone.
 #[allow(clippy::all)]
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct RemovePersonRequest {
     /// Their account id.
     #[prost(string, tag = "1")]
     pub account: ::prost::alloc::string::String,
+    /// The next key of each graph they lose, under the rules of `RemoveMemberRequest.keys`.
+    #[prost(message, repeated, tag = "2")]
+    pub rekeys: ::prost::alloc::vec::Vec<GraphRekey>,
 }
 /// None of the caller's graphs is shared with them any more.
 #[allow(clippy::all)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct RemovePersonResponse {}
+pub struct RemovePersonResponse {
+    /// Whether the graphs moved to the keys the request carried.
+    #[prost(bool, tag = "1")]
+    pub rekeyed: bool,
+    /// How many share codes ended because they had redeemed them.
+    #[prost(uint32, tag = "2")]
+    pub links_ended: u32,
+}
 /// Asks to change whether an account operates the server.
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]

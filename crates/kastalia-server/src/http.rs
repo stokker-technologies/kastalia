@@ -36,6 +36,11 @@ use crate::agents;
 use crate::graphs::{GraphCalls, PREFIX};
 use crate::server::{Result, Server};
 
+/* === Constants === */
+
+/// How often a running server deletes the share codes that ran out of time.
+const DROP_EXPIRED_EVERY: Duration = Duration::from_secs(60 * 60);
+
 /* === Implementations === */
 
 impl Server {
@@ -86,6 +91,13 @@ impl Server {
             shutdown.await;
             server.stop_serving();
         };
+        let (server, stopping) = (self.clone(), self.stopping().clone());
+        tokio::spawn(async move {
+            while tokio::time::timeout(DROP_EXPIRED_EVERY, stopping.cancelled()).await.is_err() {
+                let server = server.clone();
+                drop(tokio::task::spawn_blocking(move || server.drop_expired()).await);
+            }
+        });
         // Without No-Delay, Replies Larger Than One Segment Wait on Delayed Acks.
         let listener = listener.tap_io(|stream| drop(stream.set_nodelay(true)));
         axum::serve(listener, self.router()).with_graceful_shutdown(signal).await?;
