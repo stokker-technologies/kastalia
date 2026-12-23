@@ -25,6 +25,7 @@ use clap::Args;
 // Local Imports
 use crate::servers::{Found, Servers};
 use crate::target::Target;
+use crate::token::Run;
 use kastalia_engine::sync::{Destination, Replica, Status, follow_all};
 use kastalia_engine::{Graph, Host};
 use kastalia_server::{GraphOptions, serve_graph};
@@ -38,7 +39,10 @@ Prints the address and writes graph.db.endpoint beside the graph, where the SDKs
 with Ctrl+C. The app already serves the graph it has open, so this is for graphs that are not.
 
 A graph that syncs with a server keeps syncing while it is served. One that is only on a server this
-device is logged in to is downloaded first, and kept.";
+device is logged in to is downloaded first, and kept.
+
+With a machine's token in KASTALIA_TOKEN it serves the graph the token opens, from a temporary copy. At
+the end it waits until the server has every change, and fails when one could not be sent.";
 
 /* === Structs === */
 
@@ -59,7 +63,8 @@ pub struct Arguments {
     #[arg(long, value_name = "IP:PORT")]
     address: Option<SocketAddr>,
 
-    /// Require this bearer token instead of a random one
+    /// Require this bearer token instead of a random one; KASTALIA_SERVE_TOKEN keeps it out of the
+    /// process list
     #[arg(long)]
     token: Option<String>,
 
@@ -81,13 +86,24 @@ pub fn run(arguments: Arguments) -> Result<(), String> {
         .enable_all()
         .build()
         .map_err(|error| error.to_string())?;
-    let servers = Servers::of_this_device();
-    let target = match Target::find(arguments.graph.as_deref(), arguments.create) {
-        Err(missing) if !arguments.no_sync && !arguments.read_only => runtime.block_on(fetch(&servers, &arguments, missing))?,
-        found => found?,
+    let by_token = match arguments.no_sync || arguments.create {
+        true => None,
+        false => runtime.block_on(Run::from_environment(arguments.graph.as_deref()))?,
+    };
+    let own = by_token.is_none().then(Servers::of_this_device);
+    let servers = own.as_ref().or(by_token.as_ref().map(|run| &run.servers)).expect("one of the two");
+    let target = match &by_token {
+        Some(run) => runtime.block_on(async {
+            let graph = run.graph(arguments.graph.as_deref().and_then(Path::to_str)).await?;
+            servers.keep(&graph).await
+        })?,
+        None => match Target::find(arguments.graph.as_deref(), arguments.create) {
+            Err(missing) if !arguments.no_sync && !arguments.read_only => runtime.block_on(fetch(servers, &arguments, missing))?,
+            found => found?,
+        },
     };
     let mut options = GraphOptions {
-        token: arguments.token,
+        token: arguments.token.or_else(|| std::env::var("KASTALIA_SERVE_TOKEN").ok()),
         endpoint_file: !arguments.no_endpoint_file,
         ..GraphOptions::default()
     };
@@ -115,11 +131,19 @@ pub fn run(arguments: Arguments) -> Result<(), String> {
     stop_on_signal(stop);
     let _ = stopped.recv();
     server.stop();
+    let sent = match (&by_token, &database) {
+        (Some(run), Some(database)) => runtime.block_on(run.send(database, &destinations, &syncing)),
+        _ => Ok(()),
+    };
     // The Graph's Thread Ends Once Nothing Can Call It, the Sync Included.
     drop(syncing);
+    if let Some(run) = &by_token {
+        runtime.block_on(run.end());
+    }
     drop(runtime);
     let graph = thread.join().map_err(|_| "the graph thread panicked".to_owned())?;
-    graph.close().map_err(|error| error.to_string())
+    graph.close().map_err(|error| error.to_string())?;
+    sent
 }
 
 /* === Private Functions === */

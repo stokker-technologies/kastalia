@@ -21,12 +21,17 @@ use std::time::Duration;
 use kastalia_transport::web::ServerAddress;
 
 // Local Imports
-use super::PRINCIPAL;
 use super::account::Identity;
 use super::replica::{Replica, ReplicaOptions, Status};
 use super::sharing::Pin;
+use super::{PRINCIPAL, Role};
 use crate::error::{Error, Result};
 use crate::host::{Access, Host, Outcome};
+
+/* === Constants === */
+
+/// How often a command that is about to end looks whether its changes went up.
+const SENT_EVERY: Duration = Duration::from_millis(100);
 
 /* === Structs === */
 
@@ -83,6 +88,37 @@ impl Replica {
             }
         };
         tokio::time::timeout(limit, waiting).await.unwrap_or_else(|_| Err("it took too long to catch up".to_owned()))
+    }
+
+    /// Waits, at most `limit`, until the server has every change of the graph at `database` that it
+    /// was sent through `to`, attached files included. The error says why some stayed here.
+    pub async fn sent(&self, database: &Path, to: &Destination, limit: Duration) -> std::result::Result<(), String> {
+        let status = self.status();
+        let sending = async {
+            loop {
+                let (path, server, account) = (database.to_owned(), to.url.clone(), to.account.clone());
+                let unsent = tokio::task::spawn_blocking(move || unsent(&path, &server, &account)).await;
+                if unsent.map_err(|error| error.to_string())?.map_err(|error| error.to_string())? == 0 {
+                    return Ok(());
+                }
+                match &*status.borrow() {
+                    Status::SignIn => return Err("the server ended this login".to_owned()),
+                    Status::Refused { reason } => return Err(reason.clone()),
+                    Status::Online { refusal: Some(reason), .. } => return Err(reason.clone()),
+                    Status::Online { role: Role::Viewer, .. } => return Err("this login may only read the graph".to_owned()),
+                    // Away for a Moment, or Still Sending.
+                    Status::Connecting | Status::Online { .. } | Status::Waiting { .. } => {}
+                }
+                tokio::time::sleep(SENT_EVERY).await;
+            }
+        };
+        let waited = tokio::time::timeout(limit, sending).await;
+        waited.unwrap_or_else(|_| {
+            Err(match &*self.status().borrow() {
+                Status::Waiting { reason, .. } => reason.clone(),
+                _ => "it took too long to send them".to_owned(),
+            })
+        })
     }
 }
 

@@ -291,10 +291,13 @@ impl AccountService for Accounts {
         let request = request.into_inner();
         let unknown = || Status::permission_denied("no account here has this Recovery Phrase");
         if !self.is_here(&request.address, host.as_ref()) {
-            return Err(Status::permission_denied("the Recovery Phrase was meant for another server's address"));
+            return Err(Status::permission_denied("the sign-in was meant for another server's address"));
         }
         let hash = secret::hash(&request.request);
         let mut control = self.server.control();
+        if !request.machine.is_empty() {
+            return prove_machine(&mut control, &hash, &request).map(Response::new);
+        }
         let (account, keys, number) = control.account_by_phrase(&request.key).map_err(internal)?.ok_or_else(unknown)?;
         let phrase = keys.phrase.as_ref().filter(|_| !account.disabled).ok_or_else(unknown)?;
         let public = HybridPublic::from_slice(&phrase.public).map_err(internal)?;
@@ -344,7 +347,7 @@ impl AccountService for Accounts {
     }
 
     async fn approve_sign_in(&self, request: Request<pb::ApproveSignInRequest>) -> Result<Response<pb::ApproveSignInResponse>, Status> {
-        let session = session(&request)?;
+        let session = person(&request)?;
         let request = request.into_inner();
         let share = sealed(&request.share, MAX_MESSAGE, "share")?;
         let asked = self.server.control().ask_sign_in(&request.locator, &session.account.id, &session.device.id, &share);
@@ -363,7 +366,7 @@ impl AccountService for Accounts {
     }
 
     async fn decide_sign_in(&self, request: Request<pb::DecideSignInRequest>) -> Result<Response<pb::DecideSignInResponse>, Status> {
-        let session = session(&request)?;
+        let session = person(&request)?;
         let request = request.into_inner();
         if request.grant.len() > MAX_MESSAGE {
             return Err(Status::invalid_argument("the sealed account key is too long"));
@@ -396,6 +399,7 @@ impl AccountService for Accounts {
             ("", None) => return Err(sign_in_first()),
             (proven, _) => self.proven(proven)?.0,
         };
+        for_people(&account)?;
         let refused = || Status::permission_denied("the change is not signed by the account");
         let (public, keys) = keys_from_pb(request.keys, request.locked_key, request.sealed_profile)?;
         let (change, signer) = KeyChange::verify(&request.change).map_err(|_| refused())?;
@@ -474,7 +478,7 @@ impl AccountService for Accounts {
     }
 
     async fn set_profile(&self, request: Request<pb::SetProfileRequest>) -> Result<Response<pb::SetProfileResponse>, Status> {
-        let session = session(&request)?;
+        let session = person(&request)?;
         let profile = sealed(&request.into_inner().sealed_profile, MAX_NAME, "profile")?;
         self.server.control().set_profile(&session.account.id, &profile).map_err(internal)?;
         Ok(Response::new(pb::SetProfileResponse {}))
@@ -488,6 +492,7 @@ impl AccountService for Accounts {
             ("", None) => return Err(sign_in_first()),
             (proven, _) => self.proven(proven)?.0,
         };
+        for_people(&account)?;
         if self.server.is_owner(&account.id).map_err(internal)? {
             return Err(Status::failed_precondition("this account owns the server, so it cannot be deleted"));
         }
@@ -504,7 +509,7 @@ impl AccountService for Accounts {
     }
 
     async fn restore_account(&self, request: Request<pb::RestoreAccountRequest>) -> Result<Response<pb::RestoreAccountResponse>, Status> {
-        let session = session(&request)?;
+        let session = person(&request)?;
         let mut control = self.server.control();
         control.set_delete_at(&session.account.id, None).map_err(internal)?;
         control.audit(Some(&session.account.id), Some(&session.device.id), "account.restore", "").map_err(internal)?;
@@ -512,7 +517,7 @@ impl AccountService for Accounts {
     }
 
     async fn create_invite(&self, request: Request<pb::CreateInviteRequest>) -> Result<Response<pb::CreateInviteResponse>, Status> {
-        let session = session(&request)?;
+        let session = person(&request)?;
         if !session.account.operator || self.server.is_in_an_app() {
             return Err(Status::permission_denied("only an operator can invite people"));
         }
@@ -522,7 +527,7 @@ impl AccountService for Accounts {
     }
 
     async fn set_operator(&self, request: Request<pb::SetOperatorRequest>) -> Result<Response<pb::SetOperatorResponse>, Status> {
-        let session = session(&request)?;
+        let session = person(&request)?;
         let request = request.into_inner();
         self.server.set_operator(&session.account.id, &request.account, request.operator).map_err(|error| match error {
             Error::Invalid(reason) => Status::permission_denied(reason),
@@ -599,6 +604,7 @@ impl AccountService for Accounts {
                 operator: found.operator,
                 operator_locked: control.is_admin(account),
                 link: member.and_then(|member| member.link.clone()).unwrap_or_default(),
+                last_used_at: member.filter(|_| found.machine).and_then(|member| member.last_used_at).unwrap_or(0),
                 account: found.id,
             })
         };
@@ -630,7 +636,7 @@ impl AccountService for Accounts {
     }
 
     async fn create_graph(&self, request: Request<pb::CreateGraphRequest>) -> Result<Response<pb::CreateGraphResponse>, Status> {
-        let session = session(&request)?;
+        let session = person(&request)?;
         let update = request.into_inner().graph.ok_or_else(|| Status::invalid_argument("the graph is missing"))?;
         let id = NodeId::parse(&update.graph).ok_or_else(|| Status::invalid_argument("the graph id is not valid"))?;
         let change = change_from_pb(&session.account, update)?;
@@ -648,7 +654,7 @@ impl AccountService for Accounts {
     }
 
     async fn update_graphs(&self, request: Request<pb::UpdateGraphsRequest>) -> Result<Response<pb::UpdateGraphsResponse>, Status> {
-        let session = session(&request)?;
+        let session = person(&request)?;
         let changes = request
             .into_inner()
             .graphs
@@ -661,7 +667,7 @@ impl AccountService for Accounts {
     }
 
     async fn delete_graph(&self, request: Request<pb::DeleteGraphRequest>) -> Result<Response<pb::DeleteGraphResponse>, Status> {
-        let session = session(&request)?;
+        let session = person(&request)?;
         let id = request.into_inner().id;
         self.uncontested(&session.account.id)?;
         let server = self.server.clone();
@@ -676,7 +682,7 @@ impl AccountService for Accounts {
     }
 
     async fn join_graph(&self, request: Request<pb::JoinGraphRequest>) -> Result<Response<pb::JoinGraphResponse>, Status> {
-        let session = session(&request)?;
+        let session = person(&request)?;
         let request = request.into_inner();
         let join = request.join.ok_or_else(|| Status::invalid_argument("the link's signature is missing"))?;
         let account = &session.account;
@@ -715,6 +721,29 @@ impl AccountService for Accounts {
 
 /* === Private Functions === */
 
+/// Signs in the machine whose account key signed `request`; there is no phrase to open anything with.
+fn prove_machine(control: &mut Control, hash: &str, request: &pb::ProveSignInRequest) -> Result<pb::ProveSignInResponse, Status> {
+    let unknown = || Status::permission_denied("this token was removed, or its time is over");
+    let found = control.account(&request.machine).map_err(internal)?;
+    let account = found.filter(|account| account.machine && !account.disabled).ok_or_else(unknown)?;
+    AccountPublic::from_slice(&account.keys.account)
+        .map_err(internal)?
+        .verify(Purpose::SignIn, &proof(&request.request, &request.address), &signature(&request.signature)?)
+        .map_err(|_| unknown())?;
+    // Its Time May Be Over Before the Account Is Tidied Away.
+    if control.graphs(&account.id, None, 1).map_err(internal)?.is_empty() {
+        return Err(unknown());
+    }
+    if !control.prove_sign_in(hash, &account.id, account.number).map_err(internal)? {
+        return Err(waits_no_more());
+    }
+    Ok(pb::ProveSignInResponse {
+        keys: Some(keys_to_pb(&account.keys)),
+        account: account.id,
+        ..pb::ProveSignInResponse::default()
+    })
+}
+
 /// Reads a change of a graph's member list, checking that `owner` signed it and that it is about the
 /// links whose keys it brings.
 fn change_from_pb(owner: &control::Account, update: pb::GraphUpdate) -> Result<control::Change, Status> {
@@ -733,6 +762,15 @@ fn change_from_pb(owner: &control::Account, update: pb::GraphUpdate) -> Result<c
                     return Err(Status::invalid_argument("the member list does not name this link"));
                 }
             }
+            for machine in &update.machines {
+                check_id(&machine.account)?;
+                let public =
+                    AccountPublic::from_slice(&machine.public_key).map_err(|_| Status::invalid_argument("malformed machine key"))?;
+                let listed = list.member(&machine.account).filter(|member| member.keys == Identity::new(&public, None));
+                if listed.is_none_or(|member| member.kind != members::Kind::Machine || member.expires_at.is_none()) {
+                    return Err(Status::invalid_argument("the member list does not name this machine, or gives it no end"));
+                }
+            }
             Some(listed(list, update.signed_list))
         }
     };
@@ -746,6 +784,17 @@ fn change_from_pb(owner: &control::Account, update: pb::GraphUpdate) -> Result<c
         name,
         keys: update.keys.into_iter().map(graph_key_from_pb).collect::<Result<_, _>>()?,
         links: update.links.into_iter().map(|link| control::NewLink { id: link.id, public: link.public_key }).collect(),
+        machines: update
+            .machines
+            .into_iter()
+            .map(|machine| {
+                Ok(control::NewMachine {
+                    account: machine.account,
+                    public: machine.public_key,
+                    pin: sealed(&machine.sealed_pin, MAX_SEALED, "pin")?,
+                })
+            })
+            .collect::<Result<_, Status>>()?,
         removed: update.removed,
     })
 }
@@ -933,6 +982,20 @@ fn cursor(token: &str) -> Result<Option<(i64, String)>, Status> {
 
 fn session<T>(request: &Request<T>) -> Result<Session, Status> {
     request.extensions().get::<Session>().cloned().ok_or_else(sign_in_first)
+}
+
+/// The session of a person's device: a machine only opens its one graph.
+fn person<T>(request: &Request<T>) -> Result<Session, Status> {
+    let session = session(request)?;
+    for_people(&session.account)?;
+    Ok(session)
+}
+
+fn for_people(account: &control::Account) -> Result<(), Status> {
+    match account.machine {
+        true => Err(Status::permission_denied("a machine's token opens its graph and nothing else")),
+        false => Ok(()),
+    }
 }
 
 fn sign_in_first() -> Status {

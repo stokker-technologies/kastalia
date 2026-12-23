@@ -19,7 +19,7 @@ from pathlib import Path
 
 from kastalia._errors import AuthenticationError, Error, NotServedError, UnavailableError
 from kastalia._graph import Graph
-from kastalia._serve import Server
+from kastalia._serve import TOKEN, Server
 
 # === Public Exports === #
 
@@ -46,16 +46,25 @@ def connect(
 
     When neither the app nor ``kastalia serve`` serves the graph, this starts ``kastalia serve`` until the
     graph is closed or the script ends. With ``start=False`` that is a :class:`NotServedError` instead.
+
+    A job without a login sets ``KASTALIA_TOKEN`` to a machine's token. This then opens the graph of that
+    token, and closing it waits until the graph's server has every change.
     """
     if url is not None:
         if graph is not None:
             raise TypeError("give a graph or a url, not both")
         return Graph(url, token, principal)
+    if os.environ.get(TOKEN) and (graph is None or not Path(graph).expanduser().exists()):
+        if not start:
+            raise NotServedError(f"the graph {TOKEN} opens is served by `kastalia serve`, which start=False rules out")
+        return _serve(graph, principal)
     try:
         return _open_graph(principal) if graph is None else _connect_to(_locate(graph), principal)
     except NotServedError:
         if not start:
             raise
+    if graph is not None and (path := _locate(graph)).exists():
+        graph = path
     return _serve(graph, principal)
 
 
@@ -78,31 +87,17 @@ def _connect_to(path: Path, principal: str) -> Graph:
 
 def _serve(graph: str | os.PathLike[str] | None, principal: str) -> Graph:
     """Start a server for the graph and connect to it."""
-    if graph is not None:
-        path = _locate(graph)
-        graph = path if path.exists() else graph
     server = Server(None if graph is None else os.fspath(graph))
     try:
-        # A Downloaded Graph Is in the App's List Only Now, so the Server's Address Says Which One It Is.
-        paths = [*_registered().values(), *([] if graph is None else [Path(graph)])]
-        served = next((path for path in paths if _address(path) == server.url), None)
-        if served is None:
-            raise NotServedError("kastalia serve started, but wrote no endpoint file beside the graph")
-        connected = _connect_to(served, principal)
-    except BaseException:
+        connected = Graph(server.url, server.token, principal)
+    except BaseException as error:
         server.stop()
+        if isinstance(error, AuthenticationError):
+            raise NotServedError("the `kastalia` command is older than this package; update it") from None
         raise
     # Also Stops It When the Graph Is Never Closed.
     connected._closing = weakref.finalize(connected, server.stop)
     return connected
-
-
-def _address(path: Path) -> str | None:
-    """The address in the endpoint file beside the graph at ``path``."""
-    try:
-        return tomllib.loads(_endpoint(path).read_text(encoding="utf-8")).get("url")
-    except (OSError, tomllib.TOMLDecodeError):
-        return None
 
 
 def _endpoint(path: Path) -> Path:

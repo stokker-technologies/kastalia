@@ -20,7 +20,9 @@ mod sharing;
 
 /* === Re-Exports === */
 
-pub use sharing::{Change, Changed, GraphKey, GraphRecord, Joined, Link, ListedGraph, ListedLink, ListedMember, Member, NewLink};
+pub use sharing::{
+    Change, Changed, GraphKey, GraphRecord, Joined, Link, ListedGraph, ListedLink, ListedMember, Member, NewLink, NewMachine,
+};
 
 /* === Imports === */
 
@@ -49,6 +51,9 @@ pub const UNDO_LIFE: i64 = 7 * DAY;
 
 /// How long a deleted account can be brought back without its Recovery Phrase.
 pub const DELETE_AFTER: i64 = 30 * DAY;
+
+/// How long a machine stays signed in without calling the server. It signs in again with its token.
+pub const MACHINE_IDLE: i64 = DAY;
 
 const DAY: i64 = 24 * 60 * 60 * 1000;
 
@@ -461,6 +466,7 @@ impl Control {
         transaction.execute("DELETE FROM sign_ins WHERE expires_at <= ?1", [at])?;
         transaction.execute("DELETE FROM links WHERE expires_at <= ?1", [at])?;
         transaction.execute("DELETE FROM members WHERE expires_at <= ?1", [at])?;
+        transaction.execute(sharing::END_MACHINES, [])?;
         transaction.execute("DELETE FROM replaced WHERE until <= ?1", [at])?;
         transaction.execute_batch(
             "DELETE FROM graph_keys WHERE holder NOT IN (SELECT id FROM accounts) AND holder NOT IN (SELECT id FROM links);
@@ -834,7 +840,8 @@ impl Control {
             )
             .optional()?;
         let Some(device) = found else { return Ok(None) };
-        let account = self.account(&device.account)?.filter(|account| !account.disabled);
+        let idle = now().saturating_sub(device.last_used_at);
+        let account = self.account(&device.account)?.filter(|account| !account.disabled && !(account.machine && idle >= MACHINE_IDLE));
         Ok(account.map(|account| (device, account)))
     }
 
@@ -954,7 +961,7 @@ impl Control {
     }
 
     /// Records that the waiting device proved the Recovery Phrase of `account`, for the keys it had
-    /// after `number` changes.
+    /// after `number` changes, or the token of a machine.
     pub fn prove_sign_in(&mut self, request: &str, account: &str, number: i64) -> Result<bool> {
         self.step(
             "UPDATE sign_ins SET state = 'proven', account = ?3, number = ?4
@@ -967,6 +974,12 @@ impl Control {
     pub fn finish_sign_in(&mut self, request: &str, account: &str, device: &NewDevice, token: &str) -> Result<()> {
         let transaction = self.connection.transaction()?;
         transaction.execute("DELETE FROM sign_ins WHERE request = ?1", [request])?;
+        // A Machine Is a New Device Each Run, So the Ones Before Would Pile Up.
+        transaction.execute(
+            "DELETE FROM devices WHERE account = ?1 AND (revoked_at IS NOT NULL OR last_used_at <= ?2)
+             AND EXISTS (SELECT 1 FROM accounts WHERE id = ?1 AND kind = 'machine')",
+            params![account, now() - MACHINE_IDLE],
+        )?;
         insert_device(&transaction, account, device, token, now())?;
         transaction.commit()?;
         Ok(())

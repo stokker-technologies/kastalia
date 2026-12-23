@@ -19,6 +19,13 @@ use std::process::{Child, ChildStdout, Command, Output, Stdio};
 // Third Party Imports
 use serde_json::{Value, json};
 
+// Local Imports
+use kastalia_crypto::link::LinkSecret;
+use kastalia_crypto::phrase::RecoveryPhrase;
+use kastalia_domain::NodeId;
+use kastalia_engine::sync::sharing::{self, Change, NewMachine, Pins};
+use kastalia_engine::sync::{Role, ServerAddress, ShareLink, account, join_server};
+
 /* === Constants === */
 
 const KASTALIA: &str = env!("CARGO_BIN_EXE_kastalia-cli");
@@ -187,4 +194,66 @@ fn the_old_programs_still_work() {
     let folder = folder.to_str().unwrap();
     let _served = serve(OLD_SERVE, config.path(), &[folder, "--create"]);
     assert!(!tools(OLD_MCP, config.path(), &["--graph", folder, "--principal", "agent:claude-code"]).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_token_serves_its_graph_and_sends_every_change_before_the_end() {
+    let folder = tempfile::tempdir().unwrap();
+    let config = kastalia_server::Config::local(folder.path().join("server"));
+    let server = tokio::task::spawn_blocking(move || kastalia_server::Server::open(config)).await.unwrap().unwrap();
+    let code = server.setup_code().unwrap().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut address = ServerAddress {
+        url: format!("http://{}", listener.local_addr().unwrap()),
+        token: String::new(),
+    };
+    tokio::spawn(async move { server.serve_on(listener, std::future::pending()).await });
+    let phrase = RecoveryPhrase::generate().unwrap();
+    let owner = account::create(&address, &code, &phrase, "Ana", "Laptop").await.unwrap();
+    address.token = owner.token;
+    let graph = NodeId::generate();
+    sharing::publish(&address, &owner.identity, &graph.to_string(), "Test Reports", "Ana").await.unwrap();
+    let secret = LinkSecret::generate(owner.identity.keys.account).unwrap();
+    let new_machine = NewMachine {
+        secret: secret.clone(),
+        name: "Nightly Tests".into(),
+        role: Role::Editor,
+        expires_at: kastalia_server::now() + 60 * 60 * 1000,
+    };
+    let change = Change {
+        new_machine: Some(new_machine),
+        ..Change::default()
+    };
+    sharing::change(&address, &owner.identity, &graph.to_string(), &Pins::new(), &change).await.unwrap();
+    let token = ShareLink { url: address.url.clone(), secret }.to_string();
+
+    // The Job Writes Through the Server It Started, on a Machine Without a Login.
+    let job = folder.path().join("job");
+    let mut child = command(KASTALIA, &job)
+        .arg("serve")
+        .env("KASTALIA_TOKEN", &token)
+        .env("KASTALIA_SERVE_TOKEN", "local")
+        .env("KASTALIA_SERVE_STDIN", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut url = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut url).unwrap();
+    let mut client = kastalia::Client::builder().token("local").connect_to_url(url.trim()).await.unwrap();
+    client.create_page("Run 42", &["Passed".into()]).await.unwrap();
+    drop(client);
+    drop(child.stdin.take());
+    assert!(child.wait().unwrap().success());
+    assert!(!job.join("graphs.toml").exists(), "the app's list never hears of it");
+
+    // The Owner Has the Page.
+    let joined = join_server(&address, graph, &folder.path().join("copy"), Some(owner.identity.into())).await.unwrap();
+    let copy = kastalia_engine::Graph::open_read_only(&joined.database).unwrap();
+    assert!(copy.page("Run 42").is_some());
+
+    // A Job That Means Another Graph Stops, and So Does One Whose Token Is None.
+    let serve = |token: &str, graph: &str| command(KASTALIA, &job).args(["serve", graph]).env("KASTALIA_TOKEN", token).output().unwrap();
+    assert!(text(&serve(&token, "Notes").stderr).contains("opens the graph Test Reports, not Notes"));
+    assert!(text(&serve("secret", "Notes").stderr).contains("not a token"));
 }

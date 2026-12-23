@@ -29,7 +29,9 @@ mod mcp;
 mod path;
 mod serve;
 mod servers;
+mod share;
 mod target;
+mod token;
 
 /* === Re-Exports === */
 
@@ -52,6 +54,7 @@ use clap::{Args, Parser, Subcommand};
 
 const GRAPHS: &str = "GRAPH is a graph's name in the app, its folder, or its graph.db. Left out, it is the default graph.
 `export` and `serve` also take the name of a graph on a server this device is logged in to.
+KASTALIA_TOKEN logs `export` and `serve` in to the one graph a machine's token opens.
 Write ./name for a folder that shares its name with a command.";
 
 /* === Structs === */
@@ -97,6 +100,14 @@ enum Command {
     #[command(long_about = auth::ABOUT)]
     Auth(auth::Arguments),
 
+    /// Share a graph with a person or a machine, such as a CI job
+    #[command(long_about = share::SHARE)]
+    Share(share::Share),
+
+    /// Stop sharing a graph with a person or a machine
+    #[command(long_about = share::UNSHARE)]
+    Unshare(share::Unshare),
+
     /// Import a Logseq graph or a folder of Markdown files
     Import(import::Arguments),
 
@@ -128,6 +139,8 @@ pub fn dispatch() -> Result<Option<Target>, ExitCode> {
         Command::Mcp(arguments) => mcp::run(arguments),
         Command::Export(arguments) => export::run(arguments),
         Command::Auth(arguments) => auth::run(arguments),
+        Command::Share(arguments) => share::share(arguments),
+        Command::Unshare(arguments) => share::unshare(arguments),
         Command::Import(arguments) => import::run(arguments),
         Command::Graphs => graphs::run(),
         #[cfg(windows)]
@@ -213,6 +226,17 @@ mod tests {
         }
         assert!(parse(&["auth"]).is_err(), "it needs a command");
         assert!(parse(&["auth", "login", "--new", "--phrase"]).is_err(), "an account is new or it is not");
+    }
+
+    #[test]
+    fn a_graph_is_shared_with_a_person_or_a_machine() {
+        assert!(parse(&["share", "Test Reports"]).is_ok());
+        assert!(parse(&["share", "Test Reports", "--machine", "Nightly tests", "--role", "editor", "--days", "90"]).is_ok());
+        assert!(parse(&["unshare", "Test Reports", "Nightly tests"]).is_ok());
+        for days in ["0", "366"] {
+            assert!(parse(&["share", "Test Reports", "--days", days]).is_err(), "{days} days");
+        }
+        assert!(parse(&["unshare", "Test Reports"]).is_err(), "it says whom");
     }
 
     #[test]

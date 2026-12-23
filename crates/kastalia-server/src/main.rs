@@ -22,7 +22,7 @@ use clap::{Args, Parser, Subcommand};
 // Local Imports
 use kastalia_crypto::backup::BackupSecret;
 use kastalia_server::{Config, Server, backup};
-use kastalia_storage::control::{CodeKind, Control};
+use kastalia_storage::control::{self, CodeKind, Control};
 
 /* === Constants === */
 
@@ -151,7 +151,11 @@ fn run(command: Command) -> Result<(), String> {
         Command::Health => health(&config),
         Command::Account(Account::List) | Command::Accounts => {
             for account in control(&config)?.accounts().map_err(|error| error.to_string())? {
-                let role = if account.operator { "operator" } else { "member" };
+                let role = match account {
+                    control::Account { machine: true, .. } => "machine",
+                    control::Account { operator: true, .. } => "operator",
+                    _ => "member",
+                };
                 let state = if account.delete_at.is_some() { " (being deleted)" } else { "" };
                 println!("{}  {role}{state}", account.id);
             }

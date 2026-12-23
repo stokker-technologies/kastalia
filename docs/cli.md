@@ -10,6 +10,7 @@ kastalia mcp notes                         # serve a graph to an AI agent
 kastalia export notes notes.pdf            # export a graph as PDF or Markdown
 kastalia export team out.pdf --delete-copy # export a graph from a server, keeping no copy
 kastalia auth login                        # log a machine without the app in to a server
+kastalia share reports --machine nightly   # make a token for a CI job
 kastalia import ~/vault notes --create     # import Logseq or Markdown into a graph
 kastalia graphs                            # list the graphs the app knows
 ```
@@ -72,6 +73,32 @@ deletes the file once it is empty. Whoever can read the file can open every grap
 treat it like an SSH key. Only a finished `auth login` makes it: until then the app on such a machine
 keeps secrets for the session only.
 
+## Machines and CI
+
+A script or CI job has nobody logged in, so it gets a **token** for one graph:
+
+```sh
+kastalia share "Test Reports" --machine "Nightly Tests" --role editor --days 90
+```
+
+Only the graph's owner can make one. The token goes to standard output once and is kept nowhere: store
+it as a secret, and pass it to the job as `KASTALIA_TOKEN`. `serve` and `export` then open the graph the
+token is for, and the Python SDK's `kastalia.connect()` does the same.
+
+- **It is an entry on the graph's member list.** The Share dialog lists the machine with its role, when
+  it last ran and when it ends. `kastalia unshare "Test Reports" "Nightly Tests"` or Remove ends it at
+  once, and the graph gets a new key.
+- **Every run logs in by itself.** The login ends with the run, or a day after its last call. The copy it
+  works on is in a temporary folder and deleted at the end; the app's own graphs and logins on that
+  machine are not touched.
+- **`serve` sends everything before it ends**, and fails when a change did not reach the server.
+- **It ends by itself**, after 90 days or `--days`, at most 365.
+
+Whoever has the token can read the whole graph, so give CI a graph of its own. `--no-sync`, `--create` or a
+path that exists leave the token unused.
+
+Without `--machine`, `kastalia share GRAPH` prints a share link for one person, valid for 7 days.
+
 ## Commands
 
 - **`serve [GRAPH]`** runs the graph service for a graph the app does not have open, prints its
@@ -85,6 +112,8 @@ keeps secrets for the session only.
   app. See [Graphs on a Server](#graphs-on-a-server) for one that syncs.
 - **`auth login`**, **`auth logout`** and **`auth status`** log this device in to servers and out of
   them. See [Logging In](#logging-in).
+- **`share GRAPH`** and **`unshare GRAPH NAME`** decide who may open a graph on a server. See
+  [Machines and CI](#machines-and-ci).
 - **`import SOURCE GRAPH`** reads a Logseq DB graph, a folder of Markdown files (a Logseq file graph
   or an Obsidian vault) or one Markdown file. It works out which; `--from logseq`, `markdown` or
   `outline` says so. An outline folder, with text in Kastalia's own markup, always needs

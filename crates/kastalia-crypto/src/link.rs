@@ -75,6 +75,12 @@ impl LinkSecret {
         id(&self.code())
     }
 
+    /// The id of the machine's account: the token has it, so it needs no other name for itself.
+    pub fn account(&self) -> String {
+        let id = self.secret.derive(b"kastalia machine account v2");
+        id.as_bytes()[..16].iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
     /// The link's own key pair, or the machine's account key.
     pub fn key(&self) -> AccountKey {
         AccountKey::from_seed(self.secret.derive(b"kastalia link key v2"))

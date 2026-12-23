@@ -295,7 +295,7 @@ fn called(server: &Server) -> String {
 }
 
 /// The name the server lists this device under.
-fn device_name() -> String {
+pub fn device_name() -> String {
     let named = |name: &str| std::env::var(name).ok();
     let name = named("COMPUTERNAME").or_else(|| named("HOSTNAME")).or_else(|| std::fs::read_to_string("/etc/hostname").ok());
     name.map(|name| name.trim().to_owned())

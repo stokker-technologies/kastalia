@@ -36,7 +36,8 @@ service AccountService {
   rpc PollSignIn(PollSignInRequest) returns (PollSignInResponse);
   // Answers the approving device once. Needs only the sign-in's request.
   rpc AnswerSignIn(AnswerSignInRequest) returns (AnswerSignInResponse);
-  // Proves the Recovery Phrase and returns what it opens. Needs only the sign-in's request.
+  // Proves the Recovery Phrase, or a machine's token, and returns what it opens. Needs only the
+  // sign-in's request.
   rpc ProveSignIn(ProveSignInRequest) returns (ProveSignInResponse);
   // Enrolls the device with the account key it received and returns its token. Needs only the
   // sign-in's request.
@@ -192,19 +193,21 @@ message AnswerSignInRequest {
 // The answer was passed on.
 message AnswerSignInResponse {}
 
-// Proves the Recovery Phrase.
+// Proves the Recovery Phrase, or a machine's token.
 message ProveSignInRequest {
   // The secret `BeginSignIn` returned.
   string request = 1;
-  // The fingerprint of the phrase's signing key on this server.
+  // The fingerprint of the phrase's signing key on this server; empty for a machine.
   bytes key = 2;
   // The address the device connected to, so a server cannot pass the proof on to another.
   string address = 3;
-  // The phrase's signature over the request and the address.
+  // The signature of the phrase, or of the machine's account key, over the request and the address.
   bytes signature = 4;
+  // The machine's account; empty for a phrase.
+  string machine = 5;
 }
 
-// What a proven phrase opens.
+// What a proven phrase opens. A machine gets only its account and keys.
 message ProveSignInResponse {
   // The account's id.
   string account = 1;
@@ -629,6 +632,19 @@ message GraphUpdate {
   // Accounts that joined through a link and stay off the list. The call is refused as aborted when
   // someone joined whom neither this nor the list names.
   repeated string removed = 6;
+  // The machines that are new on the list.
+  repeated NewMachine machines = 7;
+}
+
+// A machine that is new on a member list, such as a CI job. Its account serves this one graph and
+// ends with its entry.
+message NewMachine {
+  // The account's id, which its token holds.
+  string account = 1;
+  // The account key's public half, as in `AccountKeys`.
+  bytes public_key = 2;
+  // The owner and the member list the machine trusts, sealed for it.
+  bytes sealed_pin = 3;
 }
 
 // Someone who holds a graph's keys.
@@ -647,6 +663,8 @@ message Holder {
   bool operator_locked = 6;
   // The open share link they joined with, which ends when they are removed.
   string link = 7;
+  // When it last called the server, in Unix milliseconds; 0 when it never did. Machines only.
+  int64 last_used_at = 8;
 }
 
 // A share link's word that an account joined with it.

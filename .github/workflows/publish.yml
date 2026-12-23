@@ -131,6 +131,12 @@ jobs:
             echo "$name=$value" >> "$GITHUB_ENV"
           fi
         done
+    # Builds the Python Package With the Command Line Inside.
+    - name: Install uv
+      uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+      with:
+        version: 0.11.32
+        enable-cache: false
     - name: Package the Installers
       run: mise run package -- --target ${{ matrix.target }} --skip-build
       env:

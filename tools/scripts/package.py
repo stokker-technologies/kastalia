@@ -14,6 +14,7 @@ and an AppImage; every platform also gets a portable archive. All of them carry 
 the notice, the font licenses and the generated third-party notices, the organization pack as
 organization/, and the built-in pages from assets/welcome and assets/whats-new as welcome/ and
 whats-new/ beside the app. Outputs land in target/package as <name>-<version>-<os>-<arch>.<ext>.
+The Python package with the command line inside, a wheel, lands beside them.
 
 The organization pack is assets/organization unless --organization names another. Another pack
 brands the build: its label names the app, the installers and the Windows executable, its
@@ -58,6 +59,14 @@ TOOLS = [("kastalia-cli", "kastalia-serve"), ("kastalia-cli", "kastalia-mcp")]
 # console there. Elsewhere the app is the command line too.
 CONSOLE = "kastalia-cli"
 CONSOLE_PATH = "bin/kastalia.exe"
+# The platform a Python package with the command line inside is for. Linux builds need the glibc of
+# Ubuntu 22.04, on which releases are built.
+WHEEL_PLATFORMS = {
+    "x86_64-unknown-linux-gnu": "manylinux_2_35_x86_64",
+    "aarch64-unknown-linux-gnu": "manylinux_2_35_aarch64",
+    "x86_64-pc-windows-msvc": "win_amd64",
+    "universal-apple-darwin": "macosx_11_0_universal2",
+}
 # The Windows setup's sections that put `bin` on the person's PATH and take it off. The first runs
 # before the files are installed, so it brings its own copy, which NSIS stores only once.
 NSIS_PATH = r"""
@@ -279,6 +288,9 @@ def main() -> int:
     stem = f"{binary}-{version}-{system}-{arch_name(args.target)}"
     collect(WORK, stem, formats)
     portable(release, binary, stem, system)
+    # The Python Package Is the Product's Own, So a Branded Build Has None.
+    if not args.organization and not args.formats:
+        wheel(release, args.target)
     for path in sorted(PACKAGE.glob(f"{binary}-*")):
         print(f"packaged {path}")
     return 0
@@ -323,7 +335,7 @@ def build(target: str, release: Path, binary: str, pack: Pack) -> None:
         run(["cargo", "build", "--locked", "--release", *packages, "--target", triple], pack.build_environment())
     if target == UNIVERSAL:
         release.mkdir(parents=True, exist_ok=True)
-        for name in [binary, *tools()]:
+        for name in [binary, CONSOLE, *tools()]:
             parts = [str(release.parent.parent / triple / "release" / name) for triple in targets]
             run(["lipo", "-create", "-output", str(release / name), *parts])
 
@@ -490,6 +502,19 @@ def portable(release: Path, binary: str, stem: str, system: str) -> None:
         for name in tools():
             archive.add(release / name, f"{stem}/{name}")
         archive.add(NOTICES, f"{stem}/notices")
+
+
+def wheel(release: Path, target: str) -> None:
+    """Build the Python package with the command-line program inside, for machines without the app."""
+    program = f"{CONSOLE}.exe" if os_name(target) == "windows" else CONSOLE
+    run(
+        ["uv", "build", "--wheel", "--out-dir", str(PACKAGE.resolve()), "sdk/python"],
+        {
+            "KASTALIA_WHEEL_PROGRAM": str((release / program).resolve()),
+            "KASTALIA_WHEEL_PLATFORM": WHEEL_PLATFORMS[target],
+            "KASTALIA_WHEEL_NOTICES": str(NOTICES.resolve()),
+        },
+    )
 
 
 def tool_crates(system: str = "") -> list[tuple[str, str]]:

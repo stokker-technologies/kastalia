@@ -20,7 +20,7 @@ use std::collections::HashSet;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 // Local Imports
-use super::{Control, limit_of};
+use super::{Control, Keys, insert_account, limit_of};
 use crate::Role;
 use crate::error::Result;
 use crate::store::now;
@@ -66,6 +66,9 @@ pub struct Member {
 
     /// Set until the owner's member list names them.
     pub joined: Option<Joined>,
+
+    /// When one of their devices last called the server; `None` when none ever signed in.
+    pub last_used_at: Option<i64>,
 }
 
 /// What someone who joined through a link left for the graph's owner.
@@ -113,6 +116,9 @@ pub struct Change {
     /// The public keys of links that are new on the list.
     pub links: Vec<NewLink>,
 
+    /// The machines that are new on the list.
+    pub machines: Vec<NewMachine>,
+
     /// Accounts that joined through a link and stay off the list.
     pub removed: Vec<String>,
 }
@@ -149,6 +155,18 @@ pub struct ListedLink {
 pub struct NewLink {
     pub id: String,
     pub public: Vec<u8>,
+}
+
+/// A machine that is new on a list. Its account exists for that one graph and ends with its entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewMachine {
+    pub account: String,
+
+    /// Its account key's public half.
+    pub public: Vec<u8>,
+
+    /// What it trusts about the graph, sealed to it by the owner.
+    pub pin: Vec<u8>,
 }
 
 /* === Enums === */
@@ -236,6 +254,7 @@ impl Control {
             for table in ["members", "links", "graph_keys", "pins"] {
                 transaction.execute(&format!("DELETE FROM {table} WHERE graph = ?1"), [id])?;
             }
+            transaction.execute(END_MACHINES, [])?;
         }
         transaction.commit()?;
         Ok(deleted)
@@ -262,7 +281,8 @@ impl Control {
     /// Everyone but its owner who may open `graph`, in the order they were added.
     pub fn members(&self, graph: &str) -> Result<Vec<Member>> {
         let mut statement = self.connection.prepare(
-            "SELECT m.account, m.role, m.added_at, m.link, l.id IS NOT NULL, m.joined_with, m.name, m.link_key
+            "SELECT m.account, m.role, m.added_at, m.link, l.id IS NOT NULL, m.joined_with, m.name, m.link_key,
+                 (SELECT MAX(last_used_at) FROM devices WHERE account = m.account)
              FROM members m LEFT JOIN links l ON l.id = m.link WHERE m.graph = ?1 ORDER BY m.added_at, m.account",
         )?;
         let rows = statement.query_map([graph], |row| {
@@ -282,6 +302,7 @@ impl Control {
                     _ => None,
                 },
                 link: link.filter(|_| open),
+                last_used_at: row.get(8)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -421,6 +442,9 @@ impl Control {
 
 /* === Private Functions === */
 
+/// Deletes the accounts of machines that are on no graph any more, which signs them out.
+pub(super) const END_MACHINES: &str = "DELETE FROM accounts WHERE kind = 'machine' AND id NOT IN (SELECT account FROM members)";
+
 fn apply(transaction: &Transaction<'_>, owner: &str, change: &Change) -> Result<Changed> {
     let graph = &change.graph;
     let version: Option<i64> = transaction
@@ -460,6 +484,25 @@ fn apply(transaction: &Transaction<'_>, owner: &str, change: &Change) -> Result<
             transaction.execute(&format!("DELETE FROM {table} WHERE graph = ?1 AND account = ?2"), [graph, account])?;
         }
         transaction.execute("DELETE FROM graph_keys WHERE graph = ?1 AND holder = ?2", [graph, account])?;
+    }
+    transaction.execute(END_MACHINES, [])?;
+    for machine in &change.machines {
+        let taken = "SELECT EXISTS (SELECT 1 FROM accounts WHERE id = ?1)";
+        let Some(member) = list.members.iter().find(|member| member.account == machine.account) else { return Ok(Changed::Stale) };
+        if transaction.query_row(taken, [&machine.account], |row| row.get::<_, bool>(0))? {
+            return Ok(Changed::Stale);
+        }
+        let keys = Keys {
+            account: machine.public.clone(),
+            phrase: None,
+            profile: Vec::new(),
+        };
+        insert_account(transaction, &machine.account, "machine", 0, &keys, now())?;
+        transaction.execute(
+            "INSERT INTO members (graph, account, role, added_at) VALUES (?1, ?2, ?3, ?4)",
+            params![graph, machine.account, member.role.as_str(), now()],
+        )?;
+        insert_pin(transaction, graph, &machine.account, 0, &machine.pin)?;
     }
     for member in &list.members {
         let kept = transaction.execute(
@@ -645,6 +688,7 @@ mod tests {
             name: None,
             keys: keys.iter().map(|holder| key(holder, epoch)).collect(),
             links: links.iter().map(|id| NewLink { id: (*id).into(), public: vec![2] }).collect(),
+            machines: vec![],
             removed: vec![],
         }
     }
@@ -691,6 +735,38 @@ mod tests {
         join(&mut control, "eve", "l", 2).unwrap();
         assert_eq!((control.link("l").unwrap(), control.graph_keys("g", "l", 0).unwrap()), (None, vec![]));
         assert_eq!(control.join("ana", &joined("l")).unwrap(), None);
+    }
+
+    #[test]
+    fn a_machine_exists_as_long_as_its_entry() {
+        let mut control = shared();
+        let mut change = next(2, &["robot"], &[], &["ana", "robot"]);
+        assert_eq!(control.change_graphs("ana", std::slice::from_ref(&change)).unwrap(), Changed::Stale, "nobody knows it yet");
+        change.machines = vec![NewMachine {
+            account: "robot".into(),
+            public: vec![7],
+            pin: vec![8],
+        }];
+        assert_eq!(control.change_graphs("ana", &[change]).unwrap(), Changed::Done);
+        let robot = control.account("robot").unwrap().unwrap();
+        assert!(robot.machine && !robot.operator && robot.keys.account == [7]);
+        assert_eq!(control.role("g", "robot").unwrap(), Some(Role::Editor));
+        assert_eq!(control.pin("g", "robot", 0).unwrap(), Some(vec![8]));
+        assert_eq!(control.members("g").unwrap()[0].last_used_at, None, "it never ran");
+
+        // Another Machine Cannot Take the Same Account.
+        let mut again = next(3, &["robot"], &[], &["ana", "robot"]);
+        again.machines = vec![NewMachine {
+            account: "robot".into(),
+            public: vec![9],
+            pin: vec![8],
+        }];
+        assert_eq!(control.change_graphs("ana", &[again]).unwrap(), Changed::Stale);
+
+        // Off the List, It Is Gone With Its Keys.
+        assert_eq!(control.change_graphs("ana", &[next(3, &[], &[], &["ana"])]).unwrap(), Changed::Done);
+        assert_eq!(control.account("robot").unwrap(), None);
+        assert_eq!(control.graph_keys("g", "robot", 0).unwrap(), vec![]);
     }
 
     #[test]

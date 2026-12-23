@@ -37,6 +37,7 @@ use kastalia_server::{Config, LOCAL_OWNER, OWN_DEVICE, Server};
 use kastalia_storage::control::Keys;
 
 mod keys;
+mod machines;
 mod relay;
 
 /* === Structs === */
@@ -168,6 +169,13 @@ impl Drop for Running {
 }
 
 /* === Private Functions === */
+
+fn nobody(url: &str) -> ServerAddress {
+    ServerAddress {
+        url: url.to_owned(),
+        token: String::new(),
+    }
+}
 
 async fn start(data: &Path) -> (Running, String) {
     let (running, code) = start_with(Config::local(data)).await;
