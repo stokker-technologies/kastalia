@@ -37,6 +37,13 @@ class ChangeCause(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     CHANGE_CAUSE_UNDO: _ClassVar[ChangeCause]
     CHANGE_CAUSE_REDO: _ClassVar[ChangeCause]
 
+class ExportFormat(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    EXPORT_FORMAT_UNSPECIFIED: _ClassVar[ExportFormat]
+    EXPORT_FORMAT_PDF: _ClassVar[ExportFormat]
+    EXPORT_FORMAT_PDF_A: _ClassVar[ExportFormat]
+    EXPORT_FORMAT_MARKDOWN: _ClassVar[ExportFormat]
+
 class OpKind(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
     OP_KIND_UNSPECIFIED: _ClassVar[OpKind]
@@ -66,6 +73,10 @@ CHANGE_CAUSE_UNSPECIFIED: ChangeCause
 CHANGE_CAUSE_EDIT: ChangeCause
 CHANGE_CAUSE_UNDO: ChangeCause
 CHANGE_CAUSE_REDO: ChangeCause
+EXPORT_FORMAT_UNSPECIFIED: ExportFormat
+EXPORT_FORMAT_PDF: ExportFormat
+EXPORT_FORMAT_PDF_A: ExportFormat
+EXPORT_FORMAT_MARKDOWN: ExportFormat
 OP_KIND_UNSPECIFIED: OpKind
 OP_KIND_CREATE: OpKind
 OP_KIND_PLACE: OpKind
@@ -354,6 +365,38 @@ class ReadFileResponse(_message.Message):
     DATA_FIELD_NUMBER: _ClassVar[int]
     data: bytes
     def __init__(self, data: _Optional[bytes] = ...) -> None: ...
+
+class ExportPagesRequest(_message.Message):
+    __slots__ = ("pages", "child_pages", "format")
+    PAGES_FIELD_NUMBER: _ClassVar[int]
+    CHILD_PAGES_FIELD_NUMBER: _ClassVar[int]
+    FORMAT_FIELD_NUMBER: _ClassVar[int]
+    pages: _containers.RepeatedScalarFieldContainer[str]
+    child_pages: bool
+    format: ExportFormat
+    def __init__(self, pages: _Optional[_Iterable[str]] = ..., child_pages: _Optional[bool] = ..., format: _Optional[_Union[ExportFormat, str]] = ...) -> None: ...
+
+class ExportPagesResponse(_message.Message):
+    __slots__ = ("summary", "file", "data")
+    SUMMARY_FIELD_NUMBER: _ClassVar[int]
+    FILE_FIELD_NUMBER: _ClassVar[int]
+    DATA_FIELD_NUMBER: _ClassVar[int]
+    summary: ExportSummary
+    file: str
+    data: bytes
+    def __init__(self, summary: _Optional[_Union[ExportSummary, _Mapping]] = ..., file: _Optional[str] = ..., data: _Optional[bytes] = ...) -> None: ...
+
+class ExportSummary(_message.Message):
+    __slots__ = ("folder", "title", "pages", "problems")
+    FOLDER_FIELD_NUMBER: _ClassVar[int]
+    TITLE_FIELD_NUMBER: _ClassVar[int]
+    PAGES_FIELD_NUMBER: _ClassVar[int]
+    PROBLEMS_FIELD_NUMBER: _ClassVar[int]
+    folder: bool
+    title: str
+    pages: int
+    problems: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, folder: _Optional[bool] = ..., title: _Optional[str] = ..., pages: _Optional[int] = ..., problems: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class ListChangesRequest(_message.Message):
     __slots__ = ("after",)

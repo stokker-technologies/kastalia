@@ -137,6 +137,11 @@ class GraphServiceStub:
                 request_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.ReadFileRequest.SerializeToString,
                 response_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.ReadFileResponse.FromString,
                 _registered_method=True)
+        self.ExportPages = channel.unary_stream(
+                '/kastalia.graph.v1.GraphService/ExportPages',
+                request_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.ExportPagesRequest.SerializeToString,
+                response_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.ExportPagesResponse.FromString,
+                _registered_method=True)
         self.ListChanges = channel.unary_unary(
                 '/kastalia.graph.v1.GraphService/ListChanges',
                 request_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.ListChangesRequest.SerializeToString,
@@ -395,6 +400,15 @@ class GraphServiceServicer:
 
     def ReadFile(self, request, context):
         """Reads an attached file's bytes.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def ExportPages(self, request, context):
+        """Exports pages to PDF, PDF/A-2b or Markdown, as the app's Export dialog does. The first response
+        is the summary; then each file follows as its name and its bytes, in order. A server that keeps
+        the graph encrypted cannot read it and refuses.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -663,6 +677,11 @@ def add_GraphServiceServicer_to_server(servicer, server):
                     servicer.ReadFile,
                     request_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.ReadFileRequest.FromString,
                     response_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.ReadFileResponse.SerializeToString,
+            ),
+            'ExportPages': grpc.unary_stream_rpc_method_handler(
+                    servicer.ExportPages,
+                    request_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.ExportPagesRequest.FromString,
+                    response_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.ExportPagesResponse.SerializeToString,
             ),
             'ListChanges': grpc.unary_unary_rpc_method_handler(
                     servicer.ListChanges,
@@ -1323,6 +1342,33 @@ class GraphService:
             '/kastalia.graph.v1.GraphService/ReadFile',
             kastalia_dot_graph_dot_v1_dot_graph__pb2.ReadFileRequest.SerializeToString,
             kastalia_dot_graph_dot_v1_dot_graph__pb2.ReadFileResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def ExportPages(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_stream(
+            request,
+            target,
+            '/kastalia.graph.v1.GraphService/ExportPages',
+            kastalia_dot_graph_dot_v1_dot_graph__pb2.ExportPagesRequest.SerializeToString,
+            kastalia_dot_graph_dot_v1_dot_graph__pb2.ExportPagesResponse.FromString,
             options,
             channel_credentials,
             insecure,

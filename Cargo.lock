@@ -7074,16 +7074,21 @@ version = "0.1.9"
 dependencies = [
  "clap",
  "kastalia",
+ "kastalia-domain",
  "kastalia-engine",
  "kastalia-import",
+ "kastalia-math",
  "kastalia-mcp",
+ "kastalia-protocol",
  "kastalia-registry",
  "kastalia-runtime",
  "kastalia-server",
+ "kastalia-transport",
  "kastalia-typst",
  "serde_json",
  "tempfile",
  "tokio",
+ "tracing",
  "tracing-subscriber",
  "windows-registry 0.101.0",
  "windows-sys 0.61.2",
@@ -7146,11 +7151,15 @@ dependencies = [
  "criterion",
  "kastalia-blobs",
  "kastalia-crypto",
+ "kastalia-diagram",
  "kastalia-domain",
+ "kastalia-export",
+ "kastalia-math",
  "kastalia-protocol",
  "kastalia-runtime",
  "kastalia-storage",
  "kastalia-transport",
+ "kastalia-typst",
  "tempfile",
  "thiserror 2.0.21",
  "time",
@@ -7158,6 +7167,7 @@ dependencies = [
  "tokio-stream",
  "tokio-util",
  "tonic",
+ "tracing",
 ]
 
 [[package]]
@@ -7427,6 +7437,7 @@ dependencies = [
 name = "kastalia-registry"
 version = "0.1.9"
 dependencies = [
+ "http",
  "kastalia-runtime",
  "kastalia-typst",
  "keyring",
@@ -7437,6 +7448,7 @@ dependencies = [
  "toml 1.2.3+spec-1.1.0",
  "tracing",
  "trash",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
