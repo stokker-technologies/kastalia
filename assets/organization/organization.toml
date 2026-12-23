@@ -73,12 +73,14 @@ mode = "automatic"
 
 # Servers Add Server suggests, such as the organization's own sync server. A preset only fills in
 # the address; people still sign in with a code or another device's approval. `default = true`
-# opens Add Server with that address filled in.
+# opens Add Server with that address filled in. `hosted = true` also offers it on the first screen,
+# for a service anyone can log in to.
 # [[servers]]
 # name = "Example Sync"
 # url = "sync.example.com"
 # description = "Your team's graphs, synced and backed up."
 # default = true
+# hosted = false
 
 # Installer artwork, Windows setup only: BMP images for the page header (150 x 57 px) and the
 # Welcome and Finish pages (164 x 314 px).

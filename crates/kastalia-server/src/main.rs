@@ -32,10 +32,20 @@ const SETTINGS: &str = "Settings come from the environment, or from config.toml 
   KASTALIA_SERVER_LABEL       The name devices show
   KASTALIA_SERVER_DESCRIPTION What devices show under it
   KASTALIA_SERVER_IDENTIFIER  A stable name of your own for the server
+  KASTALIA_SERVER_TAGS        Words of your own, separated by commas, that signed-in devices show
+  KASTALIA_SERVER_ATTRIBUTES  Values of your own, such as location=basement,rack=2
   KASTALIA_SERVER_URL         The address people reach the server at
   KASTALIA_OWNER_CODE         A one-time code of your own that creates the owner, or a new owner when
                               the first one lost every device and their Recovery Phrase
   KASTALIA_ADMINS             Account ids that operate the server, separated by commas
+  KASTALIA_ACCOUNTS           Who gets an account: invited, or login for everyone a login service
+                              knows [default: invited]
+  KASTALIA_PROVIDER_ISSUER    The login service, which speaks OpenID Connect
+  KASTALIA_PROVIDER_NAME      The name people know it by
+  KASTALIA_PROVIDER_CLIENT_ID The server's client id there; its redirect address is
+                              $KASTALIA_SERVER_URL/login/callback
+  KASTALIA_PROVIDER_SECRET    The client secret
+  KASTALIA_PROVIDER_PLANS_URL Where people choose a plan
   KASTALIA_BACKUP_RECIPIENTS  Public backup keys, or files with one, separated by commas; turns
                               backups on
   KASTALIA_BACKUP_TARGET      A folder or s3://bucket/prefix [default: $KASTALIA_DATA/backups]
@@ -44,7 +54,8 @@ const SETTINGS: &str = "Settings come from the environment, or from config.toml 
   KASTALIA_BACKUP_SECRET      Opens backups to restore them; with it set and an empty data folder,
                               serve restores the newest backup first
 
-docs/server.md explains each one.";
+Limits for people without a plan, and plans, are set in config.toml only. docs/server.md explains
+each setting.";
 
 /* === Structs === */
 

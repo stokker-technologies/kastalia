@@ -150,6 +150,9 @@ pub struct ServerGraph {
 
     /// Its member list's version; 0 before the owner signed the first one.
     pub version: u64,
+
+    /// The bytes it takes up on the server.
+    pub size: u64,
 }
 
 /// What the owner changes about who may open a graph. The default changes nothing by itself.
@@ -591,6 +594,7 @@ pub async fn graphs_on(server: &ServerAddress, identity: &Identity) -> Result<Ve
                 owner: graph.owner,
                 created_at: graph.created_at,
                 version: graph.version,
+                size: graph.size,
                 id: graph.id,
             }
         })

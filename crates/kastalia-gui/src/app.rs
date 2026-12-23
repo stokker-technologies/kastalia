@@ -1713,6 +1713,7 @@ impl Outliner {
     pub(crate) fn navigate(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
         if route == Route::Graphs {
             self.adopt_graphs();
+            self.look_over_graphs(window, cx);
         }
         if route != self.route {
             self.back.push(self.route);

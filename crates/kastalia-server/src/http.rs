@@ -21,10 +21,11 @@ use std::time::Duration;
 use axum::Router;
 use axum::extract::{Request, State};
 use axum::middleware::{self, Next};
-use axum::response::Response;
+use axum::response::{Html, IntoResponse as _, Redirect, Response};
 use axum::routing::get;
 use axum::serve::ListenerExt as _;
 use http::header::{AUTHORIZATION, CONTENT_TYPE, HOST};
+use http::{StatusCode, Uri};
 use kastalia_mcp::AgentRoutes;
 use kastalia_protocol::server::v2::account_service_server::AccountServiceServer;
 use tokio::net::TcpListener;
@@ -34,6 +35,7 @@ use tonic_web::GrpcWebLayer;
 use crate::accounts::Accounts;
 use crate::agents;
 use crate::graphs::{GraphCalls, PREFIX};
+use crate::login;
 use crate::server::{Result, Server};
 
 /* === Constants === */
@@ -43,6 +45,11 @@ pub(crate) const PROTOCOL: u32 = 2;
 
 /// How often a running server deletes what ran out of time.
 const DROP_EXPIRED_EVERY: Duration = Duration::from_secs(60 * 60);
+
+/// What the browser shows when it comes back too late.
+const LOGIN_GONE: &str = "<!doctype html><meta charset=utf-8><title>Kastalia</title>\
+    <body style='font:16px system-ui;margin:20vh auto;max-width:26em;text-align:center'>\
+    <h1>This Login Expired</h1><p>Go back to Kastalia and log in again.</p>";
 
 /* === Structs === */
 
@@ -78,6 +85,7 @@ impl Server {
                 get(move || async move { axum::Json(crate::backup::status(backups.config().backup.as_ref(), &backups.config().data)) }),
             )
             .route("/.well-known/kastalia", get(move || async move { axum::Json(info) }))
+            .route(login::CALLBACK, get(come_back).with_state(self.clone()))
             .merge(services)
             .layer(middleware::from_fn_with_state(self.clone(), authenticate))
             // The Graph Service Picks Its Graph by Its Own Token, So Device Sign-Ins Never Run for It.
@@ -105,6 +113,8 @@ impl Server {
         let (server, stopping) = (self.clone(), self.stopping().clone());
         tokio::spawn(async move {
             while tokio::time::timeout(DROP_EXPIRED_EVERY, stopping.cancelled()).await.is_err() {
+                // First, So a Plan That Goes On Is Known Before Anything Is Deleted for Lack of One.
+                server.check_logins().await;
                 let server = server.clone();
                 drop(tokio::task::spawn_blocking(move || server.drop_expired()).await);
             }
@@ -119,6 +129,18 @@ impl Server {
 }
 
 /* === Private Functions === */
+
+/// Takes the browser back from the login service and sends it on to the app that waits for it.
+async fn come_back(State(server): State<Server>, uri: Uri) -> Response {
+    let Some(logins) = server.logins() else { return StatusCode::NOT_FOUND.into_response() };
+    match logins.come_back(uri.query().unwrap_or_default()).await {
+        Ok(next) => Redirect::to(&next).into_response(),
+        Err(error) => {
+            tracing::info!(%error, "a browser came back from a login that is gone");
+            (StatusCode::GONE, Html(LOGIN_GONE)).into_response()
+        }
+    }
+}
 
 /// Puts the session on a request with a live bearer token. Calls without
 /// one go through unchanged, so the services refuse what needs a session.

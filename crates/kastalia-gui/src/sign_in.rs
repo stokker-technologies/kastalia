@@ -9,7 +9,8 @@
 
 // Signing this device in to a server: the first screen, Add Server and the steps after them. Someone
 // new types a setup code or an invite, or pastes a share link, and gets a Recovery Phrase. Someone who
-// has an account there shows a code to type on a device that is signed in, or types the phrase.
+// has an account there shows a code to type on a device that is signed in, or types the phrase. A server
+// with a login service opens the browser first, which tells whether the person is new.
 
 /* === Imports === */
 
@@ -19,14 +20,15 @@ use std::sync::Arc;
 
 // Third Party Imports
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kastalia_crypto::phrase::RecoveryPhrase;
-use kastalia_engine::sync::account::{self, Proven, SignedIn};
+use kastalia_engine::sync::account::{self, NewAccount, Proven, SignedIn};
+use kastalia_engine::sync::login::{self, LoggedIn};
 use kastalia_engine::sync::sharing::Invitation;
 use kastalia_engine::sync::{ServerAddress, ShareLink, server_url};
 use kastalia_protocol::server::v2::CodeKind;
@@ -54,8 +56,8 @@ pub(crate) struct SignInForm {
     words: Entity<InputState>,
     step: Step,
 
-    /// On the first screen, whether graphs stay on this device only.
-    stay_local: bool,
+    /// On the first screen, where graphs should live.
+    home: Home,
 
     /// Whether the person has an account on the server; `None` until they say so.
     returning: Option<bool>,
@@ -65,6 +67,18 @@ pub(crate) struct SignInForm {
 
     /// What a pasted share link opens, for a new account.
     invitation: Option<Arc<Invitation>>,
+
+    /// The login service of the server at hand, by name; empty without one.
+    provider: String,
+
+    /// The page of the login service, while the browser is there.
+    page: Option<String>,
+
+    /// The finished login. An account can be made with it for an hour.
+    login: Option<String>,
+
+    /// Whether the login leaves the account it has, whose graphs the person cannot open any more.
+    start_again: bool,
 
     /// The code to type on another device.
     shown: Option<String>,
@@ -77,6 +91,17 @@ pub(crate) struct SignInForm {
 
 /* === Enums === */
 
+/// Where someone's graphs should live, in the order the first screen offers it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Home {
+    #[default]
+    Local,
+    OwnServer,
+
+    /// The service the organization pack names.
+    Hosted,
+}
+
 /// Where a sign-in stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
@@ -84,8 +109,12 @@ enum Step {
     Welcome,
     /// The server's address, and whether the person is new there.
     Server,
+    /// The login service, in the browser.
+    Browser,
     /// A code to type on another device.
     Unlock,
+    /// A new account for a login that has one.
+    StartAgain,
     /// The Recovery Phrase, typed.
     Phrase,
     /// The account's keys were changed without the phrase.
@@ -111,10 +140,14 @@ impl SignInForm {
             code: cx.new(|cx| InputState::new(window, cx).placeholder("Setup code or invite")),
             words: words_field(window, cx),
             step: Step::Server,
-            stay_local: true,
+            home: Home::default(),
             returning: None,
             server: Default::default(),
             invitation: None,
+            provider: String::new(),
+            page: None,
+            login: None,
+            start_again: false,
             shown: None,
             proven: None,
             attempt: Attempt::default(),
@@ -139,7 +172,7 @@ impl SignInForm {
 impl Outliner {
     /// The first screen: whether graphs stay on this device or sync with a server.
     pub(crate) fn open_first_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sign_in.stay_local = true;
+        self.sign_in.home = Home::Local;
         self.open_sign_in(Step::Welcome, window, cx);
     }
 
@@ -157,6 +190,8 @@ impl Outliner {
         form.attempt.give_up();
         (form.returning, form.shown) = (None, None);
         (form.proven, form.invitation) = (None, None);
+        (form.page, form.login, form.start_again) = (None, None, false);
+        form.provider.clear();
         for field in [&form.code, &form.words] {
             field.update(cx, |input, cx| input.set_value("", window, cx));
         }
@@ -193,7 +228,9 @@ impl Outliner {
             // Without a Phrase to Keep, the Account Is Being Made.
             Step::Keep if self.keep.is_some() => "Keep Your Recovery Phrase".into(),
             Step::Server | Step::Keep => "Connect This Device to Your Server".into(),
+            Step::Browser => format!("Log In to {}", self.sign_in.server.1).into(),
             Step::Unlock => "Unlock Your Graphs".into(),
+            Step::StartAgain => "Start Again?".into(),
             Step::Phrase => "Type Your Recovery Phrase".into(),
             Step::Replaced => "Someone Changed This Account's Keys".into(),
         }
@@ -207,7 +244,7 @@ impl Outliner {
             self.sign_in.attempt.give_up();
             self.keep = None;
         }
-        (self.sign_in.proven, self.sign_in.shown) = (None, None);
+        (self.sign_in.proven, self.sign_in.shown, self.sign_in.page) = (None, None, None);
     }
 
     fn sign_in_confirm(&self, cx: &App) -> Option<Confirm> {
@@ -215,9 +252,10 @@ impl Outliner {
         let ready = !form.attempt.busy && !self.server.busy;
         let (label, filled) = match form.step {
             Step::Welcome => ("Continue", true),
-            Step::Server => ("Continue", self.is_new_here(cx).is_some()),
-            // Another Device Does the Work.
-            Step::Unlock => return None,
+            Step::Server => ("Continue", form.link(cx).is_some() || !form.url.read(cx).value().trim().is_empty()),
+            // The Browser or Another Device Does the Work.
+            Step::Browser | Step::Unlock => return None,
+            Step::StartAgain => return Some(Confirm::danger("Start Again").enabled(ready)),
             Step::Phrase => ("Unlock", !form.words.read(cx).value().trim().is_empty()),
             Step::Replaced => ("Take It Back", true),
             Step::Keep => ("Continue", self.keep.as_ref().is_some_and(|keep| keep.phrase(cx).is_some())),
@@ -239,8 +277,15 @@ impl Outliner {
         let palette = self.palette;
         let form = &self.sign_in;
         let body = match form.step {
-            Step::Welcome => self.render_first_screen(outliner),
+            Step::Welcome => self.render_first_screen(outliner, cx),
             Step::Server => self.render_server_step(outliner, cx),
+            Step::Browser => self.render_browser_step(outliner),
+            Step::StartAgain => v_stack()
+                .gap_2()
+                .child(div().child(format!("You get a new, empty account on {}.", form.server.1)))
+                .child(div().text_size(ui(13.)).text_color(palette.muted).child(
+                    "Nobody can open your old graphs there without one of your devices or your Recovery Phrase, not even the people who run it. They are deleted in 30 days, unless you find one of those before then. Graphs on this device stay.",
+                )),
             Step::Unlock => self.render_unlock(outliner),
             Step::Phrase => v_stack()
                 .gap_2()
@@ -265,17 +310,22 @@ impl Outliner {
             .into_any_element()
     }
 
-    fn render_first_screen(&self, outliner: WeakEntity<Self>) -> Div {
+    fn render_first_screen(&self, outliner: WeakEntity<Self>, cx: &App) -> Div {
+        let hosted = crate::pack::Pack::get(cx).hosted_server().map(|preset| {
+            let text = preset.description.clone().unwrap_or_else(|| "Hosted. Opens your browser to log in.".to_owned());
+            self.choice("first-hosted", preset.name.clone(), text)
+        });
         v_stack().gap_3().child(div().child("Where should your graphs live? You can change this at any time.")).child(
             RadioGroup::vertical("first-screen")
-                .selected_index(Some(usize::from(!self.sign_in.stay_local)))
+                .selected_index(Some(self.sign_in.home as usize))
                 .child(self.choice("first-local", "Stay Local", "No account. Everything stays on this device."))
                 .child(self.choice("first-server", "Use My Own Server", "No account. One that you or your team runs."))
+                .children(hosted)
                 .on_click(move |index, _, cx| {
-                    let stay_local = *index == 0;
+                    let home = [Home::Local, Home::OwnServer, Home::Hosted].get(*index).copied().unwrap_or_default();
                     outliner
                         .update(cx, |this, cx| {
-                            this.sign_in.stay_local = stay_local;
+                            this.sign_in.home = home;
                             cx.notify();
                         })
                         .ok();
@@ -283,9 +333,39 @@ impl Outliner {
         )
     }
 
-    fn choice(&self, id: &'static str, title: &'static str, text: &'static str) -> Radio {
+    /// What to do while the browser is at the login service.
+    fn render_browser_step(&self, outliner: WeakEntity<Self>) -> Div {
+        let form = &self.sign_in;
+        let palette = self.palette;
+        let failed = form.attempt.error.is_some();
+        let text = match (failed, form.provider.as_str()) {
+            (true, _) => "The login did not finish.".to_owned(),
+            (false, "") => format!("Connecting to {}…", form.server.1),
+            (false, provider) => format!("Log in with {provider} in your browser. This goes on by itself once you are done."),
+        };
+        let again = Button::new("sign-in-browser")
+            .label(if failed { "Try Again" } else { "Open Browser Again" })
+            .small()
+            .outline()
+            .disabled(!failed && form.page.is_none())
+            .on_click(move |_, window, cx| {
+                outliner
+                    .update(cx, |this, cx| match this.sign_in.page.clone() {
+                        Some(page) if this.sign_in.attempt.busy => cx.open_url(&page),
+                        _ => this.log_in_with_browser(window, cx),
+                    })
+                    .ok();
+            });
+        v_stack()
+            .gap_3()
+            .child(div().child(text))
+            .child(div().text_size(ui(13.)).text_color(palette.muted).child("Your login says who you are. It never opens your graphs."))
+            .child(h_stack().child(again))
+    }
+
+    fn choice(&self, id: &'static str, title: impl Into<SharedString>, text: impl Into<SharedString>) -> Radio {
         // The Radio's Text Column Is as Wide as the Radio, Beside Its Indicator, So the Text Leaves That Room.
-        Radio::new(id).w_full().label(title).child(div().pr_6().text_size(ui(13.)).text_color(self.palette.muted).child(text))
+        Radio::new(id).w_full().label(title.into()).child(div().pr_6().text_size(ui(13.)).text_color(self.palette.muted).child(text.into()))
     }
 
     /// The server's address, then whether the person has an account there.
@@ -387,8 +467,9 @@ impl Outliner {
                 },
             )
         };
+        let to_phrase = outliner.clone();
         let phrase = Button::new("sign-in-phrase").label("Use Recovery Phrase").small().outline().on_click(move |_, window, cx| {
-            outliner
+            to_phrase
                 .update(cx, |this, cx| {
                     // The Code on Screen Is Given Up.
                     this.sign_in.attempt.give_up();
@@ -403,11 +484,33 @@ impl Outliner {
             None if form.attempt.error.is_some() => div().flex().justify_center().child(again),
             None => div().py_3().flex().justify_center().text_color(palette.muted).child("Getting a code…"),
         };
+        let steps = match form.login {
+            Some(_) => {
+                "They are encrypted, so a device that already has them must unlock them. Kastalia asks for this code there by itself."
+            }
+            None => {
+                "They are encrypted, so a device that already has them must unlock them. There, open Settings > Server > Add a Device and type this code."
+            }
+        };
+        // Only a Login Can Get Another Account by Itself; Without One, It Takes a New Invite.
+        let start_again = form.login.is_some().then(|| {
+            let start = Button::new("sign-in-start-again").label("Start Again…").small().ghost().on_click(move |_, _, cx| {
+                outliner
+                    .update(cx, |this, cx| {
+                        this.sign_in.attempt.give_up();
+                        (this.sign_in.step, this.sign_in.shown) = (Step::StartAgain, None);
+                        cx.notify();
+                    })
+                    .ok();
+            });
+            h_stack()
+                .gap_2()
+                .child(div().flex_1().text_size(ui(13.)).text_color(palette.muted).child("Neither a device nor the phrase?"))
+                .child(start)
+        });
         v_stack()
             .gap_3()
-            .child(div().child(
-                "They are encrypted, so a device that already has them must unlock them. There, open Settings > Server > Add a Device and type this code.",
-            ))
+            .child(div().child(steps))
             .child(code)
             .child(
                 h_stack()
@@ -415,6 +518,7 @@ impl Outliner {
                     .child(div().flex_1().text_size(ui(13.)).text_color(palette.muted).child("No other device at hand?"))
                     .child(phrase),
             )
+            .children(start_again)
     }
 
     /// Fills the address with a server the organization pack suggests.
@@ -429,16 +533,27 @@ impl Outliner {
         self.sign_in.attempt.error = None;
         self.server.error = None;
         match self.sign_in.step {
-            Step::Welcome if self.sign_in.stay_local => {
+            Step::Welcome if self.sign_in.home == Home::Local => {
                 self.leave_sign_in();
                 window.close_dialog(cx);
+            }
+            Step::Welcome if self.sign_in.home == Home::Hosted => {
+                let hosted = crate::pack::Pack::get(cx).hosted_server().map(|preset| (server_url(&preset.url), preset.name.clone()));
+                if let Some(server) = hosted {
+                    self.sign_in.server = server;
+                    self.log_in_with_browser(window, cx);
+                }
             }
             Step::Welcome => {
                 self.sign_in.step = Step::Server;
                 self.sign_in.url.update(cx, |input, cx| input.focus(window, cx));
             }
             Step::Server => self.connect_server(window, cx),
-            Step::Unlock => {}
+            Step::Browser | Step::Unlock => {}
+            Step::StartAgain => {
+                self.sign_in.start_again = true;
+                self.keep_phrase(window, cx);
+            }
             Step::Phrase => self.sign_in_with_phrase(window, cx),
             Step::Replaced => self.take_account_back(window, cx),
             Step::Keep => self.create_account(window, cx),
@@ -467,9 +582,9 @@ impl Outliner {
         {
             return self.accept_link(session, link.clone(), window, cx);
         }
-        let Some(new_here) = self.is_new_here(cx) else { return };
+        let new_here = self.is_new_here(cx);
         self.sign_in.server = (url.clone(), url.clone());
-        if !new_here {
+        if new_here == Some(false) {
             // It Logged Out Here and Kept Its Keys, So It Needs No Code.
             let kept =
                 self.registry.servers.iter().find(|server| server.url == url && server.logged_out).map(|server| server.account.clone());
@@ -480,17 +595,15 @@ impl Outliner {
                 window.close_dialog(cx);
                 return;
             }
-            return self.show_sign_in_code(window, cx);
         }
-        let code = self.sign_in.code.read(cx).value().trim().to_owned();
-        if link.is_none() && code.is_empty() {
-            return self.sign_in_fail("Enter the setup code or invite you were given.", cx);
-        }
+        // An Earlier Answer to the Question May Have Left a Code Behind.
+        let code = if new_here == Some(true) { self.sign_in.code.read(cx).value().trim().to_owned() } else { String::new() };
         let address = self.sign_in.address();
         let asking = async move {
             let info = account::server_info(&address).await?;
             let invitation = match link {
                 Some(link) => Some(Arc::new(Invitation::read(&address, link.secret).await?)),
+                None if code.is_empty() => None,
                 None => {
                     if account::check_code(&address, &code).await? == CodeKind::Share {
                         return Err(kastalia_engine::Error::Invalid("This code is part of a share link. Paste the whole link.".into()));
@@ -498,19 +611,65 @@ impl Outliner {
                     None
                 }
             };
-            Ok((info, invitation))
+            Ok((info, invitation, !code.is_empty()))
         };
-        self.sign_in_call(asking, window, cx, move |this, (info, invitation), window, cx| {
+        self.sign_in_call(asking, window, cx, move |this, (info, invitation, has_code), window, cx| {
             this.sign_in.server.1 = if info.label.is_empty() { url.clone() } else { info.label };
             this.sign_in.invitation = invitation;
+            // The Login Tells Whether the Person Is New. A Code Is From an Admin, and Goes First.
+            if !info.provider.is_empty() && !has_code {
+                return this.log_in_with_browser(window, cx);
+            }
+            match new_here {
+                Some(false) => return this.show_sign_in_code(window, cx),
+                Some(true) if has_code || this.sign_in.invitation.is_some() => {}
+                Some(true) => return this.sign_in_fail("Enter the setup code or invite you were given.", cx),
+                None => return this.sign_in_fail("Say whether you have used this server before.", cx),
+            }
             // Someone's Own Device Keeps No Locked Keys, So There Is No Phrase to Keep.
             if info.device {
                 return this.create_account(window, cx);
             }
-            match Keep::new(&url, true, window, cx) {
-                Ok(keep) => (this.keep, this.sign_in.step) = (Some(keep), Step::Keep),
-                Err(error) => this.sign_in_fail(error, cx),
+            this.keep_phrase(window, cx);
+        });
+    }
+
+    /// Shows the Recovery Phrase of the account about to be made.
+    fn keep_phrase(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match Keep::new(&self.sign_in.server.0, true, window, cx) {
+            Ok(keep) => (self.keep, self.sign_in.step) = (Some(keep), Step::Keep),
+            Err(error) => self.sign_in_fail(error, cx),
+        }
+    }
+
+    /// Opens the browser at the login service of the server at hand, and goes on once the person
+    /// logged in there: with a new Recovery Phrase, or with the account they have.
+    fn log_in_with_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        (self.sign_in.step, self.sign_in.page, self.sign_in.login) = (Step::Browser, None, None);
+        let address = self.sign_in.address();
+        let beginning = async move {
+            let info = account::server_info(&address).await?;
+            if info.provider.is_empty() {
+                return Err(kastalia_engine::Error::Sync("This server has no login service. Use a setup code or an invite.".into()));
             }
+            Ok((info, login::begin(&address).await?))
+        };
+        self.sign_in_call(beginning, window, cx, |this, (info, begun), window, cx| {
+            if !info.label.is_empty() {
+                this.sign_in.server.1 = info.label;
+            }
+            this.sign_in.provider = info.provider;
+            this.sign_in.page = Some(begun.url().to_owned());
+            cx.open_url(begun.url());
+            this.sign_in_call(async move { begun.wait().await }, window, cx, |this, LoggedIn { login, known }, window, cx| {
+                // The Browser Has the Screen Now.
+                window.activate_window();
+                (this.sign_in.login, this.sign_in.page) = (Some(login), None);
+                match known {
+                    true => this.show_sign_in_code(window, cx),
+                    false => this.keep_phrase(window, cx),
+                }
+            });
         });
     }
 
@@ -522,16 +681,26 @@ impl Outliner {
         }
         let (address, invitation) = (self.sign_in.address(), self.sign_in.invitation.clone());
         let code = self.sign_in.code.read(cx).value().trim().to_owned();
+        let (login, start_again) = (self.sign_in.login.clone(), self.sign_in.start_again);
         let (name, device) = (self.display_name(), self.device_name());
         let graph = invitation.as_ref().map(|invitation| (invitation.graph.clone(), invitation.name.clone()));
         // From Here On the Code May Be Used Up, So the Account Is Kept Even if the Dialog Closes.
         self.sign_in.step = Step::Keep;
         let creating = async move {
-            match (&invitation, &phrase) {
-                (Some(invitation), phrase) => account::create_from_link(&address, invitation, phrase.as_deref(), &name, &device).await,
-                (None, Some(phrase)) => account::create(&address, &code, phrase, &name, &device).await,
-                (None, None) => Err(kastalia_engine::Error::Invalid("Ask them for a share link.".into())),
+            if invitation.is_none() && phrase.is_none() {
+                return Err(kastalia_engine::Error::Invalid("Ask them for a share link.".into()));
             }
+            let account = NewAccount {
+                // A Code Typed Before the Login Opened the Browser Was Not Meant for It.
+                code: if login.is_some() { "" } else { &code },
+                invitation: invitation.as_deref(),
+                login: login.as_deref(),
+                start_again,
+                phrase: phrase.as_deref(),
+                name: &name,
+                device: &device,
+            };
+            account::create_with(&address, account).await
         };
         self.sign_in_call(creating, window, cx, move |this, signed_in, window, cx| {
             this.keep = None;
@@ -544,8 +713,8 @@ impl Outliner {
     fn show_sign_in_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sign_in.step = Step::Unlock;
         (self.sign_in.shown, self.sign_in.attempt.error) = (None, None);
-        let address = self.sign_in.address();
-        let beginning = async move { Ok((account::server_info(&address).await?, account::show_code(&address).await?)) };
+        let (address, login) = (self.sign_in.address(), self.sign_in.login.clone().unwrap_or_default());
+        let beginning = async move { Ok((account::server_info(&address).await?, account::show_code_for(&address, &login).await?)) };
         self.sign_in_call(beginning, window, cx, |this, (info, code), window, cx| {
             if !info.label.is_empty() {
                 this.sign_in.server.1 = info.label;
@@ -657,7 +826,7 @@ fn address_hint(typed: &str) -> String {
 #[cfg(test)]
 mod tests {
     // Named One by One: a Glob Would Bring In `gpui_kit::test` in Place of the Standard `#[test]`.
-    use super::{Step, address_hint};
+    use super::{Home, Step, address_hint};
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::{AppContext as _, TestAppContext};
 
@@ -677,22 +846,18 @@ mod tests {
         crate::app::tests::act(window, cx, |window, cx| {
             outliner.update(cx, |this, cx| {
                 this.open_first_screen(window, cx);
-                this.sign_in.stay_local = false;
+                this.sign_in.home = Home::OwnServer;
                 this.continue_sign_in(window, cx);
             })
         });
         outliner.read_with(cx, |this, cx| {
             assert_eq!(this.sign_in.step, Step::Server);
-            assert_eq!(this.is_new_here(cx), None, "the person says whether they have an account");
+            assert_eq!(this.is_new_here(cx), None, "the person or the login service says whether they have an account");
             assert!(this.sign_in_confirm(cx).is_some_and(|confirm| !confirm.enabled));
         });
         crate::app::tests::act(window, cx, |window, cx| {
-            outliner.update(cx, |this, cx| {
-                this.sign_in.returning = Some(false);
-                this.sign_in.url.update(cx, |input, cx| input.set_value("notes.example.com", window, cx));
-                this.continue_sign_in(window, cx);
-            })
+            outliner.update(cx, |this, cx| this.sign_in.url.update(cx, |input, cx| input.set_value("notes.example.com", window, cx)))
         });
-        outliner.read_with(cx, |this, _| assert!(this.sign_in.attempt.error.as_deref().is_some_and(|error| error.contains("setup code"))));
+        outliner.read_with(cx, |this, cx| assert!(this.sign_in_confirm(cx).is_some_and(|confirm| confirm.enabled)));
     }
 }

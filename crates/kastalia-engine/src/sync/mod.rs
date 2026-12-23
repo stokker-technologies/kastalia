@@ -21,6 +21,7 @@
 pub mod account;
 pub mod convert;
 pub mod links;
+pub mod login;
 pub mod replica;
 pub mod sealed;
 pub mod service;

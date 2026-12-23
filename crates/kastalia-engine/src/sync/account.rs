@@ -12,7 +12,7 @@
 //! cannot open.
 //!
 //! There are three ways in. [`create`] makes a new account with a setup code, an invite or a share
-//! link. [`with_phrase`] opens the locked account key with the 12 words. [`show_code`] shows a code
+//! link, or with a login from [`super::login`]. [`with_phrase`] opens the locked account key with the 12 words. [`show_code`] shows a code
 //! that someone types on a device that is signed in, which [`approve`]s this one; both devices prove
 //! that they know the code, so the server between them cannot swap a key.
 //!
@@ -156,6 +156,30 @@ pub struct NewKeys<'a> {
 
     /// The device that is lost, which is signed out.
     pub lost: Option<&'a str>,
+}
+
+/// How a new account is made.
+#[derive(Clone, Copy, Default)]
+pub struct NewAccount<'a> {
+    /// The setup code or invite; empty with a share link, or when the login is enough.
+    pub code: &'a str,
+
+    /// A share link, whose graph the account joins.
+    pub invitation: Option<&'a Invitation>,
+
+    /// The finished login the account belongs to, on a server with a login service.
+    pub login: Option<&'a str>,
+
+    /// Whether the login leaves the account it had. That one is deleted after 30 days, unless one of
+    /// its devices or its phrase brings it back.
+    pub start_again: bool,
+
+    /// What locks the account's key. Only a server that runs on someone's device needs none.
+    pub phrase: Option<&'a RecoveryPhrase>,
+
+    /// What the person and this device are called.
+    pub name: &'a str,
+    pub device: &'a str,
 }
 
 /* === Implementations === */
@@ -473,7 +497,14 @@ pub async fn check_code(server: &ServerAddress, code: &str) -> Result<pb::CodeKi
 /// Makes an account for `name` on `server` with a setup code or an invite, locked with `phrase`, and
 /// signs this device in, called `device`.
 pub async fn create(server: &ServerAddress, code: &str, phrase: &RecoveryPhrase, name: &str, device: &str) -> Result<SignedIn> {
-    make(server, code, Some(phrase), name, device, None).await
+    let account = NewAccount {
+        code,
+        phrase: Some(phrase),
+        name,
+        device,
+        ..NewAccount::default()
+    };
+    create_with(server, account).await
 }
 
 /// Makes an account like [`create`] from the share link `invitation`, and joins its graph. The
@@ -481,37 +512,48 @@ pub async fn create(server: &ServerAddress, code: &str, phrase: &RecoveryPhrase,
 pub async fn create_from_link(
     server: &ServerAddress, invitation: &Invitation, phrase: Option<&RecoveryPhrase>, name: &str, device: &str,
 ) -> Result<SignedIn> {
-    let signed_in = make(server, &invitation.code(), phrase, name, device, Some(invitation)).await?;
-    let server = ServerAddress {
-        url: server.url.clone(),
-        token: signed_in.token.clone(),
+    let account = NewAccount {
+        invitation: Some(invitation),
+        phrase,
+        name,
+        device,
+        ..NewAccount::default()
     };
-    invitation.keep(&server, &signed_in.identity).await?;
-    Ok(signed_in)
+    create_with(server, account).await
 }
 
-async fn make(
-    server: &ServerAddress, code: &str, phrase: Option<&RecoveryPhrase>, name: &str, device: &str, invitation: Option<&Invitation>,
-) -> Result<SignedIn> {
+/// Makes an account on `server` and signs this device in.
+pub async fn create_with(server: &ServerAddress, new: NewAccount<'_>) -> Result<SignedIn> {
+    let NewAccount { invitation, name, .. } = new;
     let info = server_info(server).await?;
     let account = AccountKey::generate().map_err(crypto)?;
-    let phrase = phrase.map(|phrase| phrase.on(&info.id));
+    let phrase = new.phrase.map(|phrase| phrase.on(&info.id));
     let public = account.public();
     let keys = Keys::new(&public, phrase.as_ref().map(|phrase| phrase.signing().public()).as_ref());
     let locked_key = phrase.as_ref().map(|phrase| phrase.lock(&account)).transpose().map_err(crypto)?.unwrap_or_default();
     let identity = Identity::new(info.id, random_id()?, account, keys)?;
     let profile = Profile { name: name.to_owned(), previous: None };
     let request = pb::CreateAccountRequest {
-        code: code.to_owned(),
+        code: invitation.map_or_else(|| new.code.to_owned(), Invitation::code),
         account: identity.id.clone(),
         keys: Some(public_keys(&public, phrase.as_ref())),
         locked_key,
         sealed_profile: profile.seal(&identity.account)?,
-        device: Some(identity.new_device(device)?),
+        device: Some(identity.new_device(new.device)?),
         join: invitation.map(|invitation| invitation.join(&identity, name)).transpose()?,
+        login: new.login.unwrap_or_default().to_owned(),
+        start_again: new.start_again,
     };
     let response = account_client(server)?.create_account(request).await.map_err(status)?.into_inner();
-    identity.finish(response.signed_in)
+    let signed_in = identity.finish(response.signed_in)?;
+    if let Some(invitation) = invitation {
+        let server = ServerAddress {
+            url: server.url.clone(),
+            token: signed_in.token.clone(),
+        };
+        invitation.keep(&server, &signed_in.identity).await?;
+    }
+    Ok(signed_in)
 }
 
 /// Opens the account `phrase` belongs to on `server`. Fails when no account there has it.
@@ -519,7 +561,7 @@ pub async fn with_phrase(server: &ServerAddress, phrase: &RecoveryPhrase) -> Res
     let info = server_info(server).await?;
     let mut client = account_client(server)?;
     let phrase = phrase.on(&info.id);
-    let request = client.begin_sign_in(pb::BeginSignInRequest {}).await.map_err(status)?.into_inner().request;
+    let request = client.begin_sign_in(pb::BeginSignInRequest::default()).await.map_err(status)?.into_inner().request;
     let signing = phrase.signing();
     let signature = signing.sign(Purpose::SignIn, &proof(&request, &server.url)).map_err(crypto)?;
     let prove = pb::ProveSignInRequest {
@@ -551,7 +593,7 @@ pub async fn with_phrase(server: &ServerAddress, phrase: &RecoveryPhrase) -> Res
 pub async fn with_token(server: &ServerAddress, secret: &LinkSecret, name: &str) -> Result<SignedIn> {
     let info = server_info(server).await?;
     let mut client = account_client(server)?;
-    let request = client.begin_sign_in(pb::BeginSignInRequest {}).await.map_err(status)?.into_inner().request;
+    let request = client.begin_sign_in(pb::BeginSignInRequest::default()).await.map_err(status)?.into_inner().request;
     let account = secret.key();
     let signature = account.sign(Purpose::SignIn, &proof(&request, &server.url)).map_err(crypto)?;
     let prove = pb::ProveSignInRequest {
@@ -574,8 +616,15 @@ pub async fn with_token(server: &ServerAddress, secret: &LinkSecret, name: &str)
 
 /// Starts signing this device in with a code to type on another device.
 pub async fn show_code(server: &ServerAddress) -> Result<ShownCode> {
+    show_code_for(server, "").await
+}
+
+/// Starts signing this device in like [`show_code`], for the account of a finished `login`: its other
+/// devices then ask for the code by themselves.
+pub async fn show_code_for(server: &ServerAddress, login: &str) -> Result<ShownCode> {
     let info = server_info(server).await?;
-    let begun = account_client(server)?.begin_sign_in(pb::BeginSignInRequest {}).await.map_err(status)?.into_inner();
+    let request = pb::BeginSignInRequest { login: login.to_owned() };
+    let begun = account_client(server)?.begin_sign_in(request).await.map_err(status)?.into_inner();
     Ok(ShownCode {
         server: server.clone(),
         server_id: info.id,
@@ -626,6 +675,18 @@ pub async fn approve(server: &ServerAddress, typed: &str) -> Result<Asking> {
             Err(Error::Invalid("That code is not right. Type the new one the other device shows.".into()))
         }
     }
+}
+
+/// Answers once a device that logged in as the caller starts or stops showing a code, when `waiting`
+/// says how it was before, or after a while without a change. Whether one waits now.
+pub async fn await_device(server: &ServerAddress, waiting: bool) -> Result<bool> {
+    let answer = account_client(server)?.await_sign_in(pb::AwaitSignInRequest { waiting }).await.map_err(status)?;
+    Ok(answer.into_inner().waiting)
+}
+
+/// What the caller may keep on `server`; `refresh` asks the login service again first.
+pub async fn plan(server: &ServerAddress, refresh: bool) -> Result<pb::GetPlanResponse> {
+    Ok(account_client(server)?.get_plan(pb::GetPlanRequest { refresh }).await.map_err(status)?.into_inner())
 }
 
 /// The caller's account as `server` has it, with `identity` brought up to date when its keys were

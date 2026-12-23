@@ -13,6 +13,7 @@
 /* === Imports === */
 
 // Standard Library Imports
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -22,6 +23,8 @@ use serde::Deserialize;
 
 // Local Imports
 use crate::backup::{self, Keep, Target};
+use crate::login::Provider;
+use crate::plans::{Free, Limits, Plan, Plans, parse_age, parse_size};
 use crate::secret;
 use kastalia_crypto::backup::BackupRecipient;
 
@@ -57,6 +60,17 @@ pub struct Config {
     pub identifier: String,
     pub description: String,
 
+    /// Words and values of the operator's own, which signed-in devices show and scripts read.
+    pub tags: Vec<String>,
+    pub attributes: BTreeMap<String, String>,
+
+    /// The login service people log in with, on a server where anyone who can log in gets an
+    /// account. `None` on one that takes setup codes and invites.
+    pub provider: Option<Provider>,
+
+    /// How much each account may keep.
+    pub plans: Plans,
+
     /// The server's public address, such as `https://notes.example.com`. Signing in with a Recovery
     /// Phrase names the address the device connected to; without this setting, the server compares
     /// it with the `Host` of the request.
@@ -89,6 +103,10 @@ struct File {
     server: ServerFile,
     owner_code: Option<String>,
     admins: Vec<String>,
+    accounts: Option<String>,
+    provider: ProviderFile,
+    free: FreeFile,
+    plans: BTreeMap<String, PlanFile>,
     backup: BackupFile,
 }
 
@@ -99,7 +117,41 @@ struct ServerFile {
     identifier: Option<String>,
     label: Option<String>,
     description: Option<String>,
+    tags: Vec<String>,
+    attributes: BTreeMap<String, String>,
     url: Option<String>,
+}
+
+/// The `[provider]` table of `config.toml`. Its secret comes from the environment only.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct ProviderFile {
+    name: Option<String>,
+    issuer: Option<String>,
+    client_id: Option<String>,
+    plans_url: Option<String>,
+    scopes: Vec<String>,
+}
+
+/// The `[free]` table of `config.toml`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct FreeFile {
+    graphs: Option<u32>,
+    storage: Option<String>,
+    people: Option<u32>,
+    total: Option<String>,
+    unused: Option<String>,
+}
+
+/// A `[plans.<name>]` table of `config.toml`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct PlanFile {
+    label: Option<String>,
+    graphs: Option<u32>,
+    storage: Option<String>,
+    people: Option<u32>,
 }
 
 /// The `[backup]` table of `config.toml`.
@@ -118,8 +170,9 @@ impl Config {
     /// Settings from `KASTALIA_DATA` (default `./data`), the `config.toml` in it and the
     /// environment: `KASTALIA_ADDRESS` (default `0.0.0.0:$PORT`, or port 8080),
     /// `KASTALIA_SERVER_LABEL` (or its earlier name `KASTALIA_SERVER_NAME`),
-    /// `KASTALIA_SERVER_IDENTIFIER`, `KASTALIA_SERVER_DESCRIPTION`, `KASTALIA_SERVER_URL`,
-    /// `KASTALIA_OWNER_CODE`, `KASTALIA_ADMINS` and the backup settings
+    /// `KASTALIA_SERVER_IDENTIFIER`, `KASTALIA_SERVER_DESCRIPTION`, `KASTALIA_SERVER_TAGS`,
+    /// `KASTALIA_SERVER_ATTRIBUTES`, `KASTALIA_SERVER_URL`, `KASTALIA_OWNER_CODE`, `KASTALIA_ADMINS`,
+    /// `KASTALIA_ACCOUNTS`, the login service's `KASTALIA_PROVIDER_*` and the backup settings
     /// `KASTALIA_BACKUP_RECIPIENTS`, `KASTALIA_BACKUP_TARGET`, `KASTALIA_BACKUP_INTERVAL` and
     /// `KASTALIA_BACKUP_KEEP`.
     pub fn from_env() -> Result<Self, String> {
@@ -156,6 +209,23 @@ impl Config {
             None => file.admins,
         };
         let backup = backup_settings(&get, file.backup, &data)?;
+        let url = get("KASTALIA_SERVER_URL").or(file.server.url);
+        let provider = match get("KASTALIA_ACCOUNTS").or(file.accounts).as_deref() {
+            None | Some("invited") => None,
+            Some("login") if url.is_none() => {
+                return Err("a login needs KASTALIA_SERVER_URL, the address people reach the server at".to_owned());
+            }
+            Some("login") => Some(provider(&get, file.provider)?),
+            Some(other) => return Err(format!("accounts is \"invited\" or \"login\", not {other:?}")),
+        };
+        let tags = match get("KASTALIA_SERVER_TAGS") {
+            Some(tags) => tags.split(',').map(|tag| tag.trim().to_owned()).filter(|tag| !tag.is_empty()).collect(),
+            None => file.server.tags,
+        };
+        let attributes = match get("KASTALIA_SERVER_ATTRIBUTES") {
+            Some(text) => attributes(&text)?,
+            None => file.server.attributes,
+        };
         Ok(Self {
             library: data.join("graphs"),
             data,
@@ -167,7 +237,11 @@ impl Config {
                 .unwrap_or_else(|| "Kastalia Server".to_owned()),
             identifier: get("KASTALIA_SERVER_IDENTIFIER").or(file.server.identifier).unwrap_or_default(),
             description: get("KASTALIA_SERVER_DESCRIPTION").or(file.server.description).unwrap_or_default(),
-            url: get("KASTALIA_SERVER_URL").or(file.server.url),
+            tags,
+            attributes,
+            provider,
+            plans: plans(file.free, file.plans)?,
+            url,
             owner_code,
             admins,
             device_idle: Duration::from_secs(90 * 24 * 60 * 60),
@@ -186,6 +260,10 @@ impl Config {
             name: name.to_owned(),
             identifier: String::new(),
             description: String::new(),
+            tags: Vec::new(),
+            attributes: BTreeMap::new(),
+            provider: None,
+            plans: Plans::default(),
             url: None,
             owner_code: None,
             admins: Vec::new(),
@@ -210,6 +288,10 @@ impl Config {
             name: "Test Server".to_owned(),
             identifier: String::new(),
             description: String::new(),
+            tags: Vec::new(),
+            attributes: BTreeMap::new(),
+            provider: None,
+            plans: Plans::default(),
             url: None,
             owner_code: None,
             admins: Vec::new(),
@@ -221,6 +303,78 @@ impl Config {
 }
 
 /* === Private Functions === */
+
+/// The login service, from `KASTALIA_PROVIDER_NAME`, `_ISSUER`, `_CLIENT_ID`, `_PLANS_URL` and `_SECRET`
+/// over the `[provider]` table.
+fn provider(get: &impl Fn(&str) -> Option<String>, file: ProviderFile) -> Result<Provider, String> {
+    let needs = |what: &str, variable: &str| format!("accounts = \"login\" needs the provider's {what} ({variable})");
+    let issuer = get("KASTALIA_PROVIDER_ISSUER").or(file.issuer).ok_or_else(|| needs("issuer", "KASTALIA_PROVIDER_ISSUER"))?;
+    let name = get("KASTALIA_PROVIDER_NAME").or(file.name).ok_or_else(|| needs("name", "KASTALIA_PROVIDER_NAME"))?;
+    let client_id =
+        get("KASTALIA_PROVIDER_CLIENT_ID").or(file.client_id).ok_or_else(|| needs("client id", "KASTALIA_PROVIDER_CLIENT_ID"))?;
+    let secret = get("KASTALIA_PROVIDER_SECRET").ok_or_else(|| needs("secret", "KASTALIA_PROVIDER_SECRET"))?;
+    Provider {
+        name,
+        issuer: issuer.trim_end_matches('/').to_owned(),
+        client_id,
+        secret,
+        plans_url: get("KASTALIA_PROVIDER_PLANS_URL").or(file.plans_url),
+        scopes: match file.scopes.is_empty() {
+            true => vec!["openid".to_owned(), "offline_access".to_owned()],
+            false => file.scopes,
+        },
+    }
+    .checked()
+}
+
+/// The limits of the `[free]` table and of every `[plans.<name>]` table.
+fn plans(free: FreeFile, paid: BTreeMap<String, PlanFile>) -> Result<Plans, String> {
+    let size = |text: Option<String>| {
+        text.map(|text| parse_size(&text).ok_or_else(|| format!("the size {text:?}: use KiB, MiB, GiB or TiB, such as 250 MiB")))
+            .transpose()
+    };
+    let age =
+        |text: String| parse_age(&text).ok_or_else(|| format!("the time {text:?}: use days, weeks, months or years, such as 12 months"));
+    Ok(Plans {
+        free: Free {
+            limits: Limits {
+                graphs: free.graphs,
+                storage: size(free.storage)?,
+                people: free.people,
+            },
+            total: size(free.total)?,
+            unused: free.unused.map(age).transpose()?,
+        },
+        paid: paid
+            .into_iter()
+            .map(|(name, plan)| {
+                let limits = Limits {
+                    graphs: plan.graphs,
+                    storage: size(plan.storage)?,
+                    people: plan.people,
+                };
+                Ok((
+                    name.clone(),
+                    Plan {
+                        label: plan.label.unwrap_or(name),
+                        limits,
+                    },
+                ))
+            })
+            .collect::<Result<_, String>>()?,
+    })
+}
+
+/// `key=value` pairs, separated by commas.
+fn attributes(text: &str) -> Result<BTreeMap<String, String>, String> {
+    let pairs = text.split(',').map(str::trim).filter(|pair| !pair.is_empty());
+    pairs
+        .map(|pair| {
+            let (key, value) = pair.split_once('=').ok_or_else(|| format!("the server attribute {pair:?}: write it as key=value"))?;
+            Ok((key.trim().to_owned(), value.trim().to_owned()))
+        })
+        .collect()
+}
 
 /// Backups from the environment over the `[backup]` table. Off without recipients; a target or
 /// schedule without recipients is a mistake that stops the start.
@@ -314,6 +468,28 @@ mod tests {
         let table = resolve(data.path(), &[("KASTALIA_SERVER_DESCRIPTION", "Our notes")]).unwrap();
         assert_eq!((table.name.as_str(), table.identifier.as_str(), table.description.as_str()), ("Notes", "dana-notes", "Our notes"));
         assert_eq!(table.url.as_deref(), Some("https://notes.example.com"));
+    }
+
+    #[test]
+    fn a_login_needs_a_provider_and_plans_are_read_from_the_file() {
+        let data = tempfile::tempdir().unwrap();
+        let text = "accounts = \"login\"\n[server]\nurl = \"https://cloud.example\"\ntags = [\"family\"]\n\
+                    [provider]\nname = \"Example\"\nissuer = \"https://login.example/\"\nclient_id = \"kastalia\"\n\
+                    [free]\ngraphs = 1\nstorage = \"250 MiB\"\nunused = \"12 months\"\n[plans.personal]\ngraphs = 20\n";
+        std::fs::write(data.path().join(FILE), text).unwrap();
+        let error = resolve(data.path(), &[]).unwrap_err();
+        assert!(error.contains("KASTALIA_PROVIDER_SECRET"), "{error}");
+        let secret = ("KASTALIA_PROVIDER_SECRET", "hush");
+        let config = resolve(data.path(), &[secret, ("KASTALIA_SERVER_ATTRIBUTES", "location=basement, rack=2")]).unwrap();
+        let provider = config.provider.unwrap();
+        assert_eq!((provider.issuer.as_str(), provider.scopes.len()), ("https://login.example", 2));
+        assert!(!format!("{provider:?}").contains("hush"), "the secret stays out of logs");
+        assert_eq!((config.tags, config.attributes["rack"].as_str()), (vec!["family".to_owned()], "2"));
+        assert_eq!(config.plans.free.limits.storage, Some(250 << 20));
+        assert_eq!((config.plans.paid["personal"].label.as_str(), config.plans.paid["personal"].limits.graphs), ("personal", Some(20)));
+        let error = resolve(data.path(), &[secret, ("KASTALIA_PROVIDER_ISSUER", "http://login.example")]).unwrap_err();
+        assert!(error.contains("https"), "{error}");
+        assert!(resolve(data.path(), &[secret, ("KASTALIA_ACCOUNTS", "anyone")]).is_err());
     }
 
     #[test]

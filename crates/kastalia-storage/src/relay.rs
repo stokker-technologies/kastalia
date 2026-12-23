@@ -202,6 +202,12 @@ impl Relay {
         Ok(self.connection.query_row("SELECT COALESCE(MAX(seq), 0) FROM envelopes", [], |row| row.get(0))?)
     }
 
+    /// The bytes the log takes up.
+    pub fn size(&self) -> Result<u64> {
+        let pragma = |name: &str| self.connection.pragma_query_value(None, name, |row| row.get::<_, i64>(0));
+        Ok(u64::try_from(pragma("page_count")? * pragma("page_size")?).unwrap_or(0))
+    }
+
     /// A value that changes if the log is replaced, such as by a restore, so devices refill.
     pub fn generation(&self) -> Result<String> {
         Ok(self.connection.query_row("SELECT value FROM meta WHERE key = 'generation'", [], |row| row.get(0))?)
@@ -232,17 +238,21 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let mut relay = Relay::open(folder.path().join(FILE), "g1").unwrap();
         assert_eq!(relay.head().unwrap(), 0);
+        let empty = relay.size().unwrap();
         assert_eq!(relay.append("a", &[sealed("d1", 1, b"x"), sealed("d2", 1, b"y")]).unwrap(), [1, 2]);
         assert_eq!(relay.append("a", &[sealed("d1", 1, b"x"), sealed("d1", 2, b"z")]).unwrap(), [1, 3]);
+        relay.append("a", &[sealed("d3", 1, &[7; 100_000])]).unwrap();
+        // The Last Bytes Fit in a Page the Log Has Already, So It Grows by a Little Less.
+        assert!(relay.size().unwrap() >= empty + 90_000);
         let stored = relay.after(1, 10).unwrap();
-        assert_eq!(stored.iter().map(|envelope| envelope.seq).collect::<Vec<_>>(), [2, 3]);
+        assert_eq!(stored.iter().map(|envelope| envelope.seq).collect::<Vec<_>>(), [2, 3, 4]);
         assert_eq!(stored[1].sealed, b"z");
         assert!(relay.conflicts(&sealed("d1", 1, b"other")).unwrap());
         assert!(!relay.conflicts(&sealed("d1", 1, b"x")).unwrap());
         let generation = relay.generation().unwrap();
         drop(relay);
         let reopened = Relay::open(folder.path().join(FILE), "g1").unwrap();
-        assert_eq!((reopened.head().unwrap(), reopened.generation().unwrap()), (3, generation));
+        assert_eq!((reopened.head().unwrap(), reopened.generation().unwrap()), (4, generation));
         assert!(Relay::open(folder.path().join(FILE), "g2").is_err());
     }
 }

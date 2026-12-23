@@ -7491,6 +7491,7 @@ name = "kastalia-server"
 version = "0.1.9"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "clap",
  "flate2",
  "http",
@@ -7503,6 +7504,7 @@ dependencies = [
  "kastalia-storage",
  "kastalia-transport",
  "object_store",
+ "reqwest 0.12.28",
  "rusqlite",
  "serde",
  "serde_json",

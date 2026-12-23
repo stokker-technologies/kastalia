@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 // Third Party Imports
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use tonic::Status;
 
@@ -29,6 +30,8 @@ use tonic::Status;
 use crate::agents::Agents;
 use crate::config::Config;
 use crate::graphs::GraphRoutes;
+use crate::login::{self, Logins};
+use crate::plans::Quota;
 use crate::relay::{Relays, Released, SyncRouter};
 use crate::secret;
 use kastalia_domain::NodeId;
@@ -65,6 +68,9 @@ const RELEASE_PATIENCE: Duration = Duration::from_secs(60);
 /// How long a printed setup code works.
 const SETUP_CODE_LIFE: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// How long what the login service said about someone counts before it is asked again.
+const LOGIN_FRESH: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// Seen-at updates are written at most this often per device.
 const TOUCH_EVERY: i64 = 60_000;
 
@@ -96,6 +102,13 @@ struct Shared {
     control: Arc<Mutex<Control>>,
     sync: HostService,
     relays: Relays,
+    quota: Arc<Quota>,
+
+    /// People's logins, on a server with a login service.
+    logins: Option<Logins>,
+
+    /// Woken when a device that logged in starts or stops waiting for a device of its account.
+    waiting: watch::Sender<()>,
     graphs: GraphRoutes,
     agents: Arc<Agents>,
 
@@ -163,10 +176,18 @@ impl Server {
         }
         let agents = Arc::new(Agents::load(control.agent_tokens()?));
         let control = Arc::new(Mutex::new(control));
+        let logins = match (&config.provider, &config.url) {
+            (Some(provider), Some(url)) => Some(Logins::new(provider.clone(), url).map_err(|error| Error::Invalid(error.to_string()))?),
+            _ => None,
+        };
+        let quota = Arc::new(Quota::new(config.plans.clone(), Arc::clone(&control)));
         let server = Self {
             shared: Arc::new(Shared {
                 sync: HostService::new(&config.name, Members(Arc::clone(&control))),
-                relays: Relays::new(&config.name, Arc::clone(&control), Members(Arc::clone(&control))),
+                relays: Relays::new(&config.name, Arc::clone(&control), Members(Arc::clone(&control)), Arc::clone(&quota)),
+                quota,
+                logins,
+                waiting: watch::channel(()).0,
                 control,
                 graphs: GraphRoutes::default(),
                 agents,
@@ -191,19 +212,90 @@ impl Server {
         Ok(server)
     }
 
-    /// Deletes what ran out of time: share links, replaced keys and accounts whose owner deleted
-    /// them 30 days ago.
+    /// Deletes what ran out of time: share links, replaced keys, accounts whose owner deleted them 30
+    /// days ago or never came back, and graphs a plan that ended no longer keeps.
     pub(crate) fn drop_expired(&self) {
         let delete = || -> Result<()> {
             self.control().drop_expired()?;
             let accounts = self.control().accounts_to_delete()?;
-            accounts.iter().try_for_each(|account| self.delete_account(account))
+            accounts.iter().try_for_each(|account| self.delete_account(account))?;
+            for account in self.shared.quota.unused(now())? {
+                tracing::info!(%account, "deleting an account nobody used");
+                self.delete_account(&account)?;
+            }
+            for (owner, graph) in self.shared.quota.overdue(now())? {
+                tracing::info!(%graph, "deleting a graph beyond what its owner's plan kept");
+                self.delete_graph(&owner, &graph)?;
+            }
+            Ok(())
         };
         if let Err(error) = delete() {
             tracing::warn!(%error, "cannot delete what expired; trying again later");
         }
         // Someone Whose Access Just Ended May Still Follow Along.
         self.access_changed();
+    }
+
+    /// Asks the login service again about everyone it was not asked about for a day, so a plan that
+    /// ended or changed counts here.
+    pub(crate) async fn check_logins(&self) {
+        let Some(logins) = &self.shared.logins else { return };
+        let due = self.control().logins_to_check(now() - millis(LOGIN_FRESH));
+        for login in due.inspect_err(|error| tracing::warn!(%error, "cannot read the logins")).unwrap_or_default() {
+            if self.stopping().is_cancelled() {
+                return;
+            }
+            match self.renew_login(logins, &login.account).await {
+                Ok(()) | Err(login::Error::Ended) => {}
+                Err(error) => {
+                    // Down or Set Up Wrong: Everyone Keeps What They Have Until It Answers.
+                    tracing::warn!(%error, "cannot ask the login service about plans; trying again in an hour");
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Asks the login service about the login of `account` again.
+    pub(crate) async fn renew_login(&self, logins: &Logins, account: &str) -> Result<(), login::Error> {
+        let kept = |result: kastalia_storage::Result<()>| {
+            if let Err(error) = result {
+                tracing::error!(%error, "cannot keep what the login service said");
+            }
+        };
+        let latest = || self.control().login_of(account).inspect_err(|error| tracing::error!(%error, "cannot read a login")).ok().flatten();
+        let renewed = logins.renew(latest, |who| kept(self.control().renew_login(account, &who.token, &who.plan))).await;
+        if matches!(renewed, Err(login::Error::Ended)) {
+            kept(self.control().lapse_login(account));
+        }
+        renewed
+    }
+
+    pub(crate) fn logins(&self) -> Option<&Logins> {
+        self.shared.logins.as_ref()
+    }
+
+    pub(crate) fn quota(&self) -> &Quota {
+        &self.shared.quota
+    }
+
+    /// The bytes the graphs of `account` take up here.
+    pub(crate) fn used(&self, account: &str) -> Result<u64> {
+        Ok(self.shared.quota.used(&self.shared.relays, account)?)
+    }
+
+    /// The bytes a graph takes up here.
+    pub(crate) fn size(&self, graph: &str) -> u64 {
+        self.shared.relays.size(graph)
+    }
+
+    /// Tells the devices that may be asked for a code that one starts or stops waiting.
+    pub(crate) fn waiting_changed(&self) {
+        self.shared.waiting.send_replace(());
+    }
+
+    pub(crate) fn waiting(&self) -> watch::Receiver<()> {
+        self.shared.waiting.subscribe()
     }
 
     /// Ends the live streams of everyone who may no longer open what they follow.
@@ -644,7 +736,7 @@ pub fn now() -> i64 {
 /// files and stay where they are.
 fn set_aside(config: &Config) -> Result<Option<PathBuf>> {
     let database = config.data.join(CONTROL);
-    let Some(found) = Control::version_at(&database)?.filter(|found| (1..control::VERSION).contains(found)) else { return Ok(None) };
+    let Some(found) = Control::version_at(&database)?.filter(|found| (1..control::OLDEST).contains(found)) else { return Ok(None) };
     let old = config.data.join(OLD).join(format!("version-{found}-{}", now()));
     std::fs::create_dir_all(&old)?;
     if config.open_graphs && config.library.exists() {

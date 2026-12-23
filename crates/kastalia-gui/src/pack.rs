@@ -132,6 +132,11 @@ pub struct ServerPreset {
     /// Whether Add Server opens with this address filled in; the first such preset wins.
     #[serde(default)]
     pub default: bool,
+
+    /// Whether the first screen offers it as a choice of its own, for people without a server: a
+    /// hosted service with a login. The first such preset wins.
+    #[serde(default)]
+    pub hosted: bool,
 }
 
 /// The font families interface, heading and code text use.
@@ -441,6 +446,11 @@ impl Pack {
     /// The servers Add Server suggests, in the pack's order.
     pub fn servers(&self) -> &[ServerPreset] {
         &self.0.servers
+    }
+
+    /// The hosted service the first screen offers, if the pack names one.
+    pub fn hosted_server(&self) -> Option<&ServerPreset> {
+        self.0.servers.iter().find(|server| server.hosted)
     }
 
     /// The preset Add Server opens with, if one is marked `default`.
@@ -811,6 +821,7 @@ mod tests {
         // The broken theme, the missing theme, the missing logo, the missing font and the font that is not one.
         assert_eq!(pack.servers().len(), 1, "a preset without a name is dropped");
         assert_eq!(pack.default_server().map(|server| server.url.as_str()), Some("sync.example.com"));
+        assert_eq!(pack.hosted_server(), None);
         // ... and the nameless server preset.
         assert_eq!(pack.problems().len(), 6, "{:?}", pack.problems());
     }
