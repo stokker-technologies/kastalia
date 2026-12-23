@@ -41,8 +41,10 @@ use kastalia_domain::{DeleteBlocks, Kind, MoveBlock, MoveBlocks, NodeId};
 
 /* === Constants === */
 
-/// The key context entry the outliner carries while blocks are selected, for the selection's keys.
-pub const SELECTING: &str = "selecting";
+/// The predicate of the `[Selection]` keybinding table: the outliner carries `selecting` while blocks
+/// are selected, and no text box or code editor has focus. A one-line box lets Enter through, so the
+/// one that runs a palette command would edit the selected block as well.
+pub const SELECTION_PREDICATE: &str = "selecting && !Input && !CodeBlock";
 
 /* === Macros === */
 
