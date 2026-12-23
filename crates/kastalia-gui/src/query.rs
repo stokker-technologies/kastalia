@@ -49,7 +49,7 @@ use gpui_kit::*;
 
 // Local Imports
 use crate::app::{Caret, Outliner, key};
-use crate::components::{Card, HoverTools, h_stack, icon, v_stack};
+use crate::components::{Card, HoverTools, h_stack, icon, page_name, v_stack, whole_name};
 use crate::theme::{line_px, mono_family, text_px, ui};
 use kastalia_domain::markup::{self, normalize};
 use kastalia_domain::query::{self, Class, Expect, Field, Problem, Statement, View};
@@ -753,9 +753,11 @@ impl Outliner {
             Field::Page => {
                 let page = row.page;
                 let title = page.map(|page| self.workspace.read(|graph| graph.display_title(page))).unwrap_or_default();
+                let title = SharedString::from(title);
                 cell.text_color(palette.link)
                     .cursor_pointer()
-                    .child(title)
+                    .when_some(whole_name(&title), |cell, whole| cell.tooltip(whole))
+                    .child(page_name(title))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, event: &MouseDownEvent, window, cx| {

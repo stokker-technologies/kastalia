@@ -36,7 +36,7 @@ use gpui_kit::*;
 
 // Local Imports
 use crate::app::{Outliner, Route};
-use crate::components::{h_stack, icon, label, v_stack};
+use crate::components::{h_stack, icon, label, page_name, v_stack};
 use crate::derived::PageRow;
 use crate::system;
 use crate::theme::{Palette, ui};
@@ -211,7 +211,7 @@ impl Outliner {
                         if chosen { palette.accent } else { palette.muted },
                         15.,
                     ))
-                    .child(div().flex_1().min_w_0().truncate().child(kastalia_domain::namespace::display(listed.shown)))
+                    .child(page_name(kastalia_domain::namespace::display(listed.shown)).flex_1())
                     .child(div().text_size(ui(12.)).text_color(palette.faint).child(blocks(listed.row.blocks)))
                     .on_click(move |_, _, cx| {
                         outliner

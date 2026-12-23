@@ -328,7 +328,8 @@ impl RenderOnce for NavRow {
                 let color = color.unwrap_or(if active { palette.accent } else { palette.muted });
                 row.child(icon(&name, color, 15.))
             })
-            .child(div().flex_1().truncate().child(self.label))
+            .when_some(whole_name(&self.label), |row, whole| row.tooltip(whole))
+            .child(page_name(self.label).flex_1())
             .when_some(self.trailing, |row, trailing| row.child(trailing))
             .when_some(self.on_click, |row, handler| row.on_click(move |event, window, cx| handler(event, window, cx)));
         match self.menu {
@@ -1360,6 +1361,24 @@ pub fn v_stack() -> Div {
 /* === Private Functions === */
 
 /// The shared shape of clickable rows.
+/// A page's shown title on one line. Where it does not fit, a namespaced title is cut at its start, as
+/// `…Stations / Telemetry`, since the pages filed under one parent differ only at their end.
+pub(crate) fn page_name(title: impl Into<SharedString>) -> Div {
+    let title = title.into();
+    let namespaced = is_namespaced(&title);
+    div().min_w_0().truncate().when(namespaced, |name| name.text_ellipsis_start()).child(title)
+}
+
+/// The tooltip that shows a namespaced title whole, for where [`page_name`] may cut it.
+pub(crate) fn whole_name(title: &SharedString) -> Option<impl Fn(&mut Window, &mut App) -> AnyView + 'static> {
+    let title = is_namespaced(title).then(|| title.clone())?;
+    Some(move |window: &mut Window, cx: &mut App| gpui_kit::component::tooltip::Tooltip::new(title.clone()).build(window, cx))
+}
+
+fn is_namespaced(title: &str) -> bool {
+    title.contains(kastalia_domain::namespace::DIVIDER)
+}
+
 fn row(id: ElementId, palette: &Palette, active: bool) -> Stateful<Div> {
     let palette = *palette;
     h_stack()
@@ -1413,5 +1432,12 @@ mod tests {
         // Equal tiles wrap row by row.
         assert_eq!(masonry_place(&[10.; 5], 2), vec![vec![0, 2, 4], vec![1, 3]]);
         assert_eq!(masonry_place(&[], 0), vec![Vec::<usize>::new()]);
+    }
+
+    #[::core::prelude::v1::test]
+    fn only_a_namespaced_name_is_cut_at_its_start() {
+        assert!(is_namespaced("Projects / Parnassus Stations / Telemetry"));
+        assert!(!is_namespaced("and/or") && !is_namespaced("Parnassus Stations"));
+        assert!(whole_name(&"Projects / Telemetry".into()).is_some() && whole_name(&"Telemetry".into()).is_none());
     }
 }
