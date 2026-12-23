@@ -27,7 +27,8 @@ itself: each call becomes a job on a `Host` queue, and whoever owns the workspac
   graphs stops the old service and starts a new one. `KASTALIA_NO_SERVICE=1` turns it off.
 - **`kastalia serve <graph>`** hosts it without the app, on a thread that owns the workspace. Flags:
   `--create`, `--read-only`, `--address`, `--token`, `--no-endpoint-file`. It prints the URL and
-  stops on Ctrl+C.
+  stops on Ctrl+C. With a machine's token in `KASTALIA_TOKEN` it serves a temporary copy of that
+  token's graph; see [Machines and CI](cli.md#machines-and-ci).
 
 Only one process writes a graph: opening it for writing takes `graph.db.lock` (an OS file lock,
 released when the process ends), and a second writer gets `Locked`. So while the app has a graph
@@ -41,7 +42,7 @@ A server writes `graph.db.endpoint` beside the database: TOML with `url`, `token
 readable only by the owner on Unix, and removed when the server stops. `connect(graph)` in either
 SDK reads it, so a client needs only the graph folder (or its `graph.db`). Every call carries
 `authorization: Bearer <token>`; the token is 256 random bits, fresh per start unless `--token`
-gives one, and compared in constant time. The server listens on `127.0.0.1` only by default, and
+or `KASTALIA_SERVE_TOKEN` gives one, and compared in constant time. The server listens on `127.0.0.1` only by default, and
 connections use TCP no-delay.
 
 The service is plain HTTP/2 without TLS, because it is local. Reaching a graph on another machine
@@ -150,6 +151,17 @@ stubs and type hints checked in (`tools/generate.py`, checked by `mise run sdk:p
 tests serve a fresh graph. Typed errors (`NotFoundError`, `RefusedError`, `DeniedError` and so on)
 wrap the gRPC codes.
 
+### Wheels
+
+`mise run package` also builds a wheel for the platform with the command line inside
+(`sdk/python/hatch_build.py`), so `kastalia` lands beside `python` and a CI job needs no app. Every release
+carries them. An install from the repository is Python code alone and looks for the command on the `PATH` and
+in the installed app.
+
+PyPI gets the same wheels once the repository variable `PYPI_PUBLISH` is `true`. Before that, add a pending
+trusted publisher on pypi.org for the project `kastalia`: owner `stokker-technologies`, repository `kastalia`,
+workflow `release.yml`, environment `pypi`.
+
 ## Departures From Dokime
 
 - The service is hosted by the app's own GUI loop, not a separate daemon, because the workspace is
@@ -159,7 +171,7 @@ wrap the gRPC codes.
 
 ## Naming
 
-The crate and package are both `kastalia` and neither is published yet. The product name is not
+The crate and package are both `kastalia` and neither is on its registry yet. The product name is not
 final, so the names live only in `sdk/rust/Cargo.toml`, `sdk/python/pyproject.toml` and the
 `kastalia` Python module folder; renaming touches those and the docs. The proto package
 (`kastalia.graph.v1`) is part of the wire format and should be renamed before the first release.

@@ -27,7 +27,7 @@ use kastalia_engine::Error;
 use kastalia_engine::sync::account::{self, SignedIn};
 use kastalia_engine::sync::{Destination, Identity, ServerAddress, graphs_on, join_server, reason};
 use kastalia_registry::{
-    Auth, FILE, Graph, Keychain, Registry, Remote, Saved, Secrets, Server, config_dir, identity_key, library_dir, policy,
+    Auth, FILE, Graph, Keychain, Registry, Remote, Saved, Secrets, Server, Session as Memory, config_dir, identity_key, library_dir, policy,
 };
 
 /* === Structs === */
@@ -44,9 +44,9 @@ pub struct Servers {
 pub struct Distant {
     pub name: String,
     pub server: Server,
-    id: NodeId,
-    address: ServerAddress,
-    identity: Arc<Identity>,
+    pub id: NodeId,
+    pub address: ServerAddress,
+    pub identity: Arc<Identity>,
 }
 
 /// A login as its server sees it.
@@ -56,6 +56,11 @@ pub struct Session {
     pub device: String,
     pub saved: Saved,
 }
+
+/// Secrets that last as long as this command, which counts as kept: a machine's token brings them
+/// back at its next run.
+#[derive(Default)]
+struct Kept(Memory);
 
 /* === Enums === */
 
@@ -77,6 +82,11 @@ impl Servers {
 
     pub fn with(keychain: Keychain) -> Self {
         Self::at(&config_dir(), library_dir(), Box::new(keychain))
+    }
+
+    /// Servers of this command's own in `folder`, which the app and other commands never see.
+    pub fn for_one_run(folder: &Path) -> Self {
+        Self::at(folder, folder.join("graphs"), Box::new(Kept::default()))
     }
 
     fn at(config: &Path, library: PathBuf, secrets: Box<dyn Secrets>) -> Self {
@@ -160,6 +170,39 @@ impl Servers {
     /// The graph `named` by name or id on the signed-in servers, or only on the one whose name or
     /// address is `on`. `None` when this device is signed in to no server, or none has it.
     pub async fn find(&self, named: &str, on: Option<&str>) -> Result<Option<Found>, String> {
+        let Some(graph) = self.on_server(named, on).await? else { return Ok(None) };
+        Ok(Some(self.copy_of(&graph)?.map_or_else(|| Found::There(graph), Found::Here)))
+    }
+
+    /// This device's copy of `graph`.
+    pub fn copy_of(&self, graph: &Distant) -> Result<Option<Target>, String> {
+        Ok(copy(&self.registry()?, graph))
+    }
+
+    /// Like [`Servers::find`], whether or not this device has a copy.
+    pub async fn on_server(&self, named: &str, on: Option<&str>) -> Result<Option<Distant>, String> {
+        let (mut found, problems) = self.on_servers(on).await?;
+        let is_id = |graph: &Distant| graph.id.to_string() == named;
+        let exact = found.iter().any(|graph| is_id(graph) || graph.name == named);
+        found.retain(|graph| is_id(graph) || if exact { graph.name == named } else { graph.name.eq_ignore_ascii_case(named) });
+        // One Graph on Several Servers Is the Same Graph, Preferably From the One Its Copy Here Follows.
+        let registry = self.registry()?;
+        found.sort_by_key(|graph| (graph.id, copy(&registry, graph).is_none()));
+        found.dedup_by_key(|graph| graph.id);
+        match found.as_slice() {
+            [] if problems.is_empty() => Ok(None),
+            [] => Err(format!("cannot look for {named} on every server: {}", problems.join("; "))),
+            [graph] => Ok(Some(graph.clone())),
+            several => {
+                let choices: Vec<String> =
+                    several.iter().map(|graph| format!("  {}  {} on {}", graph.id, graph.name, graph.server.label())).collect();
+                Err(format!("several graphs are named {named}; name one by its id:\n{}", choices.join("\n")))
+            }
+        }
+    }
+
+    /// The graphs on the signed-in servers, and which of them could not be asked.
+    async fn on_servers(&self, on: Option<&str>) -> Result<(Vec<Distant>, Vec<String>), String> {
         let registry = self.registry()?;
         let servers: Vec<&Server> = registry.signed_in().filter(|server| on.is_none_or(|on| is_called(server, on))).collect();
         if let (Some(on), true) = (on, servers.is_empty()) {
@@ -174,25 +217,7 @@ impl Servers {
                 Err(error) => problems.push(format!("{}: {error}", server.label())),
             }
         }
-        let is_id = |graph: &Distant| graph.id.to_string() == named;
-        let exact = found.iter().any(|graph| is_id(graph) || graph.name == named);
-        found.retain(|graph| is_id(graph) || if exact { graph.name == named } else { graph.name.eq_ignore_ascii_case(named) });
-        let copy = |graph: &Distant| {
-            registry.synced(&graph.server.url, &graph.server.account, &graph.id.to_string(), &graph.name).cloned().map(Target::from)
-        };
-        // One Graph on Several Servers Is the Same Graph, Preferably From the One Its Copy Here Follows.
-        found.sort_by_key(|graph| (graph.id, copy(graph).is_none()));
-        found.dedup_by_key(|graph| graph.id);
-        match found.as_slice() {
-            [] if problems.is_empty() => Ok(None),
-            [] => Err(format!("cannot look for {named} on every server: {}", problems.join("; "))),
-            [graph] => Ok(Some(copy(graph).map_or_else(|| Found::There(graph.clone()), Found::Here))),
-            several => {
-                let choices: Vec<String> =
-                    several.iter().map(|graph| format!("  {}  {} on {}", graph.id, graph.name, graph.server.label())).collect();
-                Err(format!("several graphs are named {named}; name one by its id:\n{}", choices.join("\n")))
-            }
-        }
+        Ok((found, problems))
     }
 
     /// Downloads `graph` into `folder`, which must not exist yet, and returns its database.
@@ -254,7 +279,7 @@ impl Servers {
     }
 
     /// The graphs of the account signed in to `server`.
-    async fn graphs(&self, server: &Server) -> Result<Vec<Distant>, String> {
+    pub async fn graphs(&self, server: &Server) -> Result<Vec<Distant>, String> {
         let (address, identity) = self.current(server).await?;
         let listed = graphs_on(&address, &identity).await.map_err(reason)?;
         let distant = |graph: kastalia_engine::sync::ServerGraph| {
@@ -321,14 +346,37 @@ impl Servers {
     }
 }
 
+impl Secrets for Kept {
+    fn get(&self, key: &str) -> Option<String> {
+        self.0.get(key)
+    }
+
+    fn set(&self, key: &str, secret: &str) -> kastalia_registry::Result<Saved> {
+        self.0.set(key, secret).map(|_| Saved::Keychain)
+    }
+
+    fn delete(&self, key: &str) -> kastalia_registry::Result<()> {
+        self.0.delete(key)
+    }
+
+    fn place(&self, key: &str) -> Option<Saved> {
+        self.0.place(key).map(|_| Saved::Keychain)
+    }
+}
+
 /* === Private Functions === */
 
 /// Ends the sign-in whose token `address` carries; one the server no longer takes has ended.
-async fn end(address: &ServerAddress) -> kastalia_engine::Result<()> {
+pub async fn end(address: &ServerAddress) -> kastalia_engine::Result<()> {
     match account::sign_out_here(address).await {
         Err(Error::SignIn) => Ok(()),
         ended => ended,
     }
+}
+
+/// This device's copy of `graph` in the app's list.
+fn copy(registry: &Registry, graph: &Distant) -> Option<Target> {
+    registry.synced(&graph.server.url, &graph.server.account, &graph.id.to_string(), &graph.name).cloned().map(Target::from)
 }
 
 /// Whether `server` goes by `name`: its own name, its address, or its address without the scheme.
@@ -348,41 +396,15 @@ mod tests {
     use kastalia_engine::sync::account::NewKeys;
     use kastalia_engine::sync::{follow_all, sharing};
     use kastalia_engine::{Access, Graph as Open, Host, Outcome};
-    use kastalia_registry::Session as Memory;
     use std::time::Duration;
 
     const LIMIT: Duration = Duration::from_secs(30);
-
-    /// Secrets in memory that count as kept, as a keychain's do.
-    struct Kept(Memory);
-
-    impl Secrets for Kept {
-        fn get(&self, key: &str) -> Option<String> {
-            self.0.get(key)
-        }
-
-        fn set(&self, key: &str, secret: &str) -> kastalia_registry::Result<Saved> {
-            self.0.set(key, secret).map(|_| Saved::Keychain)
-        }
-
-        fn delete(&self, key: &str) -> kastalia_registry::Result<()> {
-            self.0.delete(key)
-        }
-
-        fn place(&self, key: &str) -> Option<Saved> {
-            self.0.place(key).map(|_| Saved::Keychain)
-        }
-    }
 
     /// Someone signed in to a server on their laptop, which holds the graph Plans.
     struct Laptop {
         servers: Servers,
         server: Server,
         phrase: RecoveryPhrase,
-    }
-
-    fn at(folder: &Path) -> Servers {
-        Servers::at(folder, folder.join("graphs"), Box::new(Kept(Memory::default())))
     }
 
     async fn laptop(folder: &Path) -> Laptop {
@@ -394,7 +416,7 @@ mod tests {
         tokio::spawn(async move { server.serve_on(listener, std::future::pending()).await });
         let phrase = RecoveryPhrase::generate().unwrap();
         let signed_in = account::create(&nobody(&url), &code, &phrase, "Ana", "Laptop").await.unwrap();
-        let servers = at(folder);
+        let servers = Servers::for_one_run(folder);
         let server = servers.sign_in(&url, "Team Server", &signed_in).await.unwrap();
         let (address, identity) = servers.current(&server).await.unwrap();
         sharing::publish(&address, &identity, &NodeId::generate().to_string(), "Plans", "Ana").await.unwrap();
@@ -464,7 +486,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let Laptop { servers: laptop, server, .. } = laptop(folder.path()).await;
         let (address, identity) = laptop.current(&server).await.unwrap();
-        let machine = at(&folder.path().join("build"));
+        let machine = Servers::for_one_run(&folder.path().join("build"));
         assert!(machine.find("Plans", None).await.unwrap().is_none(), "signed in nowhere");
 
         // The Machine Shows a Code, Which Is Typed on the Laptop.
@@ -491,7 +513,7 @@ mod tests {
     async fn the_phrase_logs_in_and_new_keys_arrive_by_themselves() {
         let folder = tempfile::tempdir().unwrap();
         let Laptop { servers: laptop, server, phrase } = laptop(folder.path()).await;
-        let machine = at(&folder.path().join("build"));
+        let machine = Servers::for_one_run(&folder.path().join("build"));
         let sign_in = async || {
             let proven = account::with_phrase(&nobody(&server.url), &phrase).await.unwrap();
             proven.finish("Build Machine").await.unwrap()

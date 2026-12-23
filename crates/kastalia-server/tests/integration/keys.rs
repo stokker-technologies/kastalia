@@ -55,13 +55,6 @@ impl User {
 
 /* === Private Functions === */
 
-fn nobody(url: &str) -> ServerAddress {
-    ServerAddress {
-        url: url.to_owned(),
-        token: String::new(),
-    }
-}
-
 /// Signs `device` in on `url` with a Recovery Phrase.
 async fn sign_in(url: &str, phrase: &RecoveryPhrase, device: &str) -> kastalia_engine::Result<User> {
     let signed_in = account::with_phrase(&nobody(url), phrase).await?.finish(device).await?;

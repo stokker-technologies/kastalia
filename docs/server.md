@@ -29,6 +29,10 @@ people see.
   creates one account, within 7 days.
 - **Device tokens.** Each signed-in device gets one opaque token. The server stores only its SHA-256
   hash and checks it on every call; a token unused for 90 days stops working.
+- **Machines.** A CI job or script is an account of its own that serves one graph. The graph's owner puts
+  it on the [member list](#graphs) with an end date, and the server makes and deletes the account with
+  that entry. Its token holds the account key, which signs the machine in at every run; the server never
+  sees the token, and ends a machine's login after a day without a call.
 
 Sign-in through an OIDC provider comes in a later phase.
 

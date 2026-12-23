@@ -26,6 +26,7 @@ use std::time::Duration;
 
 // Third Party Imports
 use kastalia_crypto::identity::{Followed, Identity as Keys, KeyChange, Signer};
+use kastalia_crypto::link::LinkSecret;
 use kastalia_crypto::pair::{Approver, DeviceCode, Joiner};
 use kastalia_crypto::phrase::{PhraseKey, RecoveryPhrase, proof};
 use kastalia_crypto::seal::ExchangePublic;
@@ -526,6 +527,7 @@ pub async fn with_phrase(server: &ServerAddress, phrase: &RecoveryPhrase) -> Res
         key: signing.public().fingerprint().as_bytes().to_vec(),
         address: server.url.clone(),
         signature: signature.as_bytes().to_vec(),
+        machine: String::new(),
     };
     let answer = client.prove_sign_in(prove).await.map_err(status)?.into_inner();
     let wrong = || Error::Denied(WRONG_KEYS.into());
@@ -542,6 +544,32 @@ pub async fn with_phrase(server: &ServerAddress, phrase: &RecoveryPhrase) -> Res
         account,
         answer,
     })
+}
+
+/// Signs in the machine whose token is `secret`, for one run called `name`. The token holds all it
+/// needs, so nothing has to be kept: every run signs in again.
+pub async fn with_token(server: &ServerAddress, secret: &LinkSecret, name: &str) -> Result<SignedIn> {
+    let info = server_info(server).await?;
+    let mut client = account_client(server)?;
+    let request = client.begin_sign_in(pb::BeginSignInRequest {}).await.map_err(status)?.into_inner().request;
+    let account = secret.key();
+    let signature = account.sign(Purpose::SignIn, &proof(&request, &server.url)).map_err(crypto)?;
+    let prove = pb::ProveSignInRequest {
+        request: request.clone(),
+        address: server.url.clone(),
+        signature: signature.as_bytes().to_vec(),
+        machine: secret.account(),
+        ..pb::ProveSignInRequest::default()
+    };
+    client.prove_sign_in(prove).await.map_err(status)?;
+    let keys = Keys::new(&account.public(), None);
+    let identity = Identity::new(info.id, secret.account(), account, keys)?;
+    let request = pb::FinishSignInRequest {
+        request,
+        device: Some(identity.new_device(name)?),
+    };
+    let response = client.finish_sign_in(request).await.map_err(status)?.into_inner();
+    identity.finish(response.signed_in)
 }
 
 /// Starts signing this device in with a code to type on another device.

@@ -138,24 +138,27 @@ pub struct AnswerSignInRequest {
 #[allow(clippy::all)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct AnswerSignInResponse {}
-/// Proves the Recovery Phrase.
+/// Proves the Recovery Phrase, or a machine's token.
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ProveSignInRequest {
     /// The secret `BeginSignIn` returned.
     #[prost(string, tag = "1")]
     pub request: ::prost::alloc::string::String,
-    /// The fingerprint of the phrase's signing key on this server.
+    /// The fingerprint of the phrase's signing key on this server; empty for a machine.
     #[prost(bytes = "vec", tag = "2")]
     pub key: ::prost::alloc::vec::Vec<u8>,
     /// The address the device connected to, so a server cannot pass the proof on to another.
     #[prost(string, tag = "3")]
     pub address: ::prost::alloc::string::String,
-    /// The phrase's signature over the request and the address.
+    /// The signature of the phrase, or of the machine's account key, over the request and the address.
     #[prost(bytes = "vec", tag = "4")]
     pub signature: ::prost::alloc::vec::Vec<u8>,
+    /// The machine's account; empty for a phrase.
+    #[prost(string, tag = "5")]
+    pub machine: ::prost::alloc::string::String,
 }
-/// What a proven phrase opens.
+/// What a proven phrase opens. A machine gets only its account and keys.
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ProveSignInResponse {
@@ -742,6 +745,24 @@ pub struct GraphUpdate {
     /// someone joined whom neither this nor the list names.
     #[prost(string, repeated, tag = "6")]
     pub removed: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// The machines that are new on the list.
+    #[prost(message, repeated, tag = "7")]
+    pub machines: ::prost::alloc::vec::Vec<NewMachine>,
+}
+/// A machine that is new on a member list, such as a CI job. Its account serves this one graph and
+/// ends with its entry.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct NewMachine {
+    /// The account's id, which its token holds.
+    #[prost(string, tag = "1")]
+    pub account: ::prost::alloc::string::String,
+    /// The account key's public half, as in `AccountKeys`.
+    #[prost(bytes = "vec", tag = "2")]
+    pub public_key: ::prost::alloc::vec::Vec<u8>,
+    /// The owner and the member list the machine trusts, sealed for it.
+    #[prost(bytes = "vec", tag = "3")]
+    pub sealed_pin: ::prost::alloc::vec::Vec<u8>,
 }
 /// Someone who holds a graph's keys.
 #[allow(clippy::all)]
@@ -768,6 +789,9 @@ pub struct Holder {
     /// The open share link they joined with, which ends when they are removed.
     #[prost(string, tag = "7")]
     pub link: ::prost::alloc::string::String,
+    /// When it last called the server, in Unix milliseconds; 0 when it never did. Machines only.
+    #[prost(int64, tag = "8")]
+    pub last_used_at: i64,
 }
 /// A share link's word that an account joined with it.
 #[allow(clippy::all)]
@@ -1245,7 +1269,8 @@ pub mod account_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
-        /// Proves the Recovery Phrase and returns what it opens. Needs only the sign-in's request.
+        /// Proves the Recovery Phrase, or a machine's token, and returns what it opens. Needs only the
+        /// sign-in's request.
         pub async fn prove_sign_in(
             &mut self,
             request: impl tonic::IntoRequest<super::ProveSignInRequest>,
@@ -1910,7 +1935,8 @@ pub mod account_service_server {
             tonic::Response<super::AnswerSignInResponse>,
             tonic::Status,
         >;
-        /// Proves the Recovery Phrase and returns what it opens. Needs only the sign-in's request.
+        /// Proves the Recovery Phrase, or a machine's token, and returns what it opens. Needs only the
+        /// sign-in's request.
         async fn prove_sign_in(
             &self,
             request: tonic::Request<super::ProveSignInRequest>,

@@ -12,7 +12,7 @@
 // Every share goes through a server. A graph on a server is shared there; a local graph is shared from
 // This Device, the app's own server (`crate::peers`). Either way the graph's owner signs the list of
 // people and links, and hands out links, `kastalia://connect/<server>#<secret>`, that people open with
-// File > Add Server…
+// File > Add Server…, and tokens in the same form, with which machines such as CI jobs open it.
 
 /* === Imports === */
 
@@ -24,12 +24,15 @@ use std::time::Duration;
 // Third Party Imports
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Entity, IntoElement, SharedString, WeakEntity, Window, div, px};
 use kastalia_crypto::link::LinkSecret;
-use kastalia_engine::sync::sharing::{self, Change, NewLink, OpenLink, Person, Pin, Pins, Shared};
+use kastalia_engine::sync::sharing::{
+    self, Change, MACHINE_DAYS, MOST_MACHINE_DAYS, NewLink, NewMachine, OpenLink, Person, Pin, Pins, Shared,
+};
 use kastalia_engine::sync::{Role, ShareLink, pin_at};
 use kastalia_registry::Auth;
 
@@ -37,7 +40,7 @@ use kastalia_registry::Auth;
 use crate::app::Outliner;
 use crate::components::{LIST_ROW, ListRow, LongList, h_stack, icon, label, v_stack};
 use crate::connect::{Attempt, ServerSession};
-use crate::server_settings::{link_detail, now, role_name};
+use crate::server_settings::{link_detail, ms, now, role_name, until};
 use crate::theme::{mono_family, ui};
 
 /* === Constants === */
@@ -61,7 +64,11 @@ pub struct ShareForm {
     pub days: u32,
     pub single_use: bool,
 
-    /// The latest link, shown until the dialog closes.
+    /// Whether the next one is a token for a machine instead, and what to call the machine.
+    machine: bool,
+    machine_name: Option<Entity<InputState>>,
+
+    /// The latest link or token, shown until the dialog closes.
     pub last_link: Option<String>,
 
     /// Who and what the graph is shared with, once the server has said it.
@@ -104,6 +111,8 @@ impl Default for ShareForm {
             role: Role::Editor,
             days: LINK_DAYS,
             single_use: true,
+            machine: false,
+            machine_name: None,
             last_link: None,
             people: Rc::default(),
             links: Rc::default(),
@@ -144,6 +153,7 @@ impl Outliner {
         self.share.attempt.give_up();
         self.share = ShareForm {
             attempt: std::mem::take(&mut self.share.attempt),
+            machine_name: Some(cx.new(|cx| InputState::new(window, cx).placeholder("Such as Nightly Tests"))),
             ..ShareForm::default()
         };
         self.load_people(window, cx);
@@ -234,8 +244,25 @@ impl Outliner {
         );
     }
 
-    /// Makes a share link for the open graph and copies it.
+    /// Makes a share link for the open graph, or a machine's token, and copies it.
     fn create_share_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let machine = self.share.machine.then(|| {
+            let name = self.share.machine_name.as_ref().map(|name| name.read(cx).value().trim().to_owned()).unwrap_or_default();
+            match name.as_str() {
+                "" => Err("Name the machine first, so that you find it in the list later.".to_owned()),
+                name if self.share.people.iter().any(|person| person.name.eq_ignore_ascii_case(name)) => {
+                    Err(format!("{name} is on the list already. Choose another name, or remove that one first."))
+                }
+                _ => Ok(name),
+            }
+        });
+        let machine = match machine.transpose() {
+            Ok(machine) => machine,
+            Err(error) => {
+                self.share.attempt.error = Some(error);
+                return cx.notify();
+            }
+        };
         let made = self.share_target().and_then(|target| {
             let Some(target) = target else { return Ok(None) };
             let public = target.public.ok_or("Still getting online. Try again in a moment.")?;
@@ -251,22 +278,32 @@ impl Outliner {
                 return cx.notify();
             }
         };
-        let lasts = i64::from(self.share.days) * DAY.as_millis() as i64;
-        let change = Change {
-            new_link: Some(NewLink {
-                secret: link.secret.clone(),
-                role: self.share.role,
-                expires_at: now() as i64 * 1000 + lasts,
-                uses: self.share.single_use.then_some(1),
-            }),
-            ..Change::default()
+        let expires_at = now() as i64 * 1000 + i64::from(self.share.days) * DAY.as_millis() as i64;
+        let (secret, role, is_machine) = (link.secret.clone(), self.share.role, machine.is_some());
+        let change = match machine {
+            Some(name) => Change {
+                new_machine: Some(NewMachine { secret, name, role, expires_at }),
+                ..Change::default()
+            },
+            None => Change {
+                new_link: Some(NewLink {
+                    secret,
+                    role,
+                    expires_at,
+                    uses: self.share.single_use.then_some(1),
+                }),
+                ..Change::default()
+            },
         };
         self.ask_sharing(Some(change), window, cx, move |this, _, cx| {
             let link = link.to_string();
             crate::clipboard::copy(crate::clipboard::Copy::Text(link.clone()), cx).ok();
             this.share.last_link = Some(link);
-            // The Link Carries What Opens the Graph, So Whoever Holds It Can Read It.
-            this.inform("Share link copied. Anyone with it can read the graph, so send it privately.");
+            // Either One Carries What Opens the Graph, So Whoever Holds It Can Read It.
+            this.inform(match is_machine {
+                true => "Token copied. Anyone with it can read the graph, so keep it as a secret.",
+                false => "Share link copied. Anyone with it can read the graph, so send it privately.",
+            });
         });
     }
 
@@ -398,6 +435,7 @@ impl Outliner {
                             this.share = ShareForm {
                                 selected: Some(key.clone()),
                                 attempt: std::mem::take(&mut this.share.attempt),
+                                machine_name: this.share.machine_name.take(),
                                 ..ShareForm::default()
                             };
                             this.load_people(window, cx);
@@ -437,15 +475,17 @@ impl Outliner {
         let (people, busy, arming) = (Rc::clone(&share.people), share.attempt.busy, share.arming.clone());
         let owner = share.mine == Some(Role::Owner);
         let here: Vec<String> = self.peers.here.iter().filter(|presence| presence.online).map(|presence| presence.name.clone()).collect();
-        let (palette, outliner) = (self.palette, entity.downgrade());
+        let (palette, outliner, now) = (self.palette, entity.downgrade(), now());
         LongList::new("share-people", people.len(), LIST_ROW, move |range, _, _| {
             range
                 .map(|index| {
                     let person = &people[index];
                     let present = !person.you && here.contains(&person.name);
-                    let row = ListRow::new(index, if person.you { format!("{} (You)", person.name) } else { person.name.clone() })
-                        .leading(icon("user", if present { palette.accent } else { palette.muted }, 14.));
+                    let row = ListRow::new(index, if person.you { format!("{} (You)", person.name) } else { person.name.clone() }).leading(
+                        icon(if person.machine { "bot" } else { "user" }, if present { palette.accent } else { palette.muted }, 14.),
+                    );
                     let row = if present { row.badge("Here Now") } else { row };
+                    let row = if person.machine { row.detail(machine_detail(now, person, owner)) } else { row };
                     match owner && !person.you {
                         true => person_controls(row, index, person, busy, arming.as_deref(), &outliner),
                         false => row.trailing(role_text(person.role, palette.muted)).into_any_element(),
@@ -507,7 +547,7 @@ impl Outliner {
                                 let id = id.clone();
                                 outliner.update(cx, |this, cx| this.end_share_link(id, window, cx)).ok();
                             });
-                        let made = crate::updates::ago(now, crate::server_settings::ms(link.created_at));
+                        let made = crate::updates::ago(now, ms(link.created_at));
                         ListRow::new(index, format!("Made {made}"))
                             .detail(link_detail(now, link))
                             .trailing(if armed { end.danger() } else { end.ghost() })
@@ -528,36 +568,52 @@ impl Outliner {
         let create_label = match (online, share.attempt.busy) {
             (false, _) => "Getting Online…",
             (true, true) => "Working…",
+            (true, false) if share.machine => "Create Token",
             (true, false) => "Create Link",
         };
-        body.when(!share.links.is_empty(), |stack| stack.child(div().pt_2().child(label("Open Share Links", &palette))).child(links))
-            .child(div().pt_2().child(label("New Share Link", &palette)))
-            .child(
-                h_stack()
-                    .gap_2()
-                    .child(div().w(px(64.)).text_color(palette.muted).child("Role"))
-                    .child(role_button("share-editor", Role::Editor))
-                    .child(role_button("share-viewer", Role::Viewer)),
-            )
-            .child(h_stack().gap_2().child(div().w(px(64.)).text_color(palette.muted).child("Expires")).children(
-                [("share-1", "1 Day", 1), ("share-7", "7 Days", LINK_DAYS), ("share-30", "30 Days", 30)].map(|(id, caption, days)| {
-                    Button::new(id).label(caption).small().outline().selected(share.days == days).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            this.share.days = days;
-                            cx.notify();
-                        },
-                    ))
-                }),
+        let kind_button = |id: &'static str, caption: &'static str, machine: bool| {
+            Button::new(id).label(caption).small().outline().selected(share.machine == machine).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    if this.share.machine != machine {
+                        this.share.days = if machine { MACHINE_DAYS } else { LINK_DAYS };
+                    }
+                    this.share.machine = machine;
+                    this.share.last_link = None;
+                    cx.notify();
+                },
             ))
+        };
+        let expiries = match share.machine {
+            true => [("share-30", "30 Days", 30), ("share-90", "90 Days", MACHINE_DAYS), ("share-365", "1 Year", MOST_MACHINE_DAYS)],
+            false => [("share-1", "1 Day", 1), ("share-7", "7 Days", LINK_DAYS), ("share-30", "30 Days", 30)],
+        };
+        let row = |caption: &'static str| h_stack().gap_2().child(div().w(px(64.)).text_color(palette.muted).child(caption));
+        body.when(!share.links.is_empty(), |stack| stack.child(div().pt_2().child(label("Open Share Links", &palette))).child(links))
+            .child(div().pt_2().child(label("Share With", &palette)))
+            .child(row("For").child(kind_button("share-person", "Person", false)).child(kind_button("share-machine", "Machine", true)))
+            .when_some(share.machine_name.as_ref().filter(|_| share.machine), |stack, name| {
+                stack.child(row("Name").child(div().flex_1().child(Input::new(name).small())))
+            })
+            .child(row("Role").child(role_button("share-editor", Role::Editor)).child(role_button("share-viewer", Role::Viewer)))
+            .child(row("Expires").children(expiries.map(|(id, caption, days)| {
+                Button::new(id).label(caption).small().outline().selected(share.days == days).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.share.days = days;
+                        cx.notify();
+                    },
+                ))
+            })))
             .child(
                 h_stack()
                     .gap_2()
-                    .child(Checkbox::new("share-single").label("Single Use").checked(share.single_use).on_click(cx.listener(
-                        |this, checked: &bool, _, cx| {
-                            this.share.single_use = *checked;
-                            cx.notify();
-                        },
-                    )))
+                    .when(!share.machine, |stack| {
+                        stack.child(Checkbox::new("share-single").label("Single Use").checked(share.single_use).on_click(cx.listener(
+                            |this, checked: &bool, _, cx| {
+                                this.share.single_use = *checked;
+                                cx.notify();
+                            },
+                        )))
+                    })
                     .child(div().flex_1())
                     .child(
                         Button::new("share-create")
@@ -568,7 +624,10 @@ impl Outliner {
                             .on_click(cx.listener(|this, _, window, cx| this.create_share_link(window, cx))),
                     ),
             )
-            .child(div().text_size(ui(13.)).text_color(palette.muted).child("People open the link with File > Add Server…"))
+            .child(div().text_size(ui(13.)).text_color(palette.muted).child(match share.machine {
+                true => "For a script or CI job. It gets a token, shown once, that goes into KASTALIA_TOKEN.",
+                false => "People open the link with File > Add Server…",
+            }))
             .when_some(share.last_link.clone(), |stack, link| {
                 stack.child(
                     h_stack()
@@ -577,7 +636,7 @@ impl Outliner {
                         .child(div().flex_1().min_w_0().truncate().text_size(ui(12.)).text_color(palette.muted).child(link.clone()))
                         .child(Button::new("share-copy").label("Copy").small().ghost().on_click(cx.listener(move |this, _, _, cx| {
                             crate::clipboard::copy(crate::clipboard::Copy::Text(link.clone()), cx).ok();
-                            this.inform("Share link copied.");
+                            this.inform(if this.share.machine { "Token copied." } else { "Share link copied." });
                         }))),
                 )
             })
@@ -621,6 +680,16 @@ impl Outliner {
 
 fn role_text(role: Role, color: gpui_kit::Hsla) -> gpui_kit::Div {
     div().text_size(ui(13.)).text_color(color).child(role_name(role))
+}
+
+/// What a machine's row says under its name: for the graph's owner also when it last ran.
+fn machine_detail(now: u64, machine: &Person, owner: bool) -> String {
+    let expires = machine.expires_at.map(|at| format!("expires {}", until(now, ms(at)))).unwrap_or_default();
+    match machine.last_used_at {
+        _ if !owner => format!("Machine · {expires}"),
+        Some(at) => format!("Machine · last run {} · {expires}", crate::updates::ago(now, ms(at))),
+        None => format!("Machine · never ran · {expires}"),
+    }
 }
 
 /// The end of someone's row for the graph's owner: a menu with their role, and Remove.

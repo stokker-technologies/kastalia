@@ -34,11 +34,14 @@ test = ["pytest==9.1.1"]
 generate = ["grpcio-tools==1.86.0"]
 dev = ["ruff==0.17.0"]
 
+# Adds the `kastalia` Program to the Wheels a Release Builds.
+[tool.hatch.build.hooks.custom]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/kastalia"]
 
 [tool.hatch.build.targets.sdist]
-include = ["/src", "/tools", "/tests", "/examples", "/pyproject.toml", "/README.md"]
+include = ["/src", "/tools", "/tests", "/examples", "/hatch_build.py", "/pyproject.toml", "/README.md"]
 
 [tool.pytest.ini_options]
 addopts = ["--strict-config", "--strict-markers"]

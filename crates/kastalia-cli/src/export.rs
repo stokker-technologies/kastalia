@@ -25,6 +25,7 @@ use tempfile::TempDir;
 // Local Imports
 use crate::servers::{Found, Servers};
 use crate::target::Target;
+use crate::token::Run;
 use kastalia::{Client, Error, ExportFormat, ExportPagesRequest, ExportSummary};
 use kastalia_domain::NodeId;
 use kastalia_engine::export::{Exporter, Format as Kind, Request};
@@ -41,7 +42,9 @@ Exports the whole graph unless --page names pages. Replaces files already at OUT
 graph's own export template, as in the app.
 
 GRAPH may be on a server this device is logged in to. It is downloaded encrypted, opened here and
-kept as a synced copy, unless --delete-copy is given. A graph with a copy here syncs first.";
+kept as a synced copy, unless --delete-copy is given. A graph with a copy here syncs first.
+
+With a machine's token in KASTALIA_TOKEN, GRAPH is the graph the token opens, and no copy is kept.";
 
 /// How long a graph may take to catch up with its server before it is exported as it is here. An
 /// unreachable server is noticed at once.
@@ -121,8 +124,21 @@ impl Format {
 pub fn run(arguments: Arguments) -> Result<(), String> {
     let format = arguments.format.unwrap_or_else(|| Format::of(&arguments.output));
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|error| error.to_string())?;
-    let servers = Servers::of_this_device();
-    let source = runtime.block_on(locate(&servers, &arguments))?;
+    let by_token = match arguments.no_sync || arguments.server.is_some() {
+        true => None,
+        false => runtime.block_on(Run::from_environment(Some(&arguments.graph)))?,
+    };
+    let own = by_token.is_none().then(Servers::of_this_device);
+    let servers = own.as_ref().or(by_token.as_ref().map(|run| &run.servers)).expect("one of the two");
+    let source = match &by_token {
+        Some(run) => runtime.block_on(async {
+            let graph = run.graph(arguments.graph.to_str()).await?;
+            let target = servers.keep(&graph).await?;
+            run.end().await;
+            Ok::<_, String>(Source { target, fresh: true, temporary: None })
+        })?,
+        None => runtime.block_on(locate(servers, &arguments))?,
+    };
     let database = &source.target.path;
     let served = runtime.block_on(async {
         match Client::builder().connect_to_graph(database).await {
@@ -133,8 +149,8 @@ pub fn run(arguments: Arguments) -> Result<(), String> {
     let summary = match served {
         Ok(summary) => Ok(summary),
         // A Server That Crashed Leaves Its Endpoint File Behind, and Another May Have Taken Its Port.
-        Err(Error::NotServed { .. } | Error::Connect(_)) => here(&source, &servers, &arguments, format, &runtime),
-        Err(error) if error.code() == Some(kastalia::Code::Unauthenticated) => here(&source, &servers, &arguments, format, &runtime),
+        Err(Error::NotServed { .. } | Error::Connect(_)) => here(&source, servers, &arguments, format, &runtime),
+        Err(error) if error.code() == Some(kastalia::Code::Unauthenticated) => here(&source, servers, &arguments, format, &runtime),
         Err(Error::Invalid(message)) => Err(message),
         Err(Error::Status(status)) => Err(status.message().to_owned()),
         Err(error) => Err(error.to_string()),

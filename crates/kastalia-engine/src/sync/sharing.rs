@@ -43,6 +43,10 @@ use crate::error::{Error, Result};
 /// The start of every share link, before the server's address.
 const LINK: &str = "kastalia://connect/";
 
+/// How many days a machine's token works unless its owner says otherwise, and at most.
+pub const MACHINE_DAYS: u32 = 90;
+pub const MOST_MACHINE_DAYS: u32 = 365;
+
 /// How often a change starts over because the graph's members or keys changed under it.
 const ATTEMPTS: usize = 5;
 
@@ -113,6 +117,9 @@ pub struct Person {
     /// When their access ends, in Unix milliseconds.
     pub expires_at: Option<i64>,
 
+    /// When a machine last called the server, for the graph's owner; `None` when it never did.
+    pub last_used_at: Option<i64>,
+
     /// Whether they operate the server, and whether its settings say so.
     pub operator: bool,
     pub operator_locked: bool,
@@ -154,6 +161,7 @@ pub struct Change {
     pub remove: Vec<String>,
     pub roles: Vec<(String, Role)>,
     pub new_link: Option<NewLink>,
+    pub new_machine: Option<NewMachine>,
     pub end_links: Vec<String>,
 
     /// Accounts whose new keys the owner compared with them.
@@ -174,7 +182,16 @@ pub struct NewLink {
     pub uses: Option<u32>,
 }
 
-/// A share link: a server's address and the secret that opens one graph there. The secret goes after
+/// A machine to let in, such as a CI job. `secret` is its token.
+#[derive(Clone, Debug)]
+pub struct NewMachine {
+    pub secret: LinkSecret,
+    pub name: String,
+    pub role: Role,
+    pub expires_at: i64,
+}
+
+/// A share link, or a machine's token: a server's address and the secret that opens one graph there. The secret goes after
 /// the `#`, which no app or browser sends to a server.
 #[derive(Clone, Debug)]
 pub struct ShareLink {
@@ -229,8 +246,9 @@ impl Pin {
         })
     }
 
-    fn seal(&self, identity: &Identity, graph: &str) -> Result<Vec<u8>> {
-        identity.account.seal_own(&self.to_bytes(), &pin_context(graph)).map_err(crypto)
+    /// The pin as only `account` opens it.
+    fn seal(&self, account: &AccountKey, graph: &str) -> Result<Vec<u8>> {
+        account.seal_own(&self.to_bytes(), &pin_context(graph)).map_err(crypto)
     }
 
     fn open(identity: &Identity, graph: &str, sealed: &[u8]) -> Option<Self> {
@@ -338,6 +356,31 @@ impl Shared {
         for member in members.iter().filter(|member| newcomers.contains(&member.account)) {
             send(&member.account, &public_of(&self.holders[&member.account], &member.keys)?, &keys)?;
         }
+        let mut machines = Vec::new();
+        if let Some(new) = &change.new_machine {
+            let (account, key) = (new.secret.account(), new.secret.key());
+            let public = key.public();
+            send(&account, &public, &keys)?;
+            let pin = Pin {
+                owner: identity.id.clone(),
+                keys: identity.keys.clone(),
+                version: self.list.version + 1,
+            };
+            machines.push(pb::NewMachine {
+                account: account.clone(),
+                public_key: public.to_bytes(),
+                sealed_pin: pin.seal(&key, graph)?,
+            });
+            members.push(Member {
+                kind: Kind::Machine,
+                role: list_role(new.role)?,
+                keys: Keys::new(&public, None),
+                name: seal_label(&newest, graph, &member_label(&account), &new.name)?,
+                expires_at: Some(u64::try_from(new.expires_at).unwrap_or(0)),
+                account,
+            });
+            changed = true;
+        }
         let mut new_links = Vec::new();
         if let Some(new) = &change.new_link {
             let public = new.secret.key().public();
@@ -382,6 +425,7 @@ impl Shared {
                 sealed_name,
                 keys: copies,
                 links: new_links,
+                machines,
                 removed,
             },
         }))
@@ -838,6 +882,7 @@ impl Shared {
             you: account == self.me,
             machine: false,
             expires_at: None,
+            last_used_at: holder.map(|holder| holder.last_used_at).filter(|at| *at > 0),
             operator: holder.is_some_and(|holder| holder.operator),
             operator_locked: holder.is_some_and(|holder| holder.operator_locked),
             unconfirmed: None,
@@ -937,7 +982,7 @@ async fn keep(accounts: &mut Accounts, identity: &Identity, graph: &str, keys: &
     let request = pb::PutGraphKeysRequest {
         graph: graph.to_owned(),
         keys: keys.iter().map(|key| sealed_to(&identity.id, &exchange, graph, key)).collect::<Result<_>>()?,
-        sealed_pin: pin.seal(identity, graph)?,
+        sealed_pin: pin.seal(&identity.account, graph)?,
     };
     accounts.put_graph_keys(request).await.map_err(status)?;
     Ok(())

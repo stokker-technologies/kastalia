@@ -115,3 +115,25 @@ jobs:
       packages: write
       id-token: write
       attestations: write
+  # PyPI Trusts This Workflow and Environment by Name, So No Token Is Stored. The Job Waits for the
+  # Variable, Because the First Upload Fails Until PyPI Knows Them (docs/sdk.md).
+  python:
+    name: Release / Python Package
+    needs: [publish]
+    if: vars.PYPI_PUBLISH == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: pypi
+    steps:
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        pattern: installers-*
+        path: target/package
+        merge-multiple: true
+    - run: mkdir -p target/wheels && mv target/package/*.whl target/wheels/
+    - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
+      with:
+        packages-dir: target/wheels
+    permissions:
+      contents: read
+      id-token: write

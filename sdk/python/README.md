@@ -42,6 +42,31 @@ and stops it when you close the graph or the script ends; the app cannot open th
 `principal="agent:notes"` names your script in the graph's history. Each principal has its own undo:
 `graph.undo()` never takes back what you or another script did.
 
+### From CI
+
+A job has nobody logged in, so it gets a token. `kastalia share` makes one for a graph you own, which the
+app lists under **Share**:
+
+```sh
+kastalia share "Test Reports" --machine "Nightly tests" --role editor --days 90
+```
+
+Store the token as a secret and pass it as `KASTALIA_TOKEN`. `connect()` then opens that graph from a
+temporary copy, and closing the graph waits until the server has every change:
+
+```py
+with kastalia.connect() as graph:
+    page = graph.create_page(f"Run {run}", Outline("Passed #ci"))
+    page.properties["duration"] = 42
+    page.append("Report").attach("report.pdf")
+```
+
+The job also needs the `kastalia` command. Each [release](https://github.com/stokker-technologies/kastalia/releases)
+has this package with the command inside, a `.whl` file per platform, so installing that one is enough.
+
+A token opens one graph until it expires or `kastalia unshare "Test Reports" "Nightly tests"` removes it.
+Whoever has it can read that graph, so give a job a graph of its own.
+
 ## Find
 
 | | |
