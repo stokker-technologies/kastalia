@@ -176,7 +176,8 @@ upgrade them together:
    Kit and Unlock This Device. The same page shows the encryption fingerprint.
 
 Encrypted graphs show a lock. A share link carries the graph key after `#`, so send it privately.
-Removing someone from a graph rotates its key.
+Removing someone from a graph moves it to a new key, ends the share links they joined with and
+closes their open connections, all at once.
 
 ## Exactly One Process per Volume
 

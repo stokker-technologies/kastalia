@@ -90,14 +90,16 @@ impl Accounts {
     /// Puts the caller, or a new account when nobody is signed in, on the graph a share code
     /// names. Signs a new account's device in; a signed-in caller keeps its token.
     fn redeem_share(
-        &self, session: Option<Session>, graph: &str, role: Role, request: &pb::RedeemCodeRequest,
+        &self, session: Option<Session>, share: &control::ShareGrant, hash: &str, request: &pb::RedeemCodeRequest,
     ) -> Result<Option<pb::SignedIn>, Status> {
+        let graph = &share.graph;
         let account = match &session {
             Some(session) => session.account.id.clone(),
             None => self.create_account(&request.name, false, "share", &request.device_name)?,
         };
         let mut control = self.server.control();
-        let role = control.add_member(graph, &account, role).map_err(internal)?;
+        control.record_share_use(hash, &account).map_err(internal)?;
+        let role = control.add_member(graph, &account, share.role).map_err(internal)?;
         control
             .audit(Some(&account), session.as_ref().map(|session| session.device.id.as_str()), "graph.join", &format!("{graph} as {role}"))
             .map_err(internal)?;
@@ -128,7 +130,7 @@ impl AccountService for Accounts {
         let Some(grant) = grant else {
             let share = self.server.control().take_share(&hash).map_err(internal)?;
             let share = share.ok_or_else(|| Status::permission_denied("the code is not valid; it may have expired or been used"))?;
-            let signed_in = self.redeem_share(caller, &share.graph, share.role, &request)?;
+            let signed_in = self.redeem_share(caller, &share, &hash, &request)?;
             return Ok(Response::new(pb::RedeemCodeResponse {
                 signed_in,
                 graph: share.graph,
@@ -371,8 +373,16 @@ impl AccountService for Accounts {
     async fn remove_member(&self, request: Request<pb::RemoveMemberRequest>) -> Result<Response<pb::RemoveMemberResponse>, Status> {
         let session = session(&request)?;
         let request = request.into_inner();
-        self.server.remove_member(&session.account.id, &request.graph, &request.account).map_err(owned)?;
-        Ok(Response::new(pb::RemoveMemberResponse {}))
+        let rekeyed = !request.keys.is_empty();
+        let rekeys = match rekeyed {
+            true => vec![rekey_from_pb(request.graph.clone(), request.keys)?],
+            false => Vec::new(),
+        };
+        let links_ended = self.server.remove_member(&session.account.id, Some(&request.graph), &request.account, &rekeys).map_err(owned)?;
+        Ok(Response::new(pb::RemoveMemberResponse {
+            rekeyed,
+            links_ended: u32::try_from(links_ended).unwrap_or(u32::MAX),
+        }))
     }
 
     async fn list_people(&self, request: Request<pb::ListPeopleRequest>) -> Result<Response<pb::ListPeopleResponse>, Status> {
@@ -401,11 +411,17 @@ impl AccountService for Accounts {
 
     async fn remove_person(&self, request: Request<pb::RemovePersonRequest>) -> Result<Response<pb::RemovePersonResponse>, Status> {
         let session = session(&request)?;
-        self.server.remove_person(&session.account.id, &request.into_inner().account).map_err(|error| match error {
+        let request = request.into_inner();
+        let rekeyed = !request.rekeys.is_empty();
+        let rekeys = request.rekeys.into_iter().map(|rekey| rekey_from_pb(rekey.graph, rekey.keys)).collect::<Result<Vec<_>, _>>()?;
+        let links_ended = self.server.remove_member(&session.account.id, None, &request.account, &rekeys).map_err(|error| match error {
             Error::NotFound => Status::not_found("none of your graphs is shared with them"),
-            error => internal(error),
+            error => owned(error),
         })?;
-        Ok(Response::new(pb::RemovePersonResponse {}))
+        Ok(Response::new(pb::RemovePersonResponse {
+            rekeyed,
+            links_ended: u32::try_from(links_ended).unwrap_or(u32::MAX),
+        }))
     }
 
     async fn set_operator(&self, request: Request<pb::SetOperatorRequest>) -> Result<Response<pb::SetOperatorResponse>, Status> {
@@ -719,8 +735,26 @@ fn owned(error: Error) -> Status {
     match error {
         Error::NotFound => Status::not_found("you own no such graph"),
         Error::Invalid(message) => Status::invalid_argument(message),
+        error @ Error::Stale => Status::aborted(error.to_string()),
         error => internal(error),
     }
+}
+
+/// A graph's next key as a removal carries it; whether it reaches the right people is checked when
+/// it is stored.
+fn rekey_from_pb(graph: String, keys: Vec<pb::WrappedGraphKey>) -> Result<control::Rekey, Status> {
+    let keys = keys
+        .into_iter()
+        .map(|key| {
+            check_wrapped(&key.wrapped)?;
+            Ok(control::WrappedGraphKey {
+                account: key.account,
+                epoch: key.epoch,
+                wrapped: key.wrapped,
+            })
+        })
+        .collect::<Result<_, Status>>()?;
+    Ok(control::Rekey { graph, keys })
 }
 
 fn internal(error: impl std::fmt::Display) -> Status {

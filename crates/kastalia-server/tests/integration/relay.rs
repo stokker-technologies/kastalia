@@ -413,6 +413,7 @@ async fn viewer_and_refusal() {
         .remove_member(pb::RemoveMemberRequest {
             graph: id.to_string(),
             account: a.account.clone(),
+            keys: Vec::new(),
         })
         .await
         .unwrap();

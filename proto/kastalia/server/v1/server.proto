@@ -51,11 +51,12 @@ service AccountService {
   rpc CreateShareCode(CreateShareCodeRequest) returns (CreateShareCodeResponse);
   // Lists the people a graph is shared with. Owners only.
   rpc ListMembers(ListMembersRequest) returns (ListMembersResponse);
-  // Stops sharing a graph with someone. Owners only.
+  // Stops sharing a graph with someone and moves it to a new key in the same step. Their open
+  // streams end, and so do the share codes they redeemed. Owners only.
   rpc RemoveMember(RemoveMemberRequest) returns (RemoveMemberResponse);
   // Lists everyone the caller shares any of its graphs with, by name, one entry per person.
   rpc ListPeople(ListPeopleRequest) returns (ListPeopleResponse);
-  // Stops sharing every one of the caller's graphs with someone.
+  // Stops sharing every one of the caller's graphs with someone, as `RemoveMember` does for one.
   rpc RemovePerson(RemovePersonRequest) returns (RemovePersonResponse);
   // Makes an account an operator of the server, or a member again. Only the server's owner may.
   rpc SetOperator(SetOperatorRequest) returns (SetOperatorResponse);
@@ -308,10 +309,19 @@ message RemoveMemberRequest {
   string graph = 1;
   // The member's account id.
   string account = 2;
+  // The graph's next key, sealed to everyone who remains and has public keys. Refused as aborted,
+  // with nothing changed, when it misses someone or is not newer than the graph's keys. Empty for a
+  // graph without keys, or from a device that cannot open it.
+  repeated WrappedGraphKey keys = 3;
 }
 
 // The graph is no longer shared with them.
-message RemoveMemberResponse {}
+message RemoveMemberResponse {
+  // Whether the graph moved to the key the request carried.
+  bool rekeyed = 1;
+  // How many share codes ended because the member had redeemed them.
+  uint32 links_ended = 2;
+}
 
 // Asks who the caller shares its graphs with.
 message ListPeopleRequest {
@@ -336,10 +346,17 @@ message ListPeopleResponse {
 message RemovePersonRequest {
   // Their account id.
   string account = 1;
+  // The next key of each graph they lose, under the rules of `RemoveMemberRequest.keys`.
+  repeated GraphRekey rekeys = 2;
 }
 
 // None of the caller's graphs is shared with them any more.
-message RemovePersonResponse {}
+message RemovePersonResponse {
+  // Whether the graphs moved to the keys the request carried.
+  bool rekeyed = 1;
+  // How many share codes ended because they had redeemed them.
+  uint32 links_ended = 2;
+}
 
 // Asks to change whether an account operates the server.
 message SetOperatorRequest {
@@ -614,6 +631,14 @@ message WrappedGraphKey {
   uint32 epoch = 2;
   // The sealed key.
   bytes wrapped = 3;
+}
+
+// A graph's next key, sealed to everyone who keeps access.
+message GraphRekey {
+  // The graph's id.
+  string graph = 1;
+  // The new key, one copy per account, all of one epoch.
+  repeated WrappedGraphKey keys = 2;
 }
 
 // === Enums === //

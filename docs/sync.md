@@ -398,8 +398,11 @@ its peers sync without sealing.
   random below 2^31, so copies of one graph started on servers that never met get keys a
   bridging device holds side by side; it seals with the highest. Removing a member moves the
   graph to a new epoch for future writes: the removing device picks one above every epoch held,
-  plus a random step, and seals it only to the members who remain. Running replicas check for new
-  keys on every check tick and switch to the newest. Prior access cannot be taken back.
+  plus a random step, and seals it only to the members who remain. The removal and the new key are
+  one call, which the server refuses whole when a copy is missing for someone who remains or the
+  epoch is not new. It also deletes the leaver's own copies, ends the share links they redeemed and
+  closes their open streams. Running replicas check for new keys on every check tick and switch to
+  the newest. Prior access cannot be taken back.
 - **Envelopes.** [XChaCha20-Poly1305](https://doc.libsodium.org/doc/secret-key_cryptography/aead/chacha20-poly1305/xchacha20-poly1305_construction)
   with random nonces, a subkey per kind (operations, snapshots, presence, metadata), and graph,
   id, device, clock, kind and epoch bound as associated data. The device signs the clear header
@@ -412,8 +415,12 @@ its peers sync without sealing.
 - **Invites.** A share link, `kastalia://connect/<code>/<server>#<secret>`, carries a random
   secret after `#` that the app never sends. The graph's keys at the time are sealed under it and
   kept with the code; redeeming the code returns them, so a joiner opens the graph without a
-  member online. A viewer seals those keys to its own account so its other devices open the graph
+  member online. The server deletes them with the code's last use or once it expires. A viewer seals those keys to its own account so its other devices open the graph
   too; only editors seal keys to others. Keys added later reach the joiner from any editor.
+
+Connections agree their keys with X25519 and ML-KEM-768 together, over HTTPS and through iroh
+tunnels, so traffic recorded today stays closed to a later quantum computer. A proxy in front of a
+server has to support the pair too; with one that does not, the connection falls back to X25519.
 
 Servers still see graph ids and names, members and roles, sizes, counts and timing, presence
 (which node a member is on) and the account names they sign in. Server-side search, agents and

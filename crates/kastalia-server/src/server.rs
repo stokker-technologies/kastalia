@@ -35,7 +35,7 @@ use kastalia_engine::Host;
 use kastalia_engine::sync::{Caller, Gate, HostService, Hosted};
 use kastalia_runtime::files_folder;
 use kastalia_storage::Role;
-use kastalia_storage::control::{Account, CodeKind, Control, Device, GraphRecord, Member};
+use kastalia_storage::control::{Account, CodeKind, Control, Device, GraphRecord, Member, Rekey, Removal};
 use kastalia_storage::relay::Relay;
 
 /* === Constants === */
@@ -150,6 +150,9 @@ pub enum Error {
 
     #[error("no such graph of yours")]
     NotFound,
+
+    #[error("the graph's members or keys changed meanwhile; try again")]
+    Stale,
 }
 
 /* === Implementations === */
@@ -198,6 +201,13 @@ impl Server {
             }
         }
         Ok(server)
+    }
+
+    /// Deletes share codes that ran out of time, with the graph keys they carried.
+    pub(crate) fn drop_expired(&self) {
+        if let Err(error) = self.control().drop_expired() {
+            tracing::warn!(%error, "cannot delete expired share codes; trying again later");
+        }
     }
 
     /// Starts the scheduled backups the settings ask for, until the server stops serving.
@@ -461,24 +471,23 @@ impl Server {
         Ok(control.members(graph)?)
     }
 
-    /// Stops sharing `owner`'s graph `graph` with `account`.
-    pub fn remove_member(&self, owner: &str, graph: &str, account: &str) -> Result<()> {
+    /// Stops sharing `owner`'s graph `graph`, or all of them when `None`, with `account`, moves each
+    /// graph in `rekeys` to its new key in the same step, and ends the streams they still follow.
+    /// Returns how many share codes ended because they had joined with them.
+    pub fn remove_member(&self, owner: &str, graph: Option<&str>, account: &str, rekeys: &[Rekey]) -> Result<usize> {
         let mut control = self.control();
-        if control.graph(graph)?.is_none_or(|record| record.owner != owner) || !control.remove_member(graph, account)? {
-            return Err(Error::NotFound);
+        let (graphs, links) = match control.remove(owner, account, graph, rekeys)? {
+            Removal::Removed { graphs, links } => (graphs, links),
+            Removal::NotMember => return Err(Error::NotFound),
+            Removal::Stale => return Err(Error::Stale),
+        };
+        control.audit(Some(owner), None, "graph.unshare", &format!("{} from {account}", graph.unwrap_or("all graphs")))?;
+        drop(control);
+        for graph in &graphs {
+            self.shared.relays.access_changed(graph);
+            self.shared.sync.access_changed(graph);
         }
-        control.audit(Some(owner), None, "graph.unshare", &format!("{graph} from {account}"))?;
-        Ok(())
-    }
-
-    /// Stops sharing every one of `owner`'s graphs with `account`.
-    pub fn remove_person(&self, owner: &str, account: &str) -> Result<()> {
-        let mut control = self.control();
-        if control.remove_person(owner, account)? == 0 {
-            return Err(Error::NotFound);
-        }
-        control.audit(Some(owner), None, "graph.unshare", &format!("all graphs from {account}"))?;
-        Ok(())
+        Ok(links)
     }
 
     /// Whether `account` owns the server, and so decides who operates it.

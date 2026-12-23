@@ -109,10 +109,7 @@ pub fn server_transport(server: &ServerAddress) -> Result<(Transport, Uri), BoxE
     if !matches!(origin.scheme_str(), Some("http" | "https")) || origin.authority().is_none() {
         return Err(format!("{} is not an http(s) address", server.url).into());
     }
-    // Ring, Like Iroh's Own TLS, So One Crypto Backend Builds Everywhere Without a C Toolchain.
-    #[allow(deprecated)]
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let connector = HttpsConnectorBuilder::new().with_provider_and_webpki_roots(provider)?.https_or_http().enable_http1().build();
+    let connector = HttpsConnectorBuilder::new().with_provider_and_webpki_roots(provider())?.https_or_http().enable_http1().build();
     let client = Client::builder(TokioExecutor::new()).build(connector);
     let authorization = match server.token.is_empty() {
         true => None,
@@ -193,4 +190,35 @@ pub fn parse_tunnel(url: &str) -> Option<EndpointAddr> {
         _ => None,
     });
     Some(EndpointAddr::from_parts(id, addrs))
+}
+
+/* === Private Functions === */
+
+/// The TLS cryptography of every HTTPS connection. AWS-LC offers X25519 and ML-KEM-768 together
+/// first, so what is recorded now stays closed to a later quantum computer, and falls back to
+/// X25519 for a server or proxy that does not know the pair.
+fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
+}
+
+/* === Tests === */
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustls::NamedGroup;
+
+    #[test]
+    fn https_offers_the_post_quantum_exchange_first_and_x25519_after_it() {
+        let offered: Vec<_> = provider().kx_groups.iter().map(|group| group.name()).collect();
+        assert_eq!(offered[0], NamedGroup::X25519MLKEM768);
+        assert!(offered.contains(&NamedGroup::X25519));
+    }
+
+    #[cfg(feature = "tunnel")]
+    #[test]
+    fn tunnels_offer_the_post_quantum_exchange_first() {
+        let offered: Vec<_> = iroh::tls::default_provider().kx_groups.iter().map(|group| group.name()).collect();
+        assert_eq!(offered[0], NamedGroup::X25519MLKEM768);
+    }
 }

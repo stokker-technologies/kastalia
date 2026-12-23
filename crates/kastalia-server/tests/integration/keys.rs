@@ -160,25 +160,28 @@ async fn removing_a_member_moves_the_graph_to_a_key_they_never_get() {
     let (laptop, _laptop_sync) = follow(&url, &owner.token, id, &laptop_folder.path().join("Notes")).await;
     let page = on(&laptop, |graph| graph.create_page("Plans", &["from the owner".into()]).unwrap()).await;
 
-    // Sam and Ana Join; Both Get the Graph's First Key.
-    let mut join = async |name: &str, role: &str| {
-        let share = pb::CreateShareCodeRequest {
-            graph: graph.id.clone(),
-            role: role.to_owned(),
-            uses: 1,
-            days: 0,
-            sealed_keys: Vec::new(),
-        };
-        let code = client.create_share_code(share).await.unwrap().into_inner().code.unwrap();
+    // Sam and Ana Join With Many-Use Links of Their Own; Both Get the Graph's First Key.
+    let redeem_as = async |name: &str, code: &str| {
         let request = pb::RedeemCodeRequest {
-            code: code.code,
+            code: code.to_owned(),
             device_name: format!("{name}'s PC"),
             name: name.to_owned(),
         };
-        accounts(&url, "").redeem_code(request).await.unwrap().into_inner().signed_in.unwrap()
+        accounts(&url, "").redeem_code(request).await
     };
-    let sam = join("Sam", "editor").await;
-    let ana = join("Ana", "editor").await;
+    let mut links = Vec::new();
+    for _ in 0..2 {
+        let share = pb::CreateShareCodeRequest {
+            graph: graph.id.clone(),
+            role: "editor".into(),
+            uses: 0,
+            days: 0,
+            sealed_keys: Vec::new(),
+        };
+        links.push(client.create_share_code(share).await.unwrap().into_inner().code.unwrap().code);
+    }
+    let sam = redeem_as("Sam", &links[0]).await.unwrap().into_inner().signed_in.unwrap();
+    let ana = redeem_as("Ana", &links[1]).await.unwrap().into_inner().signed_in.unwrap();
     let sam_folder = tempfile::tempdir().unwrap();
     let (_sam_graph, _sam_sync) = follow_as(&url, &sam.token, id, &sam_folder.path().join("Notes"), Role::Editor).await;
     let ana_folder = tempfile::tempdir().unwrap();
@@ -194,35 +197,63 @@ async fn removing_a_member_moves_the_graph_to_a_key_they_never_get() {
     assert_eq!(first.len(), 1);
     assert_eq!(epochs(&sam.token).await, first);
 
-    // The Owner Takes Sam Off and Rotates: Only Those Who Remain Get the New Key.
-    let sam_id = sam.account.unwrap().id;
-    client
-        .remove_member(pb::RemoveMemberRequest {
-            graph: graph.id.clone(),
-            account: sam_id.clone(),
-        })
-        .await
-        .unwrap();
-    let server = ServerAddress {
+    // Sam Holds a Stream Open, and a New Key That Would Still Reach Him Changes Nothing.
+    let (transport, origin) = server_transport(&ServerAddress {
         url: url.clone(),
-        token: owner.token.clone(),
+        token: sam.token.clone(),
+    })
+    .unwrap();
+    let mut sam_calls = kastalia_protocol::sync::v1::sync_service_client::SyncServiceClient::with_origin(transport, origin);
+    let subscribe = kastalia_protocol::sync::v1::SubscribeRequest { graph: graph.id.clone(), after: 0 };
+    let mut sam_stream = sam_calls.subscribe(subscribe).await.unwrap().into_inner();
+    let sam_id = sam.account.unwrap().id;
+    let leaky = pb::RemoveMemberRequest {
+        graph: graph.id.clone(),
+        account: sam_id.clone(),
+        keys: vec![pb::WrappedGraphKey {
+            account: sam_id.clone(),
+            epoch: u32::MAX,
+            wrapped: vec![0; 80],
+        }],
     };
+    assert_eq!(client.remove_member(leaky).await.unwrap_err().code(), tonic::Code::Aborted);
+    assert_eq!(epochs(&sam.token).await, first, "nothing changed");
+
+    // The Owner Takes Sam Off: in the Same Call, Only Those Who Remain Get a New Key.
     let owner_keys = identity(&url, &owner.token).await.unwrap();
-    let next = kastalia_engine::sync::sealed::rotate(&server, &owner_keys, id).await.unwrap();
-    assert!(next.epoch > first[0]);
-    assert_eq!(epochs(&owner.token).await, [first[0], next.epoch]);
-    assert_eq!(epochs(&ana.token).await, [first[0], next.epoch]);
+    let removed = kastalia_engine::sync::sealed::remove_member(&mut client, Some(&owner_keys), id, &sam_id).await.unwrap();
+    assert_eq!((removed.rekeyed, removed.links_ended), (true, 1));
+    let held = epochs(&owner.token).await;
+    let [_, next] = held[..] else { panic!("the graph has one new key: {held:?}") };
+    assert!(next > first[0]);
+    assert_eq!(epochs(&ana.token).await, held);
+
+    // His Open Stream Ends, and His Link Lets Nobody Back In; Ana's Still Works.
+    let ended = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match sam_stream.message().await {
+                Ok(Some(_)) => {}
+                Ok(None) => break None,
+                Err(status) => break Some(status.code()),
+            }
+        }
+    })
+    .await
+    .expect("the stream ends when he is removed");
+    assert_eq!(ended, Some(tonic::Code::PermissionDenied));
+    assert_eq!(redeem_as("Sam", &links[0]).await.unwrap_err().code(), tonic::Code::PermissionDenied);
+    assert!(redeem_as("Kim", &links[1]).await.is_ok());
     assert!(epochs(&sam.token).await.is_empty(), "Sam can no longer read the graph's keys");
     let request = pb::GetMemberKeysRequest { graph: graph.id.clone() };
     let members = client.get_member_keys(request).await.unwrap().into_inner();
-    assert_eq!(members.epoch, next.epoch);
+    assert_eq!(members.epoch, next);
     assert!(members.members.iter().all(|member| member.account != sam_id));
 
     // Both Devices Pick Up the New Key Live, and What the Owner Writes Next Still Reaches Ana.
     for (who, host) in [("the owner's laptop", &laptop), ("Ana's PC", &ana_graph)] {
         eventually(&format!("{who} to hold the new key"), || {
             let host = host.clone();
-            let epoch = next.epoch;
+            let epoch = next;
             async move {
                 on(&host, move |graph| graph.workspace_mut().unwrap().store().graph_keys().unwrap().iter().any(|(held, _)| *held == epoch))
                     .await
@@ -241,7 +272,7 @@ async fn removing_a_member_moves_the_graph_to_a_key_they_never_get() {
         .unwrap()
         .query_row("SELECT epoch FROM envelopes ORDER BY seq DESC LIMIT 1", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(newest, next.epoch, "the write after the removal is sealed with the new key");
+    assert_eq!(newest, next, "the write after the removal is sealed with the new key");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

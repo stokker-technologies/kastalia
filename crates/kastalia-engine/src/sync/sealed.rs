@@ -55,6 +55,14 @@ const SIGN_IN_CONTEXT: &[u8] = b"kastalia sign-in v1";
 /// The context a graph key is sealed to an account under, beside the graph id.
 const GRAPH_KEY_CONTEXT: &[u8] = b"kastalia graph key v1 ";
 
+/// How often a removal starts over because the graph's members or keys changed under it.
+const REMOVE_ATTEMPTS: usize = 5;
+
+/* === Type Aliases === */
+
+/// A client for a server's account service.
+pub type Accounts = AccountServiceClient<kastalia_transport::web::Transport>;
+
 /* === Structs === */
 
 /// What a device holds for one account: the account key and the device's own signing key.
@@ -318,7 +326,10 @@ pub async fn register(server: &ServerAddress, identity: &Identity) -> Result<()>
 /// The keys of `graph` the account `identity` holds on `server`, merged with the replica's own
 /// `held` keys; every epoch, newest last. A copy that does not open is skipped.
 pub async fn fetch_keys(server: &ServerAddress, identity: &Identity, graph: NodeId, held: Vec<GraphKey>) -> Result<Vec<GraphKey>> {
-    let mut accounts = account_client(server)?;
+    account_keys(&mut account_client(server)?, identity, graph, held).await
+}
+
+async fn account_keys(accounts: &mut Accounts, identity: &Identity, graph: NodeId, held: Vec<GraphKey>) -> Result<Vec<GraphKey>> {
     let id = graph.to_string();
     let context = graph_key_context(&id);
     let mut keys: BTreeMap<u32, GraphKey> = held.into_iter().map(|key| (key.epoch, key)).collect();
@@ -338,20 +349,8 @@ pub async fn fetch_keys(server: &ServerAddress, identity: &Identity, graph: Node
 pub async fn share_keys(server: &ServerAddress, graph: NodeId, keys: &[GraphKey]) -> Result<()> {
     let mut accounts = account_client(server)?;
     let id = graph.to_string();
-    let context = graph_key_context(&id);
     let members = accounts.get_member_keys(server_pb::GetMemberKeysRequest { graph: id.clone() }).await.map_err(status)?.into_inner();
-    let mut copies = Vec::new();
-    for member in members.members {
-        let Some(public) = member.public_keys else { continue };
-        let Ok(exchange) = <[u8; 32]>::try_from(public.exchange.as_slice()) else { continue };
-        for key in keys {
-            copies.push(server_pb::WrappedGraphKey {
-                account: member.account.clone(),
-                epoch: key.epoch,
-                wrapped: seal::seal_to(&exchange, &key.to_bytes(), &context).map_err(crypto)?,
-            });
-        }
-    }
+    let copies = seal_to_members(&id, &members.members, keys)?;
     if !copies.is_empty() {
         accounts.put_graph_keys(server_pb::PutGraphKeysRequest { graph: id, keys: copies }).await.map_err(status)?;
     }
@@ -527,23 +526,92 @@ pub fn open_link_keys(secret: &Key, graph: NodeId, sealed: &[u8]) -> Result<Vec<
     kastalia_crypto::share::open_keys(secret, &graph.to_string(), sealed).map_err(crypto)
 }
 
-/// Moves `graph` on `server` to a new key, for future writes only: after a member's removal, so
-/// what they lose access to stays closed to them. The new epoch is above every epoch held, plus a
-/// random step so two devices rotating at once do not pick the same one. Seals the new key to the
-/// members who remain; their devices pick it up on their next check. Needs the account to hold the
-/// graph's keys and to be allowed to edit.
-pub async fn rotate(server: &ServerAddress, identity: &Identity, graph: NodeId) -> Result<GraphKey> {
-    let keys = fetch_keys(server, identity, graph, Vec::new()).await?;
-    let newest = keys.last().ok_or_else(|| Error::Denied("This account holds no key for the graph.".into()))?;
-    let random = Key::random().map_err(crypto)?;
-    let step = 1 + u32::from(u16::from_be_bytes([random.as_bytes()[0], random.as_bytes()[1]]) & 0x3ff);
-    let next = GraphKey {
-        epoch: newest.epoch.checked_add(step).ok_or_else(|| Error::Sync("the graph has run out of key epochs".into()))?,
-        key: Key::random().map_err(crypto)?,
-    };
-    // Only the new key goes out: members who remain already hold the old ones.
-    share_keys(server, graph, std::slice::from_ref(&next)).await?;
-    Ok(next)
+/// What removing someone did besides taking their access.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Removed {
+    /// Whether what is written from now on is sealed with a key they never get. Not so for a graph
+    /// without keys, or when this device cannot open the graph.
+    pub rekeyed: bool,
+
+    /// How many share links ended because they had joined with them.
+    pub links_ended: u32,
+}
+
+/// Stops sharing `graph` with `account` and moves it to a new key in the same call, so there is no
+/// moment when they are gone but the old key still seals new writes. Members who remain pick the
+/// new key up on their next check. Without `identity` the graph keeps its key.
+pub async fn remove_member(accounts: &mut Accounts, identity: Option<&Identity>, graph: NodeId, account: &str) -> Result<Removed> {
+    for _ in 0..REMOVE_ATTEMPTS {
+        let keys = match identity {
+            Some(identity) => next_key(accounts, identity, graph, account).await?.unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let request = server_pb::RemoveMemberRequest {
+            graph: graph.to_string(),
+            account: account.to_owned(),
+            keys: keys.clone(),
+        };
+        let removed = match accounts.remove_member(request).await {
+            Ok(removed) => removed.into_inner(),
+            Err(changed) if changed.code() == tonic::Code::Aborted => continue,
+            Err(refused) => return Err(status(refused)),
+        };
+        if !keys.is_empty() && !removed.rekeyed {
+            // A Server From Before Both Were One Call Took the Member off and Ignored the Key.
+            accounts
+                .put_graph_keys(server_pb::PutGraphKeysRequest {
+                    graph: graph.to_string(),
+                    keys: keys.clone(),
+                })
+                .await
+                .map_err(status)?;
+        }
+        return Ok(Removed {
+            rekeyed: !keys.is_empty(),
+            links_ended: removed.links_ended,
+        });
+    }
+    Err(changing())
+}
+
+/// Stops sharing every graph the caller owns with `account`, each moved to a new key as
+/// [`remove_member`] does, all in one call.
+pub async fn remove_person(accounts: &mut Accounts, identity: Option<&Identity>, account: &str) -> Result<Removed> {
+    for _ in 0..REMOVE_ATTEMPTS {
+        let mut rekeys = Vec::new();
+        if let Some(identity) = identity {
+            for graph in crate::sync::all_graphs(accounts).await.map_err(status)?.into_iter().filter(|graph| graph.role == "owner") {
+                let Some(id) = NodeId::parse(&graph.id) else { continue };
+                let request = server_pb::ListMembersRequest { graph: graph.id.clone() };
+                let members = accounts.list_members(request).await.map_err(status)?.into_inner().members;
+                if members.iter().any(|member| member.account == account)
+                    && let Some(keys) = next_key(accounts, identity, id, account).await?
+                {
+                    rekeys.push(server_pb::GraphRekey { graph: graph.id, keys });
+                }
+            }
+        }
+        let request = server_pb::RemovePersonRequest {
+            account: account.to_owned(),
+            rekeys: rekeys.clone(),
+        };
+        let removed = match accounts.remove_person(request).await {
+            Ok(removed) => removed.into_inner(),
+            Err(changed) if changed.code() == tonic::Code::Aborted => continue,
+            Err(refused) => return Err(status(refused)),
+        };
+        let rekeyed = !rekeys.is_empty();
+        if !removed.rekeyed {
+            for server_pb::GraphRekey { graph, keys } in rekeys {
+                accounts.put_graph_keys(server_pb::PutGraphKeysRequest { graph, keys }).await.map_err(status)?;
+            }
+        }
+        return Ok(Removed {
+            rekeyed,
+            links_ended: removed.links_ended,
+        });
+    }
+    Err(changing())
 }
 
 /// A graph's first key. Its epoch is random, below 2^31 so rotations count up from it: copies
@@ -567,7 +635,47 @@ pub fn keys_to_store(keys: &[GraphKey]) -> Vec<(u32, Vec<u8>)> {
 
 /* === Private Functions === */
 
-pub(super) fn account_client(server: &ServerAddress) -> Result<AccountServiceClient<kastalia_transport::web::Transport>> {
+/// A key for `graph` once `leaving` is gone, sealed to every other member with public keys; `None`
+/// when the account holds no key for it. The epoch is above every one on the server, plus a random
+/// step, so two devices that make one at once do not pick the same.
+async fn next_key(
+    accounts: &mut Accounts, identity: &Identity, graph: NodeId, leaving: &str,
+) -> Result<Option<Vec<server_pb::WrappedGraphKey>>> {
+    let held = account_keys(accounts, identity, graph, Vec::new()).await?;
+    let Some(newest) = held.last() else { return Ok(None) };
+    let id = graph.to_string();
+    let mut members = accounts.get_member_keys(server_pb::GetMemberKeysRequest { graph: id.clone() }).await.map_err(status)?.into_inner();
+    members.members.retain(|member| member.account != leaving);
+    let random = Key::random().map_err(crypto)?;
+    let step = 1 + u32::from(u16::from_be_bytes([random.as_bytes()[0], random.as_bytes()[1]]) & 0x3ff);
+    let epoch = newest.epoch.max(members.epoch).checked_add(step);
+    let next = GraphKey::generate(epoch.ok_or_else(|| Error::Sync("the graph has run out of key epochs".into()))?).map_err(crypto)?;
+    seal_to_members(&id, &members.members, std::slice::from_ref(&next)).map(Some)
+}
+
+/// `keys` of `graph`, each sealed to every one of `members` with public keys.
+fn seal_to_members(graph: &str, members: &[server_pb::MemberKeys], keys: &[GraphKey]) -> Result<Vec<server_pb::WrappedGraphKey>> {
+    let context = graph_key_context(graph);
+    let mut copies = Vec::new();
+    for member in members {
+        let Some(public) = &member.public_keys else { continue };
+        let Ok(exchange) = <[u8; 32]>::try_from(public.exchange.as_slice()) else { continue };
+        for key in keys {
+            copies.push(server_pb::WrappedGraphKey {
+                account: member.account.clone(),
+                epoch: key.epoch,
+                wrapped: seal::seal_to(&exchange, &key.to_bytes(), &context).map_err(crypto)?,
+            });
+        }
+    }
+    Ok(copies)
+}
+
+fn changing() -> Error {
+    Error::Sync("The graph's members or keys keep changing. Try again.".into())
+}
+
+pub(super) fn account_client(server: &ServerAddress) -> Result<Accounts> {
     let (transport, origin) = server_transport(server).map_err(|error| Error::Invalid(error.to_string()))?;
     Ok(AccountServiceClient::with_origin(transport, origin).max_decoding_message_size(MAX_MESSAGE).max_encoding_message_size(MAX_MESSAGE))
 }
