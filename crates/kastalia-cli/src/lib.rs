@@ -13,9 +13,13 @@
 //! them and lists them. The `kastalia-cli` binary is the same command line without the app: Windows
 //! installs it as `bin\kastalia.exe`, because a GUI executable has no console there, and it starts
 //! the app when asked to open a graph.
+//!
+//! Both programs call [`worker`] before anything else, since exports draw and typeset in processes of
+//! their own started from the running program.
 
 /* === Modules === */
 
+mod export;
 mod forward;
 mod graphs;
 mod import;
@@ -28,6 +32,7 @@ mod target;
 /* === Re-Exports === */
 
 pub use forward::forward;
+pub use kastalia_engine::export::worker;
 pub use target::Target;
 
 /* === Imports === */
@@ -81,6 +86,10 @@ enum Command {
     #[command(long_about = mcp::ABOUT)]
     Mcp(mcp::Arguments),
 
+    /// Export pages as PDF, PDF/A or Markdown
+    #[command(long_about = export::ABOUT)]
+    Export(export::Arguments),
+
     /// Import a Logseq graph or a folder of Markdown files
     Import(import::Arguments),
 
@@ -110,6 +119,7 @@ pub fn dispatch() -> Result<Option<Target>, ExitCode> {
     let result = match command {
         Command::Serve(arguments) => serve::run(arguments),
         Command::Mcp(arguments) => mcp::run(arguments),
+        Command::Export(arguments) => export::run(arguments),
         Command::Import(arguments) => import::run(arguments),
         Command::Graphs => graphs::run(),
         #[cfg(windows)]
@@ -165,6 +175,15 @@ mod tests {
             assert_eq!(parse(&[flag]).unwrap_err().kind(), kind);
         }
         assert_eq!(parse(&["--bogus"]).unwrap_err().exit_code(), 2);
+    }
+
+    #[test]
+    fn export_needs_a_graph_and_an_output() {
+        assert!(parse(&["export", "notes", "notes.pdf"]).is_ok());
+        assert!(parse(&["export", "notes", "out", "--page", "Plans", "--page", "Ideas", "--no-child-pages", "--format", "pdf-a"]).is_ok());
+        for arguments in [&["export", "notes"][..], &["export", "notes", "out", "--no-child-pages"]] {
+            assert!(parse(arguments).is_err(), "{arguments:?}");
+        }
     }
 
     #[test]

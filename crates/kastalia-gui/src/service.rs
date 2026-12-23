@@ -35,6 +35,7 @@ use crate::agents::{Admit, Agents, FLASH, Identity, PRESENCE};
 use crate::app::Outliner;
 use crate::components::{h_stack, v_stack};
 use crate::theme::{serif_family, ui};
+use kastalia_engine::export::Exporter;
 use kastalia_engine::{Access, DEFAULT_PRINCIPAL, Graph, Host, Job};
 use kastalia_server::{Attached, Config, Server};
 
@@ -90,6 +91,7 @@ impl Outliner {
         let approved = self.settings.agents.get(&self.graph_name).cloned().unwrap_or_default();
         self.agents = Agents::new(approved);
         let (host, mut jobs) = Host::channel();
+        let host = host.exporting(Exporter::sharing(self.config_dir.as_deref(), self.diagrams.service(), self.snippets.service()));
         let attached = self.attach_service(&host);
         self.start_plugins(&host, window, cx);
         let task = cx.spawn_in(window, async move |this, cx| {

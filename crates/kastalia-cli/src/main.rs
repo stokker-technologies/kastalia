@@ -19,9 +19,18 @@ use std::process::{Command, ExitCode, Stdio};
 // Local Imports
 use kastalia_cli::{dispatch, executable, report};
 
+/* === Constants === */
+
+/// The system allocator, counting what a Typst worker holds so a snippet cannot exhaust memory.
+#[global_allocator]
+static ALLOCATOR: kastalia_math::snippet::Limited = kastalia_math::snippet::Limited;
+
 /* === Private Functions === */
 
 fn main() -> ExitCode {
+    if let Some(code) = kastalia_cli::worker() {
+        return code;
+    }
     // The Graph Is Looked Up Here Too, So a Mistyped Name Is Reported in the Terminal, Which the App Has None Of.
     if let Err(code) = dispatch() {
         return code;

@@ -20,7 +20,9 @@
 use std::path::Path;
 
 // Third Party Imports
+use kastalia_protocol::export::place;
 use kastalia_protocol::graph::v1 as pb;
+use kastalia_protocol::graph::v1::export_pages_response::Part;
 use kastalia_protocol::graph::v1::graph_service_client::GraphServiceClient;
 use kastalia_protocol::model::v1::Date;
 use tonic::metadata::AsciiMetadataValue;
@@ -330,6 +332,39 @@ impl Client {
     /// An attached file's bytes.
     pub async fn read_file(&mut self, file: &pb::File) -> Result<Vec<u8>> {
         Ok(self.service.read_file(pb::ReadFileRequest { hash: file.hash.clone() }).await?.into_inner().data)
+    }
+
+    // --- Exporting ---
+
+    /// Exports pages to `target` as the app's Export dialog does, replacing files already there.
+    /// A PDF, or one page as Markdown, is written to `target` itself, with the files it links to
+    /// in `assets` beside it; several pages as Markdown make `target` a folder. The summary says
+    /// which, and what did not print as it shows in the app.
+    pub async fn export(&mut self, request: pb::ExportPagesRequest, target: impl AsRef<Path>) -> Result<pb::ExportSummary> {
+        let mut parts = self.service.export_pages(request).await?.into_inner();
+        let mut summary: Option<pb::ExportSummary> = None;
+        let mut file: Option<(String, Vec<u8>)> = None;
+        let mut first = true;
+        loop {
+            let part = parts.message().await?.map(|message| message.part);
+            // A File Is Complete Once the Next One Starts or the Export Ends.
+            if matches!(part, None | Some(Some(Part::File(_))))
+                && let Some((path, bytes)) = file.take()
+            {
+                let folder = summary.as_ref().is_some_and(|summary| summary.folder);
+                place(target.as_ref(), folder, first, &path, &bytes)?;
+                first = false;
+            }
+            match part {
+                None => break,
+                Some(Some(Part::Summary(sent))) => summary = Some(sent),
+                Some(Some(Part::File(path))) => file = Some((path, Vec::new())),
+                Some(Some(Part::Data(data))) => file.iter_mut().for_each(|(_, bytes)| bytes.extend_from_slice(&data)),
+                // A Part From a Newer Server.
+                Some(None) => {}
+            }
+        }
+        summary.ok_or_else(|| Error::Invalid("the server sent an export without its summary".into()))
     }
 
     // --- Changes ---

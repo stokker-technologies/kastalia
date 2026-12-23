@@ -333,3 +333,16 @@ def test_connecting(served: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     with pytest.raises(kastalia.AuthenticationError):
         endpoint = (served / "graph.db.endpoint").read_text()
         kastalia.connect(url=endpoint.split('"')[1], token="wrong")
+
+
+def test_pages_export(graph: kastalia.Graph, tmp_path: Path) -> None:
+    plans = graph.create_page("Plans", "Sail home")
+    graph.create_page("Ideas", "A wooden horse")
+    assert graph.export(tmp_path / "Plans.pdf", plans) == []
+    assert (tmp_path / "Plans.pdf").read_bytes().startswith(b"%PDF-")
+    graph.export(tmp_path / "Plans.md", "plans")
+    assert "Sail home" in (tmp_path / "Plans.md").read_text(encoding="utf-8")
+    graph.export(tmp_path / "all")
+    assert (tmp_path / "all" / "pages" / "Ideas.md").is_file()
+    with pytest.raises(kastalia.NotFoundError):
+        graph.export(tmp_path / "missing.pdf", "Troy")

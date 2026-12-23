@@ -39,8 +39,9 @@ path = "src/bin/serve.rs"
 [dependencies]
 # Local
 kastalia = { workspace = true }
-kastalia-engine = { workspace = true }
+kastalia-engine = { workspace = true, features = ["export"] }
 kastalia-import = { workspace = true }
+kastalia-math = { workspace = true }
 kastalia-mcp = { workspace = true }
 kastalia-registry = { workspace = true }
 kastalia-runtime = { workspace = true }

@@ -96,7 +96,7 @@ fn help_and_version_print_and_open_nothing() {
     let config = tempfile::tempdir().unwrap();
     let help = run(config.path(), &["--help"]);
     assert!(help.status.success());
-    for name in ["serve", "mcp", "import", "graphs"] {
+    for name in ["serve", "mcp", "export", "import", "graphs"] {
         assert!(text(&help.stdout).contains(name), "{}", text(&help.stdout));
     }
     let version = run(config.path(), &["--version"]);
@@ -138,6 +138,45 @@ fn a_graph_is_imported_listed_and_served_by_name() {
     let all = tools(KASTALIA, config.path(), &["mcp"]);
     let reading = tools(KASTALIA, config.path(), &["mcp", "Notes", "--read-only"]);
     assert!(!reading.is_empty() && reading.len() < all.len(), "{reading:?} {all:?}");
+}
+
+/// Exports `graph` to `output`, with `more` arguments, and returns what the command printed.
+fn export(config: &Path, graph: &Path, output: &Path, more: &[&str]) -> String {
+    let done = run(config, &[&["export", graph.to_str().unwrap(), output.to_str().unwrap()], more].concat());
+    assert!(done.status.success(), "{}", text(&done.stderr));
+    text(&done.stdout)
+}
+
+#[test]
+fn a_graph_exports_the_same_whether_or_not_it_is_served() {
+    let config = tempfile::tempdir().unwrap();
+    let notes = config.path().join("vault");
+    std::fs::create_dir(&notes).unwrap();
+    std::fs::write(notes.join("Plans.md"), "- Sail to [[Ithaca]]\n- $x^2$\n- ```d2\n  a -> b\n  ```\n").unwrap();
+    std::fs::write(notes.join("Ithaca.md"), "- An island\n").unwrap();
+    let graph = config.path().join("graph");
+    let imported = run(config.path(), &["import", notes.to_str().unwrap(), graph.to_str().unwrap(), "--create"]);
+    assert!(imported.status.success(), "{}", text(&imported.stderr));
+
+    let check = |name: &str| {
+        let out = config.path().join(name);
+        assert!(export(config.path(), &graph, &out.join("all"), &[]).starts_with("Exported 2 pages to "));
+        let plans = std::fs::read_to_string(out.join("all/pages/Plans.md")).unwrap();
+        assert!(plans.contains("- Sail to [[Ithaca]]"), "{plans}");
+        assert!(out.join("all/pages/Ithaca.md").is_file());
+        export(config.path(), &graph, &out.join("Plans.md"), &["--page", "plans"]);
+        assert_eq!(std::fs::read_to_string(out.join("Plans.md")).unwrap(), plans);
+        for (file, more) in [("Plans.pdf", &["--page", "Plans"][..]), ("Archive.pdf", &["--format", "pdf-a"])] {
+            let said = export(config.path(), &graph, &out.join(file), more);
+            assert!(std::fs::read(out.join(file)).unwrap().starts_with(b"%PDF-"), "{said}");
+        }
+        let missing = run(config.path(), &["export", graph.to_str().unwrap(), out.join("x.pdf").to_str().unwrap(), "--page", "Troy"]);
+        assert_eq!(missing.status.code(), Some(1));
+        assert!(!out.join("x.pdf").exists());
+    };
+    check("opened");
+    let _served = serve(KASTALIA, config.path(), &["serve", graph.to_str().unwrap()]);
+    check("served");
 }
 
 /// Agents set up before `kastalia mcp` start `kastalia-mcp --graph <folder>`.

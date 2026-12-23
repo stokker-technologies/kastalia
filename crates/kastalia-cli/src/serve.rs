@@ -78,6 +78,7 @@ pub fn run(arguments: Arguments) -> Result<(), String> {
         Graph::options().create(arguments.create).read_only(arguments.read_only).open(&target.path).map_err(|error| error.to_string())?;
     let database = graph.path().map(std::path::Path::to_path_buf);
     let (host, thread) = Host::spawn(graph).map_err(|error| error.to_string())?;
+    let host = host.exporting(crate::export::exporter()?);
     let server = serve_graph(host, database.as_deref(), options).map_err(|error| error.to_string())?;
     // The Address on Standard Output Lets a Parent Process Connect Without Reading the Endpoint File.
     println!("{}", server.url());

@@ -24,11 +24,11 @@ Kastalia is twenty-eight crates with dependencies pointing down the list, plus t
 | `kastalia-diagram` | D2 diagrams for ```` ```d2 ```` blocks: drawn to themed SVG in a worker process, cached, and turned into images |
 | `kastalia-import` | Readers for other outliners' graphs, starting with Logseq DB graphs, and the neutral outline they read into |
 | `kastalia-transport` | Peer transport for graph sync over iroh |
-| `kastalia-engine` | The call-level `Graph` API over a workspace, and the gRPC `GraphServer` and its host queue |
+| `kastalia-engine` | The call-level `Graph` API over a workspace, the gRPC `GraphServer` and its host queue, and, with the `export` feature, exporting pages |
 | `kastalia-plugins` | Plugin manifests and, with the optional `runtime` feature, local packages, device grants and Harmos guests ([plugins](plugins.md)) |
 | `kastalia-server` | The sync server: accounts signed in with one-time codes, device tokens, and graphs hosted per account over gRPC and gRPC-Web ([server.md](server.md)) |
 | `kastalia-mcp` | MCP tools and page resources for agents, as a client of the graph service: stdio and streamable HTTP servers, and `AgentRoutes`, the `/mcp` route the app's embedded server mounts with a token per agent |
-| `kastalia-cli` | The `kastalia` command line: `serve`, `mcp`, `import` and `graphs`, and finding the graph a command names ([Command Line](cli.md)) |
+| `kastalia-cli` | The `kastalia` command line: `serve`, `mcp`, `export`, `import` and `graphs`, and finding the graph a command names ([Command Line](cli.md)) |
 | `kastalia-update` | Self-update: the signed release feed, minisign checks while downloading, telling installs apart and replacing the app in place ([Updates](updates.md)) |
 | `kastalia-update-helper` | The separate executable that applies an update |
 | `kastalia-gui` | The `kastalia` binary: GPUI views, themes and settings, and no graph state of its own |
@@ -378,7 +378,8 @@ committing. A stale result requests a fresh pass. Headless clients can use the s
 `Workspace::sync_project` ([sync](sync.md#typst-projects)). The SHA-256 fingerprint covers
 the effective paths and bytes, including both libraries.
 
-The app calls `kastalia_export::worker::dispatch()` at startup before normal initialization.
+The app and the command line call `kastalia_engine::export::worker()` first in `main`, which runs the
+process as a D2, snippet or PDF worker when it was started as one.
 PDF and figure compilation runs in a separate `--render-pdf` process with a 30-second
 deadline and a 1536 MiB allocation limit. The parent prepares a document and passes its
 images and project bytes through pipes. The worker imports the built-in helpers, the
@@ -436,15 +437,24 @@ Mono, New Computer Modern Math) and the page's images from the blob store, so ex
 platform and work offline. When a formula or image fails, its fallback, the source as raw text or
 an attachment line, is swapped in and the page compiled again. `typst-pdf` writes plain PDF or
 PDF/A-2b; veraPDF accepts the PDF/A output. Fenced code becomes Typst code blocks. D2 diagrams
-cannot be drawn inside the exporter (D2 may end the process), so the app draws a page's diagrams
+cannot be drawn inside the exporter (D2 may end the process), so the engine draws a page's diagrams
 (`document::diagram_sources`) in the diagram workers, in the light theme with labels outlined by
 `kastalia_diagram::outlined`, and passes them to `Prepared::new`; a diagram that does not
 draw is printed as its source. A graph has no single document to print, so the app exports one page
 at a time: File > Export > Page as PDF… and the page menu's Export as PDF… open the Export PDF
-dialog. It lists the page tree (then the journals) with the open page and its branch ticked, and
+dialog, and `kastalia export`, the SDKs and the `export_pages` tool export pages or the whole graph.
+The dialog lists the page tree (then the journals) with the open page and its branch ticked, and
 ticking a page ticks its branch; the ticked pages export as one PDF in tree order through
 `Exporter::export_project`, each page after the first opening with the template's `section` helper.
 The dialog picks the format. The project supplies the PDF template.
+
+Every interface makes the same call. `kastalia_engine::export` (the engine's `export` feature) puts an
+`Exporter` on a graph's `Host`, and `Host::export` picks the pages, reconciles the Typst folder, has
+the workers draw and check, and typesets. Only short reads run on the graph's owner. The window calls
+it directly; `ExportPages` on the graph service streams its files to everyone else, and
+`kastalia_protocol::export::place` is where both put them on disk. Exporting needs the graph's
+keys, which never leave the person's devices, so a server that keeps graphs encrypted refuses with
+`FAILED_PRECONDITION` and is built without the feature. The export runs on a device instead.
 
 ### Document Pages
 
@@ -586,7 +596,7 @@ unchanged.
 | `spelling` | Spell checking in the block editor: loading dictionaries off the UI thread, the right-click guesses, Add to Dictionary, Fix All Spelling in Block, Correct While Typing and Settings > Spelling |
 | `snippet` | Asking `kastalia-math`'s sandboxed worker for Typst snippet images off the UI thread and keeping them at the window's scale |
 | `format` | Formatting while editing: the shortcuts and the toolbar over a selection, block markup from slash commands, and Markdown habits converted as typed |
-| `export` | The Export PDF dialog (pages, format), drawing diagrams for print and writing the PDF or PDF/A |
+| `export` | The Export dialog: the pages, the format and where to save |
 | `math` | Formula images: typeset by `kastalia-math`, tinted with the theme's ink and cached |
 | `theme` | Palettes, the bundled Roboto fonts and reading theme files |
 | `pack` | The organization pack: finding the installed `organization/` folder, its label, organization, logos, icon, themes, fonts, radii and update policy, and the compiled-in fallback |

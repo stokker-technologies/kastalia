@@ -195,11 +195,8 @@ static ALLOCATOR: kastalia_math::snippet::Limited = kastalia_math::snippet::Limi
 
 fn main() -> ExitCode {
     // The App's Own Executable Is Its Diagram and Typst Worker, So D2 and Typst Ship Inside the One Binary.
-    if std::env::args_os().nth(1).is_some_and(|argument| argument == kastalia_diagram::WORKER_FLAG) {
-        return kastalia_diagram::serve();
-    }
-    if std::env::args_os().nth(1).is_some_and(|argument| argument == kastalia_math::snippet::WORKER_FLAG) {
-        return kastalia_math::snippet::serve();
+    if let Some(code) = kastalia_cli::worker() {
+        return code;
     }
     #[cfg(feature = "translate-local")]
     if std::env::args_os().nth(1).is_some_and(|argument| argument == kastalia_voice::marian::WORKER_FLAG) {
@@ -208,9 +205,6 @@ fn main() -> ExitCode {
     #[cfg(feature = "whisper")]
     if std::env::args_os().nth(1).is_some_and(|argument| argument == kastalia_voice::whisper::WORKER_FLAG) {
         return kastalia_voice::whisper::serve();
-    }
-    if let Some(code) = kastalia_export::worker::dispatch() {
-        return code;
     }
     let target = match kastalia_cli::dispatch() {
         Ok(target) => target,

@@ -63,6 +63,10 @@ type Call = Box<dyn for<'w> FnOnce(Option<&mut Graph<'w>>) -> bool + Send>;
 pub struct Host {
     jobs: mpsc::Sender<Job>,
     signal: Arc<Signal>,
+
+    /// What the graph's pages are exported with; none where nothing is exported.
+    #[cfg(feature = "export")]
+    exporter: Option<crate::export::Exporter>,
 }
 
 /// The queue of calls the graph's owner runs, in order.
@@ -131,7 +135,24 @@ impl Host {
             cancelled: CancellationToken::new(),
             follower: OnceLock::new(),
         });
-        (Host { jobs: sender, signal }, Jobs { jobs: receiver })
+        let host = Host {
+            jobs: sender,
+            signal,
+            #[cfg(feature = "export")]
+            exporter: None,
+        };
+        (host, Jobs { jobs: receiver })
+    }
+
+    /// This host, exporting pages with `exporter` when asked.
+    #[cfg(feature = "export")]
+    pub fn exporting(self, exporter: crate::export::Exporter) -> Self {
+        Self { exporter: Some(exporter), ..self }
+    }
+
+    #[cfg(feature = "export")]
+    pub(crate) fn exporter(&self) -> Option<&crate::export::Exporter> {
+        self.exporter.as_ref()
     }
 
     /// Runs every call on `graph` on a thread of its own, declining none; the thread ends, handing

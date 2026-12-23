@@ -7,6 +7,7 @@ kastalia                                   # open the app
 kastalia notes                             # open the app on a graph
 kastalia serve notes                       # serve a graph to scripts and SDKs
 kastalia mcp notes                         # serve a graph to an AI agent
+kastalia export notes notes.pdf            # export a graph as PDF or Markdown
 kastalia import ~/vault notes --create     # import Logseq or Markdown into a graph
 kastalia graphs                            # list the graphs the app knows
 ```
@@ -17,7 +18,7 @@ kastalia graphs                            # list the graphs the app knows
 
 Wherever a command takes a graph, give its name in the app, its folder, or its `graph.db`. A graph at
 that path wins over one with that name, and a folder named like a command is written `./serve`. Left
-out, it is the default graph; only `import` always needs one.
+out, it is the default graph; `import` and `export` always need one.
 
 A graph that does not exist is an error, so a mistyped command never leaves an empty graph behind.
 `--create` makes one.
@@ -28,6 +29,11 @@ A graph that does not exist is an error, so a mistyped command never leaves an e
   address and stops on Ctrl+C. See [SDKs](sdk.md).
 - **`mcp [GRAPH]`** speaks the Model Context Protocol on standard input and output, or over HTTP with
   `--http`. The graph must be open in the app or served by `kastalia serve`. See [MCP](mcp.md).
+- **`export GRAPH OUTPUT`** writes the whole graph, or the pages `--page` names with the pages filed
+  under them, as the app's Export dialog does. It writes one PDF when OUTPUT ends in `.pdf` and
+  Markdown otherwise; `--format pdf`, `pdf-a` or `markdown` says so. Several pages as Markdown make
+  OUTPUT a folder. Files already there are replaced. A graph the app has open is exported by the
+  app, any other is only read.
 - **`import SOURCE GRAPH`** reads a Logseq DB graph, a folder of Markdown files (a Logseq file graph
   or an Obsidian vault) or one Markdown file. It works out which; `--from logseq`, `markdown` or
   `outline` says so. An outline folder, with text in Kastalia's own markup, always needs

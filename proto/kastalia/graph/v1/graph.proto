@@ -69,6 +69,11 @@ service GraphService {
   // Reads an attached file's bytes.
   rpc ReadFile(ReadFileRequest) returns (ReadFileResponse);
 
+  // Exports pages to PDF, PDF/A-2b or Markdown, as the app's Export dialog does. The first response
+  // is the summary; then each file follows as its name and its bytes, in order. A server that keeps
+  // the graph encrypted cannot read it and refuses.
+  rpc ExportPages(ExportPagesRequest) returns (stream ExportPagesResponse);
+
   // Lists change-log entries after a sequence number.
   rpc ListChanges(ListChangesRequest) returns (ListChangesResponse);
   // Streams change-log entries after a sequence number as they are logged.
@@ -396,6 +401,42 @@ message ReadFileRequest {
 message ReadFileResponse {
   // The bytes.
   bytes data = 1;
+}
+
+// Asks for pages as files.
+message ExportPagesRequest {
+  // The pages' ids; none exports every page, journals included.
+  repeated string pages = 1;
+  // Also export the pages filed under each of them.
+  bool child_pages = 2;
+  // The kind of files to write; PDF when unspecified.
+  ExportFormat format = 3;
+}
+
+// One part of an export.
+message ExportPagesResponse {
+  // What this part is.
+  oneof part {
+    // What was exported; always the first part.
+    ExportSummary summary = 1;
+    // The path of the next file, with `/` between folders; its bytes follow.
+    string file = 2;
+    // The next bytes of the latest file.
+    bytes data = 3;
+  }
+}
+
+// What an export holds.
+message ExportSummary {
+  // Whether the files make up a folder. Otherwise the first file is the document asked for, and
+  // the others are attached files it links to, which go beside it.
+  bool folder = 1;
+  // The exported page's title, or how many pages there are.
+  string title = 2;
+  // How many pages were exported.
+  uint32 pages = 3;
+  // What did not print as it shows in the app, as sentences.
+  repeated string problems = 4;
 }
 
 // Asks for changes after a sequence number.
@@ -956,6 +997,19 @@ enum ChangeCause {
   CHANGE_CAUSE_UNDO = 2;
   // A redo.
   CHANGE_CAUSE_REDO = 3;
+}
+
+// A kind of exported files.
+enum ExportFormat {
+  // PDF.
+  EXPORT_FORMAT_UNSPECIFIED = 0;
+  // PDF, for reading and printing: one document.
+  EXPORT_FORMAT_PDF = 1;
+  // PDF/A-2b, for archiving: one document.
+  EXPORT_FORMAT_PDF_A = 2;
+  // Markdown for Logseq, Obsidian and other apps, with attached files: one page as a document,
+  // several as a folder.
+  EXPORT_FORMAT_MARKDOWN = 3;
 }
 
 // What a change did.

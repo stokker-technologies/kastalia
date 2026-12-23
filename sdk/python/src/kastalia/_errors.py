@@ -40,7 +40,7 @@ class NotFoundError(Error, LookupError):
 
 
 class RefusedError(Error):
-    """The graph refused the edit, such as a duplicate title or a move into the block's own subtree."""
+    """The graph refused the edit, such as a duplicate title, or could not export its pages."""
 
 
 class DeniedError(Error, PermissionError):

@@ -883,3 +883,24 @@ async fn only_the_owner_makes_admins_and_the_settings_have_the_last_word() {
     assert!(refused.message().contains("KASTALIA_ADMINS"));
     running.stop().await;
 }
+
+#[tokio::test]
+async fn a_server_that_keeps_graphs_encrypted_says_why_it_cannot_export() {
+    use kastalia_protocol::graph::v1::{ExportPagesRequest, graph_service_client::GraphServiceClient};
+    let data = tempfile::tempdir().unwrap();
+    let (running, setup) = start(data.path()).await;
+    let owner = redeem(&running.url, &setup, "Laptop").await;
+    let export = async |token: &str| {
+        let (transport, origin) = server_transport(&ServerAddress {
+            url: running.url.clone(),
+            token: token.to_owned(),
+        })
+        .unwrap();
+        GraphServiceClient::with_origin(transport, origin).export_pages(ExportPagesRequest::default()).await.map(|_| ()).unwrap_err()
+    };
+    let refused = export(&owner.token).await;
+    assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
+    assert!(refused.message().contains("no key to read them"), "{}", refused.message());
+    assert_eq!(export("wrong").await.code(), tonic::Code::Unauthenticated);
+    running.stop().await;
+}

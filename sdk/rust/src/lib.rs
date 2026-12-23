@@ -41,7 +41,8 @@ pub use kastalia_protocol::Endpoint;
 /// The service's messages, as generated from `proto/kastalia/graph/v1/graph.proto`.
 pub use kastalia_protocol::graph::v1 as proto;
 pub use kastalia_protocol::graph::v1::{
-    AttributeCondition, Backlinks, Block, BlockInfo, Change, ChangeCause, File, GraphInfo, Hit, Metadata, NodeKind, NodeQuery, OpKind,
-    Page, PageInfo, QueryCell, QueryColumn, QueryRow, QuerySort, RunQueryResponse, Tag, TaskStatus,
+    AttributeCondition, Backlinks, Block, BlockInfo, Change, ChangeCause, ExportFormat, ExportPagesRequest, ExportSummary, File, GraphInfo,
+    Hit, Metadata, NodeKind, NodeQuery, OpKind, Page, PageInfo, QueryCell, QueryColumn, QueryRow, QuerySort, RunQueryResponse, Tag,
+    TaskStatus,
 };
 pub use kastalia_protocol::model::v1::{Clock, Date, PropertyValue};

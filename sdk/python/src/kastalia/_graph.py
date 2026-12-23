@@ -13,15 +13,16 @@
 from __future__ import annotations
 
 import datetime
+import os
 import uuid
 from collections.abc import Iterator, Mapping
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import TracebackType
 from typing import Literal, overload
 
 import grpc
 
-from kastalia._errors import translate
+from kastalia._errors import Error, NotFoundError, translate
 from kastalia._nodes import Block, Page
 from kastalia._results import Change, Hit, QueryResult
 from kastalia._values import (
@@ -53,6 +54,12 @@ SORTS = {
     "text": pb.QUERY_SORT_LABEL,
     "created_at": pb.QUERY_SORT_CREATED_AT,
     "updated_at": pb.QUERY_SORT_UPDATED_AT,
+}
+
+FORMATS = {
+    "pdf": pb.EXPORT_FORMAT_PDF,
+    "pdf-a": pb.EXPORT_FORMAT_PDF_A,
+    "markdown": pb.EXPORT_FORMAT_MARKDOWN,
 }
 
 STATUSES = {
@@ -243,6 +250,60 @@ class Graph:
         request = pb.RunQueryRequest(text=text, limit=limit or 0, today=to_date(today) if today else None)
         return QueryResult(self._call("RunQuery", request))
 
+    # --- Exporting ---
+
+    def export(
+        self,
+        target: str | os.PathLike[str],
+        *pages: str | Identified,
+        format: Literal["pdf", "pdf-a", "markdown"] | None = None,
+        child_pages: bool = True,
+    ) -> list[str]:
+        """Export ``pages``, given as pages or titles, as the app does; the whole graph without any.
+
+        Writes a PDF when ``target`` ends in ``.pdf`` and Markdown otherwise, unless ``format`` says.
+        A PDF, or one page as Markdown, goes to ``target`` itself, with the files it links to in
+        ``assets`` beside it; several pages as Markdown make ``target`` a folder. Files already there are
+        replaced. The pages filed under each page come along unless ``child_pages`` is false.
+
+        Returns what did not print as it shows in the app, as sentences.
+        """
+        path = Path(target)
+        kind = format or ("pdf" if path.suffix.lower() == ".pdf" else "markdown")
+        request = pb.ExportPagesRequest(
+            pages=[self._exported(page) for page in pages], child_pages=child_pages, format=FORMATS[kind]
+        )
+        stream = self._stub.ExportPages(request, metadata=self._metadata)
+        summary, name, data = pb.ExportSummary(), None, bytearray()
+        first = True
+        try:
+            for message in stream:
+                match message.WhichOneof("part"):
+                    case "summary":
+                        summary = message.summary
+                    case "file":
+                        if name is not None:
+                            _place(path, summary.folder, first, name, data)
+                            first = False
+                        name, data = message.file, bytearray()
+                    case "data":
+                        data += message.data
+        except grpc.RpcError as error:
+            raise translate(error) from None
+        finally:
+            stream.cancel()
+        if name is not None:
+            _place(path, summary.folder, first, name, data)
+        return list(summary.problems)
+
+    def _exported(self, page: str | Identified) -> str:
+        if not isinstance(page, str):
+            return page.id
+        found = self.page(page)
+        if found is None:
+            raise NotFoundError(f"no page is titled {page!r}")
+        return found.id
+
     # --- Editing ---
 
     def create_page(self, title: str, *blocks: Item) -> Page:
@@ -346,3 +407,14 @@ def _query(
         query.sort = SORTS.get(sort, pb.QUERY_SORT_ATTRIBUTE)
         query.sort_attribute = "" if sort in SORTS else sort
     return query
+
+
+def _place(target: Path, folder: bool, first: bool, name: str, data: bytes | bytearray) -> None:
+    """Write one exported file: the document at ``target``, what it links to beside it, or a folder's file."""
+    windows = PureWindowsPath(name)
+    # A Server Names These Files, So One That Would Land Outside the Export Is Refused.
+    if not name or PurePosixPath(name).is_absolute() or windows.drive or windows.root or ".." in windows.parts:
+        raise Error(f"the export names a file outside its folder: {name}")
+    file = target / name if folder else target if first else target.parent / name
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_bytes(data)

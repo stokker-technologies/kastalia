@@ -33,7 +33,7 @@ use tonic_web::GrpcWebLayer;
 // Local Imports
 use crate::accounts::Accounts;
 use crate::agents;
-use crate::graphs::PREFIX;
+use crate::graphs::{GraphCalls, PREFIX};
 use crate::server::{Result, Server};
 
 /* === Implementations === */
@@ -65,7 +65,7 @@ impl Server {
             .merge(services)
             .layer(middleware::from_fn_with_state(self.clone(), authenticate))
             // The Graph Service Picks Its Graph by Its Own Token, So Device Sign-Ins Never Run for It.
-            .route_service(&format!("{PREFIX}{{*method}}"), self.graph_routes().clone())
+            .route_service(&format!("{PREFIX}{{*method}}"), GraphCalls::new(self.clone()))
             // So Does MCP: Each Agent's Token Names It, and It Reaches Only the Graph Offered to Agents.
             .route_service(agents::PATH, AgentRoutes::new(self.agents().clone(), self.stopping().child_token()))
     }

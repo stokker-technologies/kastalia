@@ -15,7 +15,7 @@
 
 /* === Re-Exports === */
 
-pub use kastalia_registry::{config_dir, data_dir};
+pub use kastalia_registry::{cache_dir, config_dir, data_dir};
 
 /* === Imports === */
 
@@ -562,26 +562,6 @@ impl Updates {
 }
 
 /* === Public Functions === */
-
-/// Where drawn diagrams and other rebuildable files go: `KASTALIA_CACHE`, a `cache` folder in the
-/// data folder when `KASTALIA_DATA` or `KASTALIA_CONFIG` moved it, `%LOCALAPPDATA%\Kastalia\Cache`,
-/// or `$XDG_CACHE_HOME/kastalia`. Deleting it loses nothing.
-pub fn cache_dir() -> PathBuf {
-    if let Some(base) = std::env::var_os("KASTALIA_CACHE") {
-        return PathBuf::from(base);
-    }
-    if std::env::var_os("KASTALIA_DATA").is_some() || std::env::var_os("KASTALIA_CONFIG").is_some() {
-        return data_dir().join("cache");
-    }
-    if let Some(base) = std::env::var_os("LOCALAPPDATA") {
-        return PathBuf::from(base).join("Kastalia").join("Cache");
-    }
-    std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("kastalia")
-}
 
 /// Flush a sibling file before replacing the previous version.
 pub(crate) fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {

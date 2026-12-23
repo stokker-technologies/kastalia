@@ -50,6 +50,14 @@ with kastalia.connect() as graph:
 | `graph.query("table title, rating from #book sort rating desc")` | Rows from the app's [query language](https://github.com/stokker-technologies/kastalia/blob/dev/docs/queries.md), read as `row["title"]` |
 | `graph.get(hit)` | The page or block that an id, search hit, query row or change is about |
 
+## Export
+
+| | |
+| --- | --- |
+| `graph.export("Plans.pdf", "Plans")` | A page and the pages filed under it, as one PDF |
+| `graph.export("notes")` | The whole graph as a folder of Markdown files |
+| `graph.export("notes.pdf", format="pdf-a")` | The whole graph as PDF/A, for archiving |
+
 ## Read and Edit
 
 Pages and blocks are objects. Assigning an attribute edits the graph, and each edit is one undo step.

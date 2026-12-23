@@ -160,10 +160,11 @@ async fn read_only_servers_offer_only_reading_tools() {
     let reader = served.agent(Scope::Read).await;
     let all = writer.tools().await;
     let reading = reader.tools().await;
-    assert_eq!(all.len(), 24);
+    assert_eq!(all.len(), 25);
     assert_eq!(
         reading,
         [
+            "export_pages",
             "get_backlinks",
             "get_block",
             "get_block_references",

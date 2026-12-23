@@ -53,8 +53,12 @@ pub enum Error {
     #[error("cannot connect: {0}")]
     Connect(#[from] tonic::transport::Error),
 
+    /// An export's files could not be written.
+    #[error("cannot write the export: {0}")]
+    Write(#[from] std::io::Error),
+
     /// The graph answered with an error: `NotFound` for a missing page or block,
-    /// `FailedPrecondition` for a refused edit, `PermissionDenied` for a read-only graph,
+    /// `FailedPrecondition` for a refused edit or export, `PermissionDenied` for a read-only graph,
     /// `InvalidArgument` for a malformed request and `Unauthenticated` for a wrong token.
     #[error("{}: {}", .0.code(), .0.message())]
     Status(#[from] tonic::Status),
