@@ -231,7 +231,7 @@ it to `old/version-<n>-<time>` there and starts empty. To move a server:
    stays as it is, so going back only takes the old version and the old setting.
 3. On that device, press Log In at the server on the Graphs page, choose "No, I Am New Here" and type
    the setup code. Keep the Recovery Phrase, then publish the graphs again: they are under On This
-   Device now, and keep their ids and their history.
+   Device now, and keep their ids and their history. Open each one once, so its changes upload.
 4. Invite the others, and share the graphs with new links. Old links and invites no longer work.
 5. Make a new backup key with `kastalia-server backup key`. Old backups open only with the old version.
 

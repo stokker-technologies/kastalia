@@ -61,7 +61,7 @@ pub(crate) struct SignInForm {
     home: Home,
 
     /// Whether the person has an account on the server; `None` until they say so.
-    returning: Option<bool>,
+    pub(crate) returning: Option<bool>,
 
     /// The server at hand, as its address and the name it gives itself.
     server: (String, String),
@@ -790,7 +790,15 @@ impl Outliner {
             field.update(cx, |input, cx| input.set_value("", window, cx));
         }
         let (open, link) = (self.sign_in.open, self.sign_in.link(cx));
-        self.inform(format!("Connected to {} as {}.", session.server, session.name));
+        self.inform(match self.server.unpublished {
+            0 => format!("Connected to {} as {}.", session.server, session.name),
+            graphs => format!(
+                "Connected to {} as {}. Publish {} again on the Graphs page: open its … menu and choose Publish to Server.",
+                session.server,
+                session.name,
+                crate::graphs::count(graphs, "graph", "graphs")
+            ),
+        });
         if !open {
             return;
         }

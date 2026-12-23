@@ -286,6 +286,10 @@ impl Outliner {
                 if !this.log_in_again(&url, &account, window, cx) {
                     this.open_add_server(window, cx);
                     this.use_server_preset(&url, window, cx);
+                    // The Honest Answer Would Be Yes, but That Account Is Gone.
+                    if this.is_unreadable(&url, &account) {
+                        this.sign_in.returning = Some(false);
+                    }
                 }
             })),
             Some((url, account)) => button.label("New Graph…").on_click(cx.listener(move |this, _, window, cx| {
@@ -425,7 +429,11 @@ impl Outliner {
             parts.push("Shared with you".to_owned());
         }
         if let Some(remote) = graph.remotes.iter().find(|remote| is_here(remote)) {
-            let state = if current { self.peers.describe(remote) } else { None };
+            let logged_out = self.registry.server(&remote.url, &remote.account).is_some_and(|server| server.logged_out);
+            let state = match current {
+                true => self.peers.describe(remote),
+                false => logged_out.then(|| "Logged out".to_owned()),
+            };
             parts.push(state.unwrap_or_else(|| "On this device".to_owned()));
         }
         parts.extend(graph.remotes.iter().filter(|remote| !is_here(remote)).map(|remote| {
