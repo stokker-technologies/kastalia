@@ -181,7 +181,9 @@ impl Outliner {
             }
             window.close_dialog(cx);
             this.check_account(session.clone(), window, cx);
-            this.inform(format!("Published {name} to {}. Its changes upload in the background.", session.server));
+            // Only the Open Graph Follows Its Servers.
+            let uploads = if open { "Its changes upload in the background." } else { "Open it once, so its changes upload." };
+            this.inform(format!("Published {name} to {}. {uploads}", session.server));
             cx.notify();
         });
     }
