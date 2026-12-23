@@ -751,6 +751,17 @@ pub struct WrappedGraphKey {
     #[prost(bytes = "vec", tag = "3")]
     pub wrapped: ::prost::alloc::vec::Vec<u8>,
 }
+/// A graph's next key, sealed to everyone who keeps access.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct GraphRekey {
+    /// The graph's id.
+    #[prost(string, tag = "1")]
+    pub graph: ::prost::alloc::string::String,
+    /// The new key, one copy per account, all of one epoch.
+    #[prost(message, repeated, tag = "2")]
+    pub keys: ::prost::alloc::vec::Vec<WrappedGraphKey>,
+}
 /// Where a sign-in started with `BeginSignIn` stands.
 #[allow(clippy::all)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
@@ -1286,7 +1297,8 @@ pub mod account_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
-        /// Stops sharing a graph with someone. Owners only.
+        /// Stops sharing a graph with someone and moves it to a new key in the same step. Their open
+        /// streams end, and so do the share codes they redeemed. Owners only.
         pub async fn remove_member(
             &mut self,
             request: impl tonic::IntoRequest<super::RemoveMemberRequest>,
@@ -1340,7 +1352,7 @@ pub mod account_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
-        /// Stops sharing every one of the caller's graphs with someone.
+        /// Stops sharing every one of the caller's graphs with someone, as `RemoveMember` does for one.
         pub async fn remove_person(
             &mut self,
             request: impl tonic::IntoRequest<super::RemovePersonRequest>,
@@ -1815,7 +1827,8 @@ pub mod account_service_server {
             tonic::Response<super::ListMembersResponse>,
             tonic::Status,
         >;
-        /// Stops sharing a graph with someone. Owners only.
+        /// Stops sharing a graph with someone and moves it to a new key in the same step. Their open
+        /// streams end, and so do the share codes they redeemed. Owners only.
         async fn remove_member(
             &self,
             request: tonic::Request<super::RemoveMemberRequest>,
@@ -1831,7 +1844,7 @@ pub mod account_service_server {
             tonic::Response<super::ListPeopleResponse>,
             tonic::Status,
         >;
-        /// Stops sharing every one of the caller's graphs with someone.
+        /// Stops sharing every one of the caller's graphs with someone, as `RemoveMember` does for one.
         async fn remove_person(
             &self,
             request: tonic::Request<super::RemovePersonRequest>,
