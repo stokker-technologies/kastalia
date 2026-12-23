@@ -3674,6 +3674,32 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_dialog_from_the_palette_gives_the_keys_back_to_the_selected_block(cx: &mut TestAppContext) {
+        use gpui_kit::component::WindowExt as _;
+        let (window, outliner) = open(cx);
+        let block = outliner.update(cx, |this, _| {
+            let today = this.workspace.today().unwrap();
+            this.workspace.read(|graph| graph.node(today).unwrap().children[0])
+        });
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.select(block, window, cx)));
+        act(window, cx, |window, cx| window.press(&secondary("shift-p"), cx));
+        act(window, cx, |window, cx| window.input("about", cx));
+        act(window, cx, |window, cx| window.press("enter", cx));
+        act(window, cx, |window, cx| assert!(window.has_active_dialog(cx), "Enter runs About"));
+        outliner.read_with(cx, |this, _| {
+            assert_eq!(this.editing, None, "Enter in the palette does not edit the selected block too");
+            assert!(this.selection.is_some(), "the block stays selected");
+        });
+        act(window, cx, |window, cx| window.press("escape", cx));
+        act(window, cx, |window, cx| {
+            assert!(!window.has_active_dialog(cx), "Escape closes the dialog");
+            assert!(outliner.read(cx).focus.is_focused(window), "the outline has the keys again");
+        });
+        act(window, cx, |window, cx| window.press("alt-2", cx));
+        outliner.read_with(cx, |this, _| assert_eq!(this.route, Route::Pages, "shortcuts work without a click first"));
+    }
+
+    #[gpui_kit::test]
     fn resting_on_a_link_previews_its_page(cx: &mut TestAppContext) {
         let (window, outliner) = open(cx);
         let block = outliner.update(cx, |this, _| {
