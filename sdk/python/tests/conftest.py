@@ -31,11 +31,17 @@ BINARY = "kastalia-cli.exe" if sys.platform == "win32" else "kastalia-cli"
 
 
 @pytest.fixture
-def served(tmp_path: Path) -> Iterator[Path]:
-    """A new graph folder served by `kastalia serve` until the test ends."""
+def binary() -> Path:
+    """The `kastalia` command built from this checkout."""
     binary = Path(os.environ.get("KASTALIA_CLI", ROOT / "target" / "debug" / BINARY))
     if not binary.is_file():
         pytest.fail(f"{binary} is missing; run `cargo build -p kastalia-cli` first")
+    return binary
+
+
+@pytest.fixture
+def served(tmp_path: Path, binary: Path) -> Iterator[Path]:
+    """A new graph folder served by `kastalia serve` until the test ends."""
     folder = tmp_path / "graph"
     process = subprocess.Popen(
         [str(binary), "serve", str(folder), "--create"],

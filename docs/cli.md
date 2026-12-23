@@ -44,7 +44,7 @@ as in the app.
 ## Commands
 
 - **`serve [GRAPH]`** runs the graph service for a graph the app does not have open, prints its
-  address and stops on Ctrl+C. See [SDKs](sdk.md).
+  address and stops on Ctrl+C. Python scripts start it by themselves. See [SDKs](sdk.md).
 - **`mcp [GRAPH]`** speaks the Model Context Protocol on standard input and output, or over HTTP with
   `--http`. The graph must be open in the app or served by `kastalia serve`. See [MCP](mcp.md).
 - **`export GRAPH OUTPUT`** writes the whole graph, or the pages `--page` names with the pages filed

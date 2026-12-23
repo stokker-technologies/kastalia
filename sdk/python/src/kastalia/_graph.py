@@ -15,7 +15,7 @@ from __future__ import annotations
 import datetime
 import os
 import uuid
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import TracebackType
 from typing import Literal, overload
@@ -84,6 +84,8 @@ class Graph:
         # How Many Edits and Undos This Client Made; Pages and Blocks Read Again When They Move On.
         self._edits = 0
         self._undos = 0
+        # Stops the Server `connect` Started for This Graph, When It Started One.
+        self._closing: Callable[[], object] | None = None
         self._channel = grpc.insecure_channel(target, options=options)
         self._stub = GraphServiceStub(self._channel)
         try:
@@ -93,8 +95,10 @@ class Graph:
             raise
 
     def close(self) -> None:
-        """Close the connection."""
+        """Close the connection, and the graph itself when :func:`kastalia.connect` started its server."""
         self._channel.close()
+        if self._closing is not None:
+            self._closing()
 
     def __enter__(self) -> Graph:
         return self

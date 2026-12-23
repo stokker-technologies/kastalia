@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import datetime
+import subprocess
 import threading
 from pathlib import Path
 
@@ -26,6 +27,14 @@ from kastalia import Outline, Ref
 
 def texts(node: kastalia.Page | kastalia.Block) -> list[str]:
     return [block.text for block in node.children]
+
+
+def make_vault(folder: Path) -> Path:
+    """A folder of Markdown to import, with one page."""
+    vault = folder / "vault"
+    vault.mkdir()
+    (vault / "Reading List.md").write_text("- The Odyssey\n")
+    return vault
 
 
 # === Tests === #
@@ -316,7 +325,7 @@ def test_connecting(served: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     config.mkdir()
     monkeypatch.setenv("KASTALIA_CONFIG", str(config))
     with pytest.raises(kastalia.NotServedError, match="no graph is open"):
-        kastalia.connect()
+        kastalia.connect(start=False)
     closed = tmp_path / "closed"
     closed.mkdir()
     (closed / "graph.db.endpoint").write_text('url = "http://127.0.0.1:9"\ntoken = "old"\npid = 1\n')
@@ -329,10 +338,35 @@ def test_connecting(served: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatc
             assert not graph.read_only and graph.principal == "agent:sdk"
     for missing in ("Old", "nowhere", tmp_path):
         with pytest.raises(kastalia.NotServedError, match="nothing serves"):
-            kastalia.connect(missing)
+            kastalia.connect(missing, start=False)
     with pytest.raises(kastalia.AuthenticationError):
         endpoint = (served / "graph.db.endpoint").read_text()
         kastalia.connect(url=endpoint.split('"')[1], token="wrong")
+
+
+def test_a_graph_nothing_serves_is_served_for_the_script(
+    binary: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "graphs" / "Notes"
+    monkeypatch.setenv("KASTALIA_CONFIG", str(tmp_path))
+    monkeypatch.setenv("KASTALIA_PROGRAM", str(binary))
+    with pytest.raises(kastalia.NotServedError, match="no graph is named Notes"):
+        kastalia.connect("Notes")
+    subprocess.run([str(binary), "import", str(make_vault(tmp_path)), str(folder), "--create"], check=True)
+    (tmp_path / "graphs.toml").write_text(f"[[graph]]\nname = \"Notes\"\npath = '{folder / 'graph.db'}'\n")
+
+    endpoint = folder / "graph.db.endpoint"
+    for name in ((), ("notes",), (folder,)):
+        with kastalia.connect(*name) as graph:
+            assert endpoint.is_file() and graph.page("Reading List") is not None
+            # A Second Connection Uses the Server That Runs, and Leaves It Running.
+            kastalia.connect(folder, start=False).close()
+            assert graph.page("Reading List") is not None
+        assert not endpoint.exists(), "closing the graph stops the server it started"
+
+    monkeypatch.setenv("KASTALIA_PROGRAM", str(tmp_path / "missing"))
+    with pytest.raises(kastalia.NotServedError, match="cannot start"):
+        kastalia.connect(folder)
 
 
 def test_pages_export(graph: kastalia.Graph, tmp_path: Path) -> None:

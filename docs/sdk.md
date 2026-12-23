@@ -127,7 +127,11 @@ with kastalia.connect(principal="agent:notes") as graph:
 ```
 
 `connect` takes a graph's name in the app (read from `graphs.toml`), its folder, or nothing for the
-one graph the app has open, and calls `GetGraph` so a missing server fails there. The API is
+one graph the app has open, and calls `GetGraph` so a missing server fails there. When nothing serves
+the graph it runs `kastalia serve` with `KASTALIA_SERVE_STDIN` set, so the server ends with the script
+however the script ends, and `Graph.close` ends it sooner. That also reaches graphs that are only on a
+[server](cli.md#graphs-on-a-server). The server belongs to the script that started it: a second script
+may use it, and loses it when the first one ends. The API is
 objects rather than the service's messages, which stay internal:
 
 - `Graph` finds and creates: `page`, `journal`, `get`, `pages`, `blocks`, `tasks`, `search`, `query`,

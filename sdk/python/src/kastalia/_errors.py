@@ -60,7 +60,7 @@ class UnavailableError(Error, ConnectionError):
 
 
 class NotServedError(UnavailableError):
-    """Nothing serves the graph: open it in the app, or run ``kastalia serve`` on it."""
+    """Nothing serves the graph, and no server could be started for it."""
 
 
 # === Public Functions === #
