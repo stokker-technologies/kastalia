@@ -553,9 +553,7 @@ async fn sealer_for(
     if !state.sealed {
         return Ok(None);
     }
-    let identity = identity.ok_or_else(|| {
-        Error::Denied("This graph is end-to-end encrypted and this device has no account key yet. Approve it from a device you use.".into())
-    })?;
+    let identity = identity.ok_or_else(|| Error::Denied(sealed::LOCKED.into()))?;
     sealed::register(server, identity).await?;
     let mut keys = sealed::fetch_keys(server, identity, state.graph, held.clone()).await?;
     // A New Member Joining Waits a Little for a Member Who Is Online to Share the Key.

@@ -58,6 +58,9 @@ pub struct ShareForm {
     /// The people the graph is shared with, as the server last said.
     pub people: Vec<Person>,
 
+    /// Whether the server has said who they are.
+    listed: bool,
+
     /// Whether a call to a remote server is under way.
     pub busy: bool,
 
@@ -95,6 +98,7 @@ impl Default for ShareForm {
             single_use: true,
             last_link: None,
             people: Vec::new(),
+            listed: false,
             busy: false,
             error: None,
         }
@@ -161,6 +165,7 @@ impl Outliner {
                     (url, token),
                     call,
                     |this, members: Vec<pb::Member>, _| {
+                        this.share.listed = true;
                         this.share.people = members
                             .into_iter()
                             .filter_map(|member| {
@@ -346,7 +351,7 @@ impl Outliner {
         let online = !local || self.peers.tunnel_url().is_some();
         let here: Vec<String> = self.peers.here.iter().filter(|presence| presence.online).map(|presence| presence.name.clone()).collect();
         let caption = match &remote {
-            Some(remote) => format!("On {} as {}.", remote.url, remote.account),
+            Some(remote) => format!("On {} as {}.", remote.url, remote.who()),
             None => {
                 format!(
                     "Shared from this device as {}. People sync with it while {} is open here.",
@@ -403,8 +408,8 @@ impl Outliner {
                         .on_click(cx.listener(move |this, _, _, cx| this.remove_person(account.clone(), cx))),
                 )
             }))
-            .when(share.people.is_empty(), |stack| {
-                stack.child(div().text_size(ui(13.)).text_color(palette.muted).child("Nobody has joined yet."))
+            .when(share.listed && share.people.is_empty(), |stack| {
+                stack.child(div().text_size(ui(13.)).text_color(palette.muted).child("Nobody else has access."))
             })
             // Link
             .child(div().pt_2().child(label("Share Link", &palette)))

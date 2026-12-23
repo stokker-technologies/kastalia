@@ -21,6 +21,7 @@
 // Standard Library Imports
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::Arc;
 
 // Third Party Imports
 use kastalia_crypto::envelope::{self, Header, Kind};
@@ -44,6 +45,9 @@ pub const ENCRYPTION_HEADER: &str = "kastalia-encryption";
 
 /// The value of [`ENCRYPTION_HEADER`] for a host that stores only sealed operations.
 pub const SEALED: &str = "sealed";
+
+/// What a device is told that lacks the key its account already has.
+pub const LOCKED: &str = "This device does not have the account's encryption key yet. Unlock it in Settings > Security, or approve it from a device that has the key.";
 
 /// The context the account key is sealed to a waiting device under when another device approves it.
 const SIGN_IN_CONTEXT: &[u8] = b"kastalia sign-in v1";
@@ -258,30 +262,46 @@ impl fmt::Debug for Sealer {
 
 /* === Public Functions === */
 
+/// This device's keys for its account on `server`: `held`, when they are the account's. Only the
+/// account's first device makes a key, and `keep` stores it before the server learns of it, since
+/// nothing else opens what it seals. Once the server knows a key this device lacks, the device has
+/// to be unlocked or approved instead.
+pub async fn account_identity(
+    server: &ServerAddress, held: Option<Arc<Identity>>, keep: impl FnOnce(&Identity) -> Result<()>,
+) -> Result<Arc<Identity>> {
+    let identity = match held {
+        Some(identity) => identity,
+        None if recovery_status(server).await?.registered() => return Err(locked()),
+        None => {
+            let first = Identity::generate()?;
+            keep(&first)?;
+            Arc::new(first)
+        }
+    };
+    register(server, &identity).await?;
+    Ok(identity)
+}
+
 /// Makes sure `server` knows `identity`'s account and the calling device: records the account's
 /// public keys if it has none and enrolls the device's signing key. Refuses an account whose
 /// server-side keys differ, which means this device holds another account key.
 pub async fn register(server: &ServerAddress, identity: &Identity) -> Result<()> {
     let mut accounts = account_client(server)?;
-    let public = identity.account.public();
-    let keys = server_pb::AccountPublicKeys {
-        exchange: public.exchange.to_vec(),
-        signing: public.signing.to_vec(),
-    };
+    let keys = public_keys(identity);
     let stored = accounts.get_account_keys(server_pb::GetAccountKeysRequest {}).await.map_err(status)?.into_inner();
     match stored.public_keys {
-        Some(stored) if stored != keys => {
-            return Err(Error::Denied(
-                "This device holds a different account key than the server. Approve it from a device you use.".into(),
-            ));
-        }
+        Some(stored) if stored != keys => return Err(locked()),
         Some(_) => {}
         None => {
             let request = server_pb::SetAccountKeysRequest {
                 public_keys: Some(keys),
                 wrapped: Vec::new(),
             };
-            accounts.set_account_keys(request).await.map_err(status)?;
+            accounts.set_account_keys(request).await.map_err(|refused| match refused.code() {
+                // Another Device Was First, Just Now.
+                tonic::Code::FailedPrecondition => locked(),
+                _ => status(refused),
+            })?;
         }
     }
     let device = accounts.who_am_i(server_pb::WhoAmIRequest {}).await.map_err(status)?.into_inner().device;
@@ -372,19 +392,31 @@ pub async fn recovery_methods(server: &ServerAddress) -> Result<Vec<String>> {
     Ok(recovery_status(server).await?.methods)
 }
 
-/// What a server knows of an account's encryption: whether it has an account key yet, and which
-/// recovery methods hold a copy of it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// What a server knows of an account's encryption: the public half of its key, once it has one,
+/// and which recovery methods hold a copy of the key.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct RecoveryStatus {
-    /// Whether some device of the account made its key already; until then any device may.
-    pub registered: bool,
+    public_keys: Option<server_pb::AccountPublicKeys>,
     pub methods: Vec<String>,
+}
+
+impl RecoveryStatus {
+    /// Whether some device of the account made its key already; until then any device may.
+    pub fn registered(&self) -> bool {
+        self.public_keys.is_some()
+    }
+
+    /// Whether the account has a key that is not the one `held` here, so this device has to be
+    /// unlocked or approved.
+    pub fn locks_out(&self, held: Option<&Identity>) -> bool {
+        self.public_keys.as_ref().is_some_and(|keys| held.is_none_or(|held| public_keys(held) != *keys))
+    }
 }
 
 pub async fn recovery_status(server: &ServerAddress) -> Result<RecoveryStatus> {
     let stored = account_client(server)?.get_account_keys(server_pb::GetAccountKeysRequest {}).await.map_err(status)?.into_inner();
     Ok(RecoveryStatus {
-        registered: stored.public_keys.is_some(),
+        public_keys: stored.public_keys,
         methods: stored.wrapped.into_iter().map(|wrapped| wrapped.method).collect(),
     })
 }
@@ -405,12 +437,8 @@ pub async fn add_recovery(server: &ServerAddress, identity: &Identity, recovery:
     .await
     .map_err(|error| Error::Sync(error.to_string()))?
     .map_err(crypto)?;
-    let public = identity.account.public();
     let request = server_pb::SetAccountKeysRequest {
-        public_keys: Some(server_pb::AccountPublicKeys {
-            exchange: public.exchange.to_vec(),
-            signing: public.signing.to_vec(),
-        }),
+        public_keys: Some(public_keys(identity)),
         wrapped: vec![server_pb::WrappedAccountKey { method: method.to_owned(), wrapped }],
     };
     account_client(server)?.set_account_keys(request).await.map_err(status)?;
@@ -542,6 +570,18 @@ pub fn keys_to_store(keys: &[GraphKey]) -> Vec<(u32, Vec<u8>)> {
 pub(super) fn account_client(server: &ServerAddress) -> Result<AccountServiceClient<kastalia_transport::web::Transport>> {
     let (transport, origin) = server_transport(server).map_err(|error| Error::Invalid(error.to_string()))?;
     Ok(AccountServiceClient::with_origin(transport, origin).max_decoding_message_size(MAX_MESSAGE).max_encoding_message_size(MAX_MESSAGE))
+}
+
+fn public_keys(identity: &Identity) -> server_pb::AccountPublicKeys {
+    let public = identity.account.public();
+    server_pb::AccountPublicKeys {
+        exchange: public.exchange.to_vec(),
+        signing: public.signing.to_vec(),
+    }
+}
+
+fn locked() -> Error {
+    Error::Denied(LOCKED.into())
 }
 
 fn graph_key_context(graph: &str) -> Vec<u8> {

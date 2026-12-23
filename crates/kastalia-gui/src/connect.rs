@@ -27,10 +27,10 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use kastalia_engine::sync::sealed::{open_sign_in, seal_for_sign_in, sign_in_request};
-use kastalia_engine::sync::{Identity, ServerAddress, join_server_with_keys};
+use kastalia_engine::sync::sealed::{self, open_sign_in, seal_for_sign_in, sign_in_request};
+use kastalia_engine::sync::{Identity, ServerAddress, follow_state, join_server_with_keys};
 use kastalia_protocol::server::v1::{self as pb, account_service_client::AccountServiceClient};
-use kastalia_registry::{Auth, Remote, Saved, Server, identity_key};
+use kastalia_registry::{Auth, Remote, Saved, Secrets, Server, identity_key};
 use kastalia_server::LibraryGraph;
 use kastalia_transport::web::{TUNNEL, Transport, server_transport};
 use std::sync::Arc;
@@ -277,18 +277,25 @@ impl Outliner {
         })
     }
 
-    /// The account and device keys this device holds for `account` on `url`, made on first use and
-    /// kept in the keychain. A device approved elsewhere holds the key it was handed.
-    pub(crate) fn identity_for(&self, url: &str, account: &str) -> Result<Arc<Identity>, String> {
-        if let Some(identity) = self.stored_identity(url, account) {
-            return Ok(identity);
+    /// This device's keys for `account` on `url`, as the server confirms them. The account's first
+    /// device makes them here and keeps them in the keychain; any later one gets them by being
+    /// approved or unlocked.
+    pub(crate) fn account_identity(
+        &self, url: &str, account: &str, token: &str,
+    ) -> impl Future<Output = kastalia_engine::Result<Arc<Identity>>> + Send + use<> {
+        let server = ServerAddress {
+            url: url.to_owned(),
+            token: token.to_owned(),
+        };
+        let held = self.stored_identity(url, account);
+        let (secrets, key) = (Arc::clone(&self.secrets), identity_key(url, account));
+        async move {
+            let keep = |identity: &Identity| keep_identity(secrets.as_ref(), &key, identity).map_err(kastalia_engine::Error::Sync);
+            sealed::account_identity(&server, held, keep).await
         }
-        let identity = Identity::generate().map_err(|error| error.to_string())?;
-        self.store_identity(url, account, &identity)?;
-        Ok(Arc::new(identity))
     }
 
-    /// This device's keys for `account` on `url`, when it has made them.
+    /// The keys this device holds for `account` on `url`.
     pub(crate) fn stored_identity(&self, url: &str, account: &str) -> Option<Arc<Identity>> {
         let stored = self.secrets.get(&identity_key(url, account))?;
         Identity::from_text(&stored).ok().map(Arc::new)
@@ -296,10 +303,25 @@ impl Outliner {
 
     /// Keeps `identity` as this device's keys for `account` on `url`.
     pub(crate) fn store_identity(&self, url: &str, account: &str, identity: &Identity) -> Result<(), String> {
-        self.secrets
-            .set(&identity_key(url, account), &identity.to_text())
-            .map(drop)
-            .map_err(|error| format!("Cannot keep the encryption key: {error}"))
+        keep_identity(self.secrets.as_ref(), &identity_key(url, account), identity)
+    }
+
+    /// Why the last server call failed, with the way to Settings > Security when it is that this
+    /// device is still locked.
+    pub(crate) fn render_server_error(&self, outliner: WeakEntity<Self>) -> Option<Div> {
+        let error = self.server.error.clone()?;
+        let unlock = (error == sealed::LOCKED).then(|| {
+            Button::new("server-unlock").label("Unlock This Device…").small().outline().on_click(move |_, window, cx| {
+                window.close_dialog(cx);
+                crate::settings_dialog::open_security(window, cx, outliner.clone());
+            })
+        });
+        Some(
+            v_stack()
+                .gap_2()
+                .child(div().text_size(ui(13.)).text_color(self.palette.danger).child(error))
+                .children(unlock.map(|unlock| h_stack().child(unlock))),
+        )
     }
 
     /// Makes `url` and `account` the server Add Graph lists, and lists its graphs.
@@ -405,7 +427,7 @@ impl Outliner {
             .text_size(ui(14.))
             .child(h_stack().gap_2().child(div().flex_1().child(label("Server", &palette))).child(picker).child(add_server))
             .child(body)
-            .when_some(form.error.clone(), |form, error| form.child(div().text_size(ui(13.)).text_color(palette.danger).child(error)))
+            .children(self.render_server_error(outliner))
     }
 
     /// A button naming the chosen server account that opens a menu of every signed-in one.
@@ -764,7 +786,10 @@ impl Outliner {
         if name.is_empty() {
             return self.server_fail("Name the new graph.".into(), cx);
         }
+        let identity = self.account_identity(&session.url, &session.account, &session.token);
         let creating = async move {
+            // Checked First, So a Device That Is Still Locked Leaves No Empty Graph Behind.
+            identity.await.map_err(refusal)?;
             let mut client = accounts(&session.url, &session.token)?;
             let request = pb::CreateGraphRequest { name, id: String::new() };
             client.create_graph(request).await.map_err(status)?.into_inner().graph.ok_or_else(|| "The server made no graph.".to_owned())
@@ -817,11 +842,22 @@ impl Outliner {
             url: session.url.clone(),
             token: session.token.clone(),
         };
-        let identity = self.identity_for(&session.url, &session.account).ok();
-        let keys = self.server.link_keys.remove(&id).unwrap_or_default();
+        let held = self.stored_identity(&session.url, &session.account);
+        let first = self.account_identity(&session.url, &session.account, &session.token);
+        let keys = self.server.link_keys.get(&id).cloned().unwrap_or_default();
         // The Join's Own Failure Comes Back as a Value, So the Graph Leaves `joining` Either Way.
-        let joining =
-            async move { Ok(join_server_with_keys(&server, graph, &folder, identity, keys).await.map_err(|error| error.to_string())) };
+        let joining = async move {
+            let joined = async {
+                let identity = match held {
+                    Some(identity) => Some(identity),
+                    // Someone's Own Device Shares Its Graphs Without an Account Key.
+                    None if follow_state(&server, graph).await?.sealed => Some(first.await?),
+                    None => None,
+                };
+                join_server_with_keys(&server, graph, &folder, identity, keys).await
+            };
+            Ok(joined.await.map_err(refusal))
+        };
         let finish =
             move |this: &mut Self, joined: Result<kastalia_engine::sync::Joined, String>, window: &mut Window, cx: &mut Context<Self>| {
                 this.server.joining.remove(&id);
@@ -830,6 +866,8 @@ impl Outliner {
                     Ok(joined) => joined,
                     Err(error) => return this.join_failed(open, &name, error, cx),
                 };
+                // Only Now, Since a Link's Keys Come Just Once and a Failed Copy Can Be Tried Again.
+                this.server.link_keys.remove(&id);
                 // Another Join May Have Taken the Name Meanwhile, So It Is Chosen Again.
                 let local = if this.registry.get(&local).is_some() { this.registry.free_name(&name) } else { local };
                 let remote = Remote {
@@ -943,11 +981,9 @@ impl Outliner {
         if user_code.is_empty() {
             return self.server_fail("Enter the code the other device shows.".into(), cx);
         }
-        let identity = match self.identity_for(url, account) {
-            Ok(identity) => identity,
-            Err(error) => return self.server_fail(error, cx),
-        };
+        let identity = self.account_identity(url, account, &session.token);
         let approving = async move {
+            let identity = identity.await.map_err(refusal)?;
             let mut client = accounts(&session.url, &session.token)?;
             // The Approval Hands the New Device This Account's Key, Sealed So Only It Opens It.
             let waiting = client.get_sign_in(pb::GetSignInRequest { user_code: user_code.clone() }).await.map_err(status)?.into_inner();
@@ -1167,6 +1203,10 @@ pub(crate) fn accounts(url: &str, token: &str) -> Result<AccountServiceClient<Tr
     Ok(AccountServiceClient::with_origin(transport, origin))
 }
 
+fn keep_identity(secrets: &dyn Secrets, key: &str, identity: &Identity) -> Result<(), String> {
+    secrets.set(key, &identity.to_text()).map(drop).map_err(|error| format!("Cannot keep the encryption key: {error}"))
+}
+
 fn session(url: String, server: String, signed_in: pb::SignedIn) -> Result<ServerSession, String> {
     let account = signed_in.account.ok_or("The server named no account.")?;
     Ok(ServerSession {
@@ -1265,6 +1305,14 @@ pub(crate) async fn all_share_codes(client: &mut AccountServiceClient<Transport>
             return Ok(codes);
         }
         page_token = page.next_page_token;
+    }
+}
+
+/// Why a sync call failed: a refusal's own words, which already say what to do.
+pub(crate) fn refusal(error: kastalia_engine::Error) -> String {
+    match error {
+        kastalia_engine::Error::Denied(reason) => reason,
+        error => error.to_string(),
     }
 }
 

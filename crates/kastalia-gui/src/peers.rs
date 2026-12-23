@@ -186,7 +186,7 @@ impl Outliner {
                     database: database.clone(),
                     link,
                     sources,
-                    identity: self.identity_for(&remote.url, &remote.account).ok(),
+                    identity: self.stored_identity(&remote.url, &remote.account),
                 };
                 self.follow(&mut following, host.clone(), options, cx);
             }
