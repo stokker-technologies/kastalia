@@ -19,7 +19,6 @@ use std::path::PathBuf;
 // Third Party Imports
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Sizable as _, WindowExt as _};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kastalia_engine::sync::{ServerAddress, follow_state, publishable, publishable_at, set_follow_state};
 use kastalia_protocol::server::v1 as pb;
@@ -28,7 +27,7 @@ use kastalia_registry::{Auth, Remote, Saved};
 // Local Imports
 use crate::app::Outliner;
 use crate::components::{h_stack, label, v_stack};
-use crate::connect::{accounts, status};
+use crate::connect::{accounts, refusal, status};
 use crate::dialog::{Confirm, Form};
 use crate::theme::ui;
 
@@ -65,6 +64,7 @@ impl Outliner {
             (!this.registry.servers.is_empty()).then(|| Confirm::primary("Publish").enabled(ready))
         })
         .keep_open()
+        .enter_confirms()
         .open(window, cx);
     }
 
@@ -84,7 +84,7 @@ impl Outliner {
                 )))
                 .into_any_element();
         }
-        let picker = self.server_picker("publish-server", outliner, self.server.publish_to.clone(), |this, url, account, _, cx| {
+        let picker = self.server_picker("publish-server", outliner.clone(), self.server.publish_to.clone(), |this, url, account, _, cx| {
             this.server.publish_to = Some((url, account));
             cx.notify();
         });
@@ -95,7 +95,7 @@ impl Outliner {
                 "{name} will sync with this server, including its history and attached files. Changes also go to any other servers linked to this graph."
             )))
             .child(h_stack().gap_2().child(div().flex_1().child(label("Server", &palette))).child(picker))
-            .when_some(self.server.error.clone(), |body, error| body.child(div().text_size(ui(13.)).text_color(palette.danger).child(error)))
+            .children(self.render_server_error(outliner))
             .into_any_element()
     }
 
@@ -132,7 +132,10 @@ impl Outliner {
         // A Closed Graph Gets Its Sync State Away From the Window; the Open One Through Its Workspace.
         let closed: Option<PathBuf> = (!graph.name.eq_ignore_ascii_case(&self.graph_name)).then(|| graph.path.clone());
         let (server_name, token) = (graph.name.clone(), session.token.clone());
+        let identity = self.account_identity(&url, &account, &token);
         let publishing = async move {
+            // Checked First: a Graph Published From a Device That Is Still Locked Would Never Upload.
+            identity.await.map_err(refusal)?;
             let mut client = accounts(&url, &token)?;
             let request = pb::CreateGraphRequest { name: server_name, id: id.to_string() };
             match client.create_graph(request).await {

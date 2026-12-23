@@ -20,6 +20,7 @@
 // Standard Library Imports
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 // Third Party Imports
@@ -113,7 +114,7 @@ pub struct Outliner {
     pub(crate) data_dir: PathBuf,
     // The registered graphs; saved to the config directory when there is one.
     pub(crate) registry: Registry,
-    pub(crate) secrets: Box<dyn Secrets>,
+    pub(crate) secrets: Arc<dyn Secrets>,
     // The graphs whose data is on its way to the trash, which cannot be opened or removed meanwhile.
     deleting: Vec<String>,
     // The graph the Graphs view is editing the remote of.
@@ -426,9 +427,9 @@ impl Outliner {
         let security = crate::security::SecurityState::new(window, cx);
         let lock = crate::lock::LockState::new(window, cx);
         let data_dir = settings::data_dir();
-        let (registry, secrets): (Registry, Box<dyn Secrets>) = match &config_dir {
-            Some(dir) => (crate::registry::load(dir), Box::new(Keychain::default())),
-            None => (Registry::default(), Box::new(Session::default())),
+        let (registry, secrets): (Registry, Arc<dyn Secrets>) = match &config_dir {
+            Some(dir) => (crate::registry::load(dir), Arc::new(Keychain::default())),
+            None => (Registry::default(), Arc::new(Session::default())),
         };
         let page_form = crate::page_settings::PageForm::new(window, cx);
         let source_form = crate::sources::SourceForm::new(window, cx);
@@ -2634,6 +2635,31 @@ pub(crate) mod tests {
             let error = this.share.error.as_deref().unwrap_or_default();
             assert!(error.starts_with("Sign in to this graph's server again"), "no token for the server, so nothing to ask: {error}")
         });
+    }
+
+    #[gpui_kit::test]
+    fn enter_publishes_instead_of_opening_the_server_list(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let data = tempfile::tempdir().unwrap();
+        outliner.update(cx, |this, _| this.data_dir = data.path().to_owned());
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.switch_graph("Team", window, cx)));
+        act(window, cx, |window, cx| {
+            outliner.update(cx, |this, cx| {
+                this.registry.sign_in(kastalia_registry::Server {
+                    url: "https://notes.example".into(),
+                    account: "me".into(),
+                    ..kastalia_registry::Server::default()
+                });
+                this.open_publish("Team", window, cx);
+            })
+        });
+        act(window, cx, |window, cx| window.press("enter", cx));
+        outliner.read_with(cx, |this, _| {
+            let error = this.server.error.as_deref().unwrap_or_default();
+            assert!(error.starts_with("This device lost its sign-in"), "Enter tried to publish: {error}")
+        });
+        act(window, cx, |window, cx| window.press("escape", cx));
+        cx.update_window(window.into(), |_, window, cx| assert!(!window.has_active_dialog(cx), "Escape still closes it")).unwrap();
     }
 
     #[gpui_kit::test]

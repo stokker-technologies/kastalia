@@ -20,7 +20,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::rc::Rc;
-use std::sync::Arc;
 
 // Third Party Imports
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -81,7 +80,7 @@ impl SecurityState {
     pub(crate) fn new(window: &mut Window, cx: &mut App) -> Self {
         Self {
             password: cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("Recovery password")),
-            recover: cx.new(|cx| InputState::new(window, cx).placeholder("24 recovery words, or the recovery password")),
+            recover: cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("24 recovery words, or the recovery password")),
             app_pin: cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("New PIN")),
             lock_note: None,
             methods: BTreeMap::new(),
@@ -94,6 +93,16 @@ impl SecurityState {
 }
 
 impl Outliner {
+    /// Asks the servers again, since another device may have changed the account meanwhile, and
+    /// forgets what the last visit to the page came to.
+    pub(crate) fn reload_security(&mut self, cx: &mut Context<Self>) {
+        self.security.requested.clear();
+        // The Words of a New Kit Stay on the Page, and What to Do With Them Stays Beside Them.
+        let kit = self.security.kit.as_ref().map(|(account, _)| account);
+        self.security.notes.retain(|account, _| Some(account) == kit);
+        cx.notify();
+    }
+
     /// Loads the recovery methods of every signed-in account the page has not loaded yet.
     pub(crate) fn load_security(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let accounts: Vec<(String, String)> = self
@@ -125,11 +134,10 @@ impl Outliner {
             self.security.notes.insert(key, format!("Use at least {MIN_PASSWORD} characters; a password manager can make one."));
             return cx.notify();
         }
-        let (Some(server), Some(identity)) = (self.security_server(url, account), self.security_identity(url, account)) else {
-            return self.security_locked(key, cx);
-        };
+        let Some(server) = self.security_server(url, account) else { return self.security_signed_out(key, cx) };
+        let identity = self.account_identity(url, account, &server.token);
         let adding = async move {
-            sealed::register(&server, &identity).await?;
+            let identity = identity.await?;
             sealed::add_recovery(&server, &identity, Recovery::Password(password, Params::default())).await
         };
         self.security_call(key.clone(), adding, window, cx, move |this, (), window, cx| {
@@ -142,9 +150,8 @@ impl Outliner {
     /// Makes a new Recovery Kit, replacing any old one, and shows its words once.
     fn security_new_kit(&mut self, url: &str, account: &str, window: &mut Window, cx: &mut Context<Self>) {
         let key = (url.to_owned(), account.to_owned());
-        let (Some(server), Some(identity)) = (self.security_server(url, account), self.security_identity(url, account)) else {
-            return self.security_locked(key, cx);
-        };
+        let Some(server) = self.security_server(url, account) else { return self.security_signed_out(key, cx) };
+        let identity = self.account_identity(url, account, &server.token);
         let words = match sealed::new_recovery_kit() {
             Ok(words) => words,
             Err(error) => {
@@ -154,7 +161,7 @@ impl Outliner {
         };
         let shown = words.clone();
         let adding = async move {
-            sealed::register(&server, &identity).await?;
+            let identity = identity.await?;
             sealed::add_recovery(&server, &identity, Recovery::Kit(words)).await
         };
         self.security_call(key.clone(), adding, window, cx, move |this, (), window, cx| {
@@ -175,6 +182,7 @@ impl Outliner {
             if this.security.kit.as_ref().is_some_and(|(shown, _)| *shown == key && method == RECOVERY_KIT) {
                 this.security.kit = None;
             }
+            this.security.notes.remove(&key);
             this.security_refresh(&key.0, &key.1, window, cx);
         });
     }
@@ -205,6 +213,9 @@ impl Outliner {
                 Ok(()) => {
                     this.security.notes.insert(key.clone(), "This device is unlocked; its graphs sync again.".into());
                     this.connect_peers(window, cx);
+                    if let Some(session) = this.account_session(&key.0, &key.1) {
+                        this.sync_account(session, window, cx);
+                    }
                 }
                 Err(error) => {
                     this.security.notes.insert(key.clone(), error);
@@ -213,20 +224,8 @@ impl Outliner {
         });
     }
 
-    /// This device's keys for the account; made here when no device of the account has made any.
-    fn security_identity(&self, url: &str, account: &str) -> Option<Arc<Identity>> {
-        let key = (url.to_owned(), account.to_owned());
-        let registered = self.security.methods.get(&key).is_none_or(|status| status.registered);
-        match registered {
-            true => self.stored_identity(url, account),
-            false => self.identity_for(url, account).ok(),
-        }
-    }
-
-    fn security_locked(&mut self, key: (String, String), cx: &mut Context<Self>) {
-        self.security
-            .notes
-            .insert(key, "This device has no key for the account yet. Approve it from another device, or unlock it below.".into());
+    fn security_signed_out(&mut self, key: (String, String), cx: &mut Context<Self>) {
+        self.security.notes.insert(key, "This device lost its sign-in to this server; add the server again.".into());
         cx.notify();
     }
 
@@ -249,15 +248,18 @@ impl Outliner {
             }
         };
         self.security.busy = true;
-        self.security.notes.remove(&key);
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let outcome = running.await.map_err(|error| error.to_string()).and_then(|outcome| outcome.map_err(|error| error.to_string()));
+            let outcome = running.await.map_err(|error| error.to_string()).and_then(|outcome| outcome.map_err(crate::connect::refusal));
             this.update_in(cx, |this, window, cx| {
                 this.security.busy = false;
                 match outcome {
                     Ok(value) => done(this, value, window, cx),
                     Err(error) => {
+                        // Another Device Made the Account's Key Since the Page Loaded, So It Offers to Unlock.
+                        if error == sealed::LOCKED {
+                            this.security_refresh(&key.0, &key.1, window, cx);
+                        }
                         this.security.notes.insert(key, error);
                     }
                 }
@@ -478,8 +480,10 @@ pub(crate) fn encryption_badge(
 
 fn account_group(entity: &Entity<Outliner>, this: &Outliner, key: (String, String), title: String) -> SettingGroup {
     let status = this.security.methods.get(&key).cloned();
-    let fresh = status.as_ref().is_some_and(|status| !status.registered);
-    let identity: Option<Arc<Identity>> = this.stored_identity(&key.0, &key.1);
+    let fresh = status.as_ref().is_some_and(|status| !status.registered());
+    // A Key That Is Not the Account's Opens Nothing, So It Counts as None.
+    let identity =
+        this.stored_identity(&key.0, &key.1).filter(|held| status.as_ref().is_none_or(|status| !status.locks_out(Some(held.as_ref()))));
     let methods = status.map(|status| status.methods);
     let note = this.security.notes.get(&key).cloned();
     let busy = this.security.busy;
@@ -487,7 +491,10 @@ fn account_group(entity: &Entity<Outliner>, this: &Outliner, key: (String, Strin
     let description = match (&identity, &methods) {
         (None, _) if fresh => "No way back in yet: if you lose every device, these graphs are lost. Add a recovery method.".to_owned(),
         (None, None) => "Loading…".to_owned(),
-        (None, _) => "This device has no encryption key for this account yet.".to_owned(),
+        (None, _) => {
+            "This device cannot open the account's graphs yet. Unlock it below; what you changed here is kept and syncs afterwards."
+                .to_owned()
+        }
         (Some(_), None) => "Loading recovery methods…".to_owned(),
         (Some(_), Some(methods)) if methods.is_empty() => {
             "No way back in yet: if you lose every device, these graphs are lost. Add a recovery method.".to_owned()
@@ -599,7 +606,7 @@ fn unlock_row(entity: &Entity<Outliner>, key: &(String, String), busy: bool) -> 
         let (outliner, (url, account)) = (outliner.clone(), key.clone());
         v_stack()
             .gap_2()
-            .child(div().w(ui(280.)).child(Input::new(&input).small()))
+            .child(div().w(ui(280.)).child(Input::new(&input).mask_toggle().small()))
             .child(Button::new("security-unlock").label("Unlock").small().outline().disabled(busy).on_click(move |_, window, cx| {
                 outliner.update(cx, |this, cx| this.security_unlock(&url, &account, window, cx)).ok();
             }))

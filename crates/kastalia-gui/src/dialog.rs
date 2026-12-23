@@ -18,6 +18,7 @@
 /* === Imports === */
 
 // Standard Library Imports
+use std::cell::Cell;
 use std::rc::Rc;
 
 // Third Party Imports
@@ -69,6 +70,7 @@ pub struct Form {
     confirm: Rc<ConfirmState>,
     on_confirm: Rc<Action>,
     keep_open: bool,
+    enter_confirms: bool,
 }
 
 /* === Enums === */
@@ -113,6 +115,7 @@ impl Form {
             confirm: Rc::new(|_| Some(Confirm::primary("OK"))),
             on_confirm: Rc::new(on_confirm),
             keep_open: false,
+            enter_confirms: false,
         }
     }
 
@@ -141,6 +144,13 @@ impl Form {
         self
     }
 
+    /// Starts with none of the body's controls focused, for a body without a text field: Enter would
+    /// otherwise press the first one instead of confirming.
+    pub fn enter_confirms(mut self) -> Self {
+        self.enter_confirms = true;
+        self
+    }
+
     /// Opens the form as a modal dialog.
     pub fn open(self, window: &mut Window, cx: &mut App) {
         self.open_with_entrance(DialogEntrance::SlideDown, window, cx);
@@ -159,14 +169,19 @@ impl Form {
             confirm,
             on_confirm,
             keep_open,
+            enter_confirms,
         } = self;
+        let (resting, opening) = (cx.focus_handle(), Cell::new(enter_confirms));
         window.open_dialog(cx, move |dialog, window, cx| {
             let current = confirm(cx);
             let enter = (current.clone(), on_confirm.clone());
             let click = on_confirm.clone();
+            if opening.replace(false) {
+                resting.focus(window, cx);
+            }
             frame(dialog, &title, width)
                 .entrance(entrance)
-                .child(body(window, cx))
+                .child(div().when(enter_confirms, |body| body.track_focus(&resting)).child(body(window, cx)))
                 .on_ok(move |_, window, cx| {
                     // Enter Confirms Only What the Button Would: Nothing While It Is Disabled or Absent.
                     let (current, on_confirm) = (&enter.0, enter.1.clone());

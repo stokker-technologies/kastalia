@@ -98,7 +98,10 @@ pub(crate) fn section(title: Option<String>, status: &Status, stats: &Stats, rol
     if stats.connections > 1 {
         rows.push(("Reconnected", count(stats.connections - 1, "time")));
     }
-    if let Some(role) = role {
+    // A Refused Link Gives No Access Now, Whatever the Role Was.
+    if let Some(role) = role
+        && !matches!(status, Status::Refused { .. })
+    {
         rows.push(("Access", crate::server_settings::role_name(role).to_owned()));
     }
     Section { title, rows }
@@ -233,6 +236,8 @@ mod tests {
         assert_eq!(value("Files"), Some("2 up (2.0 KB), 0 down (0 B)"));
         assert_eq!(value("Reconnected"), Some("2 times"));
         assert_eq!(value("Access"), Some("Editor"));
+        let removed = Status::Refused { reason: "no such graph".into() };
+        assert!(section(None, &removed, &stats, Some(Role::Editor), now).rows.iter().all(|(label, _)| *label != "Access"));
         assert!(value("Last Synced").is_some_and(|text| text.starts_with("just now (")));
     }
 }

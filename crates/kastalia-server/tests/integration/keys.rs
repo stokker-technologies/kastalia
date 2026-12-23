@@ -368,3 +368,94 @@ async fn a_recovery_method_brings_the_account_key_to_a_new_device() {
     sealed::remove_recovery(&phone_server, sealed::RECOVERY_PASSWORD).await.unwrap();
     assert_eq!(sealed::recovery_methods(&phone_server).await.unwrap(), [sealed::RECOVERY_KIT]);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_later_device_is_unlocked_and_never_makes_a_second_account_key() {
+    use kastalia_engine::sync::sealed::{self, Recovery};
+    let data = tempfile::tempdir().unwrap();
+    let (running, setup) = start(data.path()).await;
+    let url = running.url.clone();
+    let address = |token: &str| ServerAddress {
+        url: url.clone(),
+        token: token.to_owned(),
+    };
+
+    // The Account's First Device Makes the Key, and Keeps It Before the Server Learns of It.
+    let owner = redeem(&url, &setup, "Laptop").await;
+    let laptop_server = address(&owner.token);
+    let mut kept = None;
+    let laptop = sealed::account_identity(&laptop_server, None, |identity| {
+        kept = Some(identity.to_text());
+        Ok(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(kept, Some(laptop.to_text()));
+    let words = sealed::new_recovery_kit().unwrap();
+    sealed::add_recovery(&laptop_server, &laptop, Recovery::Kit(words.clone())).await.unwrap();
+
+    // One Signed In With a Pairing Code Has to Be Unlocked, and Makes No Key.
+    let paired = accounts(&url, &owner.token).create_pairing_code(pb::CreatePairingCodeRequest {}).await.unwrap().into_inner();
+    let phone = redeem(&url, &paired.code.unwrap().code, "Phone").await;
+    let phone_server = address(&phone.token);
+    let locked = |error: kastalia_engine::Error| matches!(error, kastalia_engine::Error::Denied(reason) if reason == sealed::LOCKED);
+    assert!(locked(sealed::account_identity(&phone_server, None, |_| panic!("a second key")).await.unwrap_err()));
+
+    // A Phone That Made One Before This Was Refused Holds a Key That Opens Nothing.
+    let stray = Arc::new(Identity::generate().unwrap());
+    assert!(locked(sealed::account_identity(&phone_server, Some(Arc::clone(&stray)), |_| Ok(())).await.unwrap_err()));
+    let status = sealed::recovery_status(&phone_server).await.unwrap();
+    assert!(status.locks_out(None) && status.locks_out(Some(&stray)) && !status.locks_out(Some(&laptop)));
+
+    // It Published a Graph That Never Uploaded, and Goes On Writing in It.
+    let folder = tempfile::tempdir().unwrap();
+    let database = folder.path().join("graph.db");
+    let made = database.clone();
+    tokio::task::spawn_blocking(move || Graph::create(made).unwrap().close().unwrap()).await.unwrap();
+    let id = publishable_at(&database).unwrap();
+    let request = pb::CreateGraphRequest { name: "Plans".into(), id: id.to_string() };
+    accounts(&url, &phone.token).create_graph(request).await.unwrap();
+    let values = follow_state(&phone_server, id).await.unwrap();
+    let target = database.clone();
+    let link = tokio::task::spawn_blocking(move || set_follow_state(&target, &values)).await.unwrap().unwrap();
+    let path = database.clone();
+    let host = tokio::task::spawn_blocking(move || Host::spawn(Graph::open(path).unwrap()).unwrap().0).await.unwrap();
+    let sync = |identity: Arc<Identity>| {
+        let options = ReplicaOptions {
+            check_interval: Some(Duration::from_secs(1)),
+            graph: id,
+            link,
+            sources: vec![],
+            server: phone_server.clone(),
+            database: database.clone(),
+            identity: Some(identity),
+        };
+        Replica::start(host.clone(), options, "server")
+    };
+    let refused = sync(stray);
+    let state = refused.status();
+    eventually("the sync to be refused", || {
+        let refused = matches!(&*state.borrow(), Status::Refused { reason } if reason == sealed::LOCKED);
+        async move { refused }
+    })
+    .await;
+    let page = on(&host, |graph| graph.create_page("Plans", &["only on the phone".into()]).unwrap()).await;
+    drop(refused);
+
+    // Unlocked, It Holds the Account's Key, and the Laptop Gets What Was Only on It.
+    let recovered = Arc::new(sealed::recover(&phone_server, Recovery::Kit(words)).await.unwrap());
+    let recovered = sealed::account_identity(&phone_server, Some(recovered), |_| panic!("a second key")).await.unwrap();
+    let synced = sync(recovered);
+    let state = synced.status();
+    eventually("the phone's graph to upload", || {
+        let done = matches!(*state.borrow(), Status::Online { pending: 0, .. });
+        async move { done }
+    })
+    .await;
+    let copy = tempfile::tempdir().unwrap();
+    let joined = join_server(&laptop_server, id, &copy.path().join("Plans"), Some(laptop)).await.unwrap();
+    let arrived = tokio::task::spawn_blocking(move || Graph::open(joined.database).unwrap().tree(page).is_ok()).await.unwrap();
+    assert!(arrived, "the page written while locked reached the laptop");
+    drop(synced);
+    running.stop().await;
+}

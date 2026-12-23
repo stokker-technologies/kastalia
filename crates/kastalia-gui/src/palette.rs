@@ -289,22 +289,25 @@ impl Outliner {
 
 /* === Public Functions === */
 
-/// The indices of `titles` that hold every word of `query`, in any case: those whose words start
-/// with the query's words first, then the rest, each group in menu order.
+/// The indices of `titles` that hold every word of `query`, in any case: first those that hold the
+/// query's words one after the other, then those whose words start with them, then the rest, each
+/// group in menu order.
 pub fn filter(titles: &[String], query: &str) -> Vec<usize> {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-    let mut leading = Vec::new();
-    let mut inside = Vec::new();
+    let mut ranked: Vec<(u8, usize)> = Vec::new();
     for (index, title) in titles.iter().enumerate() {
         let lower = title.to_lowercase();
         if !words.iter().all(|word| lower.contains(word.as_str())) {
             continue;
         }
-        let starts = words.iter().all(|word| lower.split(|c: char| !c.is_alphanumeric()).any(|each| each.starts_with(word.as_str())));
-        if starts { leading.push(index) } else { inside.push(index) }
+        let parts: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|part| !part.is_empty()).collect();
+        let in_a_row =
+            parts.windows(words.len().max(1)).any(|run| run.iter().zip(&words).all(|(part, word)| part.starts_with(word.as_str())));
+        let starts = words.iter().all(|word| parts.iter().any(|part| part.starts_with(word.as_str())));
+        ranked.push((u8::from(!in_a_row) + u8::from(!starts), index));
     }
-    leading.extend(inside);
-    leading
+    ranked.sort_unstable();
+    ranked.into_iter().map(|(_, index)| index).collect()
 }
 
 /* === Private Functions === */
@@ -323,5 +326,8 @@ mod tests {
         assert_eq!(filter(&titles, "ack"), [3], "a word may match inside");
         assert_eq!(filter(&titles, "e"), [1, 2, 0, 4], "word starts first, then matches inside");
         assert_eq!(filter(&titles, "").len(), titles.len());
+        let titles = ["File Add Graph From Server", "File Publish Graph to Server", "File Add Server"].map(String::from);
+        assert_eq!(filter(&titles, "add server"), [2, 0], "the words in a row come first");
+        assert_eq!(filter(&titles, "server add"), [0, 2]);
     }
 }
