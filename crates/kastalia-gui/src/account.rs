@@ -63,7 +63,7 @@ pub(crate) struct AccountForm {
     asking: Option<Asking>,
     devices: Rc<Vec<Device>>,
 
-    /// The device whose Sign Out was pressed once and waits for a second press.
+    /// The device whose Log Out was pressed once and waits for a second press.
     arming: Option<String>,
 
     /// The device to report as lost, by id and name.
@@ -71,6 +71,9 @@ pub(crate) struct AccountForm {
 
     /// How many changes this device has that the server does not.
     unsent: i64,
+
+    /// Whether Add a Device opened by itself, because a device logged in and shows a code.
+    pub(crate) asked_for: bool,
 
     /// A new invite to the server and when it expires.
     invite: Option<(String, i64)>,
@@ -91,6 +94,7 @@ impl AccountForm {
             arming: None,
             lost: None,
             unsent: 0,
+            asked_for: false,
             invite: None,
         }
     }
@@ -102,7 +106,7 @@ impl Outliner {
         let form = &mut self.account;
         form.key = (url.to_owned(), account.to_owned());
         form.attempt.give_up();
-        (form.second, form.unsent) = (false, 0);
+        (form.second, form.unsent, form.asked_for) = (false, 0, false);
         (form.asking, form.arming, form.lost, form.invite) = (None, None, None, None);
         form.devices = Rc::default();
         for field in [&form.code, &form.words] {
@@ -114,6 +118,7 @@ impl Outliner {
     /// Forgets what the dialog held, words included, and drops the answer to what it waited for.
     fn leave_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.account.attempt.give_up();
+        self.account.asked_for = false;
         self.account.words.update(cx, |input, cx| input.set_value("", window, cx));
         self.keep = None;
         // A Device Left Without an Answer Would Wait Until Its Code Expires.
@@ -158,6 +163,7 @@ impl Outliner {
     ) {
         let outliner = cx.entity().downgrade();
         let (titled, built, confirmed, dismissed) = (outliner.clone(), outliner.clone(), outliner.clone(), outliner.clone());
+        let held = outliner.clone();
         Form::new("", move |window, cx| {
             outliner
                 .update(cx, |this, cx| {
@@ -186,6 +192,7 @@ impl Outliner {
             let enabled = confirm.enabled && !this.account.attempt.busy;
             Some(confirm.enabled(enabled))
         })
+        .hold(move |cx| held.upgrade().is_some_and(|this| this.read(cx).keep.is_some()))
         .on_dismiss(move |window, cx| {
             dismissed.update(cx, |this, cx| this.leave_account(window, cx)).ok();
         })
@@ -244,10 +251,16 @@ impl Outliner {
                     .into_any_element(),
                 None => v_stack()
                     .gap_2()
-                    .child(div().child(format!(
-                        "On the new device, choose File > Add Server, type {} and choose “Yes, Bring My Graphs Here”. Then type the code it shows.",
-                        this.account.key.0
-                    )))
+                    .child(div().child(match this.account.asked_for {
+                        true => format!(
+                            "Another device logged in to your account on {}. If it is yours, type the code it shows.",
+                            this.account_server()
+                        ),
+                        false => format!(
+                            "On the new device, choose File > Add Server, type {} and choose “Yes, Bring My Graphs Here”. Then type the code it shows.",
+                            this.account.key.0
+                        ),
+                    }))
                     .child(label("Code", &this.palette))
                     .child(Input::new(&this.account.code).small())
                     .into_any_element(),
@@ -266,6 +279,17 @@ impl Outliner {
         self.account.code.update(cx, |input, cx| input.focus(window, cx));
     }
 
+    /// Closes Add a Device when it opened by itself and nobody typed the code before the other device
+    /// gave up.
+    pub(crate) fn device_left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let form = &self.account;
+        let untouched = form.asking.is_none() && !form.attempt.busy && form.code.read(cx).value().trim().is_empty();
+        if form.asked_for && untouched && window.has_active_dialog(cx) {
+            self.leave_account(window, cx);
+            window.close_dialog(cx);
+        }
+    }
+
     fn add_device(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = self.account_at_hand() else { return };
         if let Some(asking) = self.account.asking.take() {
@@ -273,7 +297,7 @@ impl Outliner {
             let adding = async move { asking.add(&session.identity).await };
             return self.account_call(adding, window, cx, move |this, (), window, cx| {
                 this.server.added.push(name.clone());
-                this.end_account_form(format!("Added {name}. Its graphs arrive there now."), window, cx);
+                this.end_account_form(format!("Added {name}. It can open every graph of this account."), window, cx);
             });
         }
         let typed = self.account.code.read(cx).value().to_string();
@@ -331,7 +355,7 @@ impl Outliner {
             .into_any_element()
     }
 
-    /// Signs a device out on the second press of its Sign Out button. It keeps what it has.
+    /// Signs a device out on the second press of its Log Out button. It keeps what it has.
     fn sign_out_device(&mut self, device: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.account.arming.as_deref() != Some(device.as_str()) {
             self.account.arming = Some(device);
@@ -389,16 +413,16 @@ impl Outliner {
     fn render_new_keys(&self, outliner: WeakEntity<Self>) -> AnyElement {
         let form = &self.account;
         let words = || Input::new(&form.words).mask_toggle().small();
-        let without = "Your other devices are signed out too, so add them again. For 7 days you cannot share or delete graphs, and the old phrase can undo this.";
+        let without = "Your other devices are logged out too, so add them again. For 7 days you cannot share or delete graphs, and the old phrase can undo this.";
         let chosen = |_: &mut Self, _: &mut Window, _: &mut Context<Self>| {};
         match form.lost {
             Some(_) => v_stack()
                 .gap_3()
-                .child(div().child("It is signed out, and your account and your graphs get new keys. What is already on it stays there."))
+                .child(div().child("It is logged out, and your account and your graphs get new keys. What is already on it stays there."))
                 .child(self.account_choice(
                     outliner,
                     [
-                        ("I Have My Recovery Phrase", "Your other devices stay signed in.".into()),
+                        ("I Have My Recovery Phrase", "Your other devices stay logged in.".into()),
                         ("I Do Not Have It", format!("You get a new one. {without}")),
                     ],
                     chosen,
@@ -489,7 +513,7 @@ impl Outliner {
             }
             this.forget_server_list();
             let notice = match &lost {
-                Some((_, name)) => format!("{name} is signed out, and your graphs get new keys."),
+                Some((_, name)) => format!("{name} is logged out, and your graphs get new keys."),
                 None => "Your new Recovery Phrase works now. Throw the old one away.".to_owned(),
             };
             this.end_account_form(notice, window, cx);
@@ -814,14 +838,9 @@ impl Outliner {
 
 /* === Private Functions === */
 
-/// One of the account's devices, with Sign Out and Report as Lost unless it is this one.
+/// One of the account's devices, with Log Out and Report as Lost unless it is this one.
 fn device_row(device: &Device, index: usize, now: u64, busy: bool, arming: Option<&str>, outliner: &WeakEntity<Outliner>) -> AnyElement {
-    let ago = |time: i64| crate::updates::ago(now, ms(time));
-    let row = ListRow::new(index, device.name.clone()).detail(format!(
-        "Added {} · last seen {}",
-        ago(device.created_at),
-        ago(device.last_used_at)
-    ));
+    let row = ListRow::new(index, device.name.clone()).detail(format!("Last seen {}", crate::updates::ago(now, ms(device.last_used_at))));
     if device.current {
         return row.badge("This Device").into_any_element();
     }
@@ -829,7 +848,7 @@ fn device_row(device: &Device, index: usize, now: u64, busy: bool, arming: Optio
     let sign_out = {
         let (outliner, id) = (outliner.clone(), device.id.clone());
         Button::new(("device-sign-out", index))
-            .label(if armed { "Confirm Sign Out" } else { "Sign Out" })
+            .label(if armed { "Confirm Log Out" } else { "Log Out" })
             .small()
             .when(armed, |button| button.danger())
             .when(!armed, |button| button.ghost())
@@ -892,8 +911,8 @@ mod tests {
                 this.registry.add_remote("Team", remote(URL)).unwrap();
                 this.registry.add_remote("Team", remote("https://second.example")).unwrap();
                 assert!(!this.log_in_again(URL, "me", window, cx), "it has no sign-in to go on with");
-                this.open_log_out(URL, "me", window, cx);
-                this.account.second = true;
+                // Without the Dialog, Whose Look at the Server Would End on Another Thread.
+                this.begin_account(URL, "me", window, cx);
                 this.remove_account(URL, "me", window, cx);
             })
         });
@@ -902,6 +921,39 @@ mod tests {
             assert_eq!(this.secrets.get(&identity_key(URL, "me")), None);
             let graph = this.registry.get("Team").unwrap();
             assert_eq!(graph.remotes, [remote("https://second.example")], "the graph stays and syncs with its other server");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn accounts_of_an_older_version_offer_log_in_and_make_way_for_a_new_one(cx: &mut TestAppContext) {
+        let (window, outliner) = crate::app::tests::open(cx);
+        let data = tempfile::tempdir().unwrap();
+        outliner.update(cx, |this, _| this.data_dir = data.path().to_owned());
+        crate::app::tests::act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.switch_graph("Team", window, cx)));
+        let remote = |account: &str| Remote {
+            url: URL.into(),
+            account: account.into(),
+            auth: Auth::Token,
+            ..Remote::default()
+        };
+        crate::app::tests::act(window, cx, |window, cx| {
+            outliner.update(cx, |this, cx| {
+                let server = Server {
+                    url: URL.into(),
+                    account: "old".into(),
+                    ..Server::default()
+                };
+                this.secrets.set(&identity_key(URL, "old"), "keys nobody can read").unwrap();
+                this.registry.sign_in(server);
+                this.registry.add_remote("Team", remote("old")).unwrap();
+                this.sync_servers(window, cx);
+                assert!(this.registry.server(URL, "old").unwrap().logged_out, "its place offers Log In");
+                this.forget_unreadable(URL, "new", window, cx);
+            })
+        });
+        outliner.read_with(cx, |this, _| {
+            assert!(this.registry.server(URL, "old").is_none());
+            assert!(this.registry.get("Team").unwrap().remotes.is_empty(), "the graph stays and can be published again");
         });
     }
 

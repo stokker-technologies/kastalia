@@ -18,8 +18,8 @@
 // Standard Library Imports
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, RwLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 // Third Party Imports
 use tokio::sync::watch;
@@ -71,6 +71,9 @@ const SETUP_CODE_LIFE: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long what the login service said about someone counts before it is asked again.
 const LOGIN_FRESH: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// How long after it last asked a device still counts as showing its code. It asks every 2 seconds.
+pub(crate) const CODE_PATIENCE: Duration = Duration::from_secs(10);
+
 /// Seen-at updates are written at most this often per device.
 const TOUCH_EVERY: i64 = 60_000;
 
@@ -109,6 +112,9 @@ struct Shared {
 
     /// Woken when a device that logged in starts or stops waiting for a device of its account.
     waiting: watch::Sender<()>,
+
+    /// When each device that shows a code last asked about it, by the hash of its request.
+    asking: Mutex<HashMap<String, Instant>>,
     graphs: GraphRoutes,
     agents: Arc<Agents>,
 
@@ -188,6 +194,7 @@ impl Server {
                 quota,
                 logins,
                 waiting: watch::channel(()).0,
+                asking: Mutex::default(),
                 control,
                 graphs: GraphRoutes::default(),
                 agents,
@@ -292,6 +299,25 @@ impl Server {
     /// Tells the devices that may be asked for a code that one starts or stops waiting.
     pub(crate) fn waiting_changed(&self) {
         self.shared.waiting.send_replace(());
+    }
+
+    /// Notes that the device behind `request` shows its code now.
+    pub(crate) fn asks(&self, request: &str) {
+        let mut asking = self.shared.asking.lock().unwrap_or_else(PoisonError::into_inner);
+        asking.retain(|_, asked| asked.elapsed() < CODE_PATIENCE);
+        let news = asking.insert(request.to_owned(), Instant::now()).is_none();
+        drop(asking);
+        if news {
+            self.waiting_changed();
+        }
+    }
+
+    /// Whether a device that logged in as `account` shows a code now. One that was closed stops
+    /// asking about its code, which would otherwise count until it expires.
+    pub(crate) fn is_wanted(&self, account: &str) -> kastalia_storage::Result<bool> {
+        let wanted = self.control().wanted(account)?;
+        let asking = self.shared.asking.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(wanted.iter().any(|request| asking.get(request).is_some_and(|asked| asked.elapsed() < CODE_PATIENCE)))
     }
 
     pub(crate) fn waiting(&self) -> watch::Receiver<()> {

@@ -32,6 +32,7 @@ use kastalia_engine::sync::login::{self, LoggedIn};
 use kastalia_engine::sync::sharing::Invitation;
 use kastalia_engine::sync::{ServerAddress, ShareLink, server_url};
 use kastalia_protocol::server::v2::CodeKind;
+use tokio::sync::oneshot;
 
 // Local Imports
 use crate::add_graph::AddMode;
@@ -80,8 +81,9 @@ pub(crate) struct SignInForm {
     /// Whether the login leaves the account it has, whose graphs the person cannot open any more.
     start_again: bool,
 
-    /// The code to type on another device.
-    shown: Option<String>,
+    /// The code to type on another device, and what keeps this device asking whether someone did:
+    /// dropping it ends that, so the code is not announced any longer.
+    shown: Option<(String, oneshot::Sender<()>)>,
 
     /// The account a Recovery Phrase opened, whose keys were changed without it.
     proven: Option<Proven>,
@@ -199,14 +201,11 @@ impl Outliner {
         self.server.error = None;
         self.server.busy = false;
         // The Organization Pack Can Name the Server Its People Use, So They Only Need a Code.
-        if self.sign_in.url.read(cx).value().trim().is_empty()
-            && let Some(preset) = crate::pack::Pack::get(cx).default_server()
-        {
-            let url = preset.url.clone();
-            self.sign_in.url.update(cx, |input, cx| input.set_value(url, window, cx));
-        }
+        let url = crate::pack::Pack::get(cx).default_server().map(|preset| preset.url.clone()).unwrap_or_default();
+        self.sign_in.url.update(cx, |input, cx| input.set_value(url, window, cx));
         let outliner = cx.entity().downgrade();
         let (title, body, confirm, dismiss) = (outliner.clone(), outliner.clone(), outliner.clone(), outliner.clone());
+        let held = outliner.clone();
         Form::new("", move |window, cx| {
             outliner.update(cx, |this, cx| this.continue_sign_in(window, cx)).ok();
         })
@@ -218,6 +217,7 @@ impl Outliner {
         .on_dismiss(move |_, cx| {
             dismiss.update(cx, |this, _| this.leave_sign_in()).ok();
         })
+        .hold(move |cx| held.upgrade().is_some_and(|this| this.read(cx).keep.is_some()))
         .keep_open()
         .open(window, cx);
     }
@@ -281,20 +281,22 @@ impl Outliner {
             Step::Server => self.render_server_step(outliner, cx),
             Step::Browser => self.render_browser_step(outliner),
             Step::StartAgain => v_stack()
-                .gap_2()
+                .gap_3()
                 .child(div().child(format!("You get a new, empty account on {}.", form.server.1)))
                 .child(div().text_size(ui(13.)).text_color(palette.muted).child(
                     "Nobody can open your old graphs there without one of your devices or your Recovery Phrase, not even the people who run it. They are deleted in 30 days, unless you find one of those before then. Graphs on this device stay.",
-                )),
+                ))
+                .child(self.render_back(outliner)),
             Step::Unlock => self.render_unlock(outliner),
             Step::Phrase => v_stack()
-                .gap_2()
+                .gap_3()
                 .child(div().child(format!("The 12 words you kept when you first connected to {}.", form.server.1)))
-                .child(Input::new(&form.words).mask_toggle().small()),
+                .child(Input::new(&form.words).mask_toggle().small())
+                .child(self.render_back(outliner)),
             Step::Replaced => {
                 v_stack().gap_2().child(div().child("In the last 7 days, someone replaced them without this Recovery Phrase.")).child(
                     div().text_size(ui(13.)).text_color(palette.muted).child(
-                        "If that was not you, take the account back. It gets new keys, and every other device is signed out. You then add your own devices again.",
+                        "If that was not you, take the account back. It gets new keys, and every other device is logged out. You then add your own devices again.",
                     ),
                 )
             }
@@ -308,6 +310,14 @@ impl Outliner {
             .child(body)
             .when_some(error, |body, error| body.child(div().text_size(ui(13.)).text_color(palette.danger).child(error)))
             .into_any_element()
+    }
+
+    /// The way back to the code, for someone who has another device after all.
+    fn render_back(&self, outliner: WeakEntity<Self>) -> Div {
+        let back = Button::new("sign-in-back").label("Use a Code Instead").small().ghost().disabled(self.sign_in.attempt.busy);
+        h_stack().child(back.on_click(move |_, window, cx| {
+            outliner.update(cx, |this, cx| this.show_sign_in_code(window, cx)).ok();
+        }))
     }
 
     fn render_first_screen(&self, outliner: WeakEntity<Self>, cx: &App) -> Div {
@@ -473,20 +483,20 @@ impl Outliner {
                 .update(cx, |this, cx| {
                     // The Code on Screen Is Given Up.
                     this.sign_in.attempt.give_up();
-                    this.sign_in.step = Step::Phrase;
+                    (this.sign_in.step, this.sign_in.shown) = (Step::Phrase, None);
                     this.sign_in.words.update(cx, |input, cx| input.focus(window, cx));
                     cx.notify();
                 })
                 .ok();
         });
         let code = match &form.shown {
-            Some(code) => div().py_3().flex().justify_center().font_family(mono_family()).text_size(ui(30.)).child(code.clone()),
+            Some((code, _)) => div().py_3().flex().justify_center().font_family(mono_family()).text_size(ui(30.)).child(code.clone()),
             None if form.attempt.error.is_some() => div().flex().justify_center().child(again),
             None => div().py_3().flex().justify_center().text_color(palette.muted).child("Getting a code…"),
         };
         let steps = match form.login {
             Some(_) => {
-                "They are encrypted, so a device that already has them must unlock them. Kastalia asks for this code there by itself."
+                "They are encrypted, so a device that already has them must unlock them. Type this code there. If it does not ask by itself, open Settings > Server > Add a Device."
             }
             None => {
                 "They are encrypted, so a device that already has them must unlock them. There, open Settings > Server > Add a Device and type this code."
@@ -719,9 +729,16 @@ impl Outliner {
             if !info.label.is_empty() {
                 this.sign_in.server.1 = info.label;
             }
-            this.sign_in.shown = Some(code.text());
+            let (shown, gone) = oneshot::channel();
+            this.sign_in.shown = Some((code.text(), shown));
             let device = this.device_name();
-            this.sign_in_call(async move { code.wait(&device).await }, window, cx, |this, signed_in, window, cx| {
+            let waiting = async move {
+                tokio::select! {
+                    signed_in = code.wait(&device) => signed_in,
+                    _ = gone => Ok(None),
+                }
+            };
+            this.sign_in_call(waiting, window, cx, |this, signed_in, window, cx| {
                 this.sign_in.shown = None;
                 match signed_in {
                     Some(signed_in) => this.finish_sign_in(&signed_in, Way::Code, window, cx),

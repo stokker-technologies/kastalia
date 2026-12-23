@@ -64,13 +64,13 @@ impl Outliner {
         self.add_name.update(cx, |input, cx| input.set_value("", window, cx));
         self.server.error = None;
         let outliner = cx.entity().downgrade();
-        let (body, confirm) = (outliner.clone(), outliner.clone());
+        let (body, confirm, dismiss) = (outliner.clone(), outliner.clone(), outliner.clone());
         crate::dialog::Form::new("Add Graph", move |window, cx| {
             outliner
-                .update(cx, |this, cx| {
-                    if this.add_mode == AddMode::Create {
-                        this.create_from_dialog(window, cx);
-                    }
+                .update(cx, |this, cx| match this.add_mode {
+                    AddMode::Create => this.create_from_dialog(window, cx),
+                    AddMode::Open => {}
+                    AddMode::Connect => this.server_create_graph(window, cx),
                 })
                 .ok();
         })
@@ -82,9 +82,16 @@ impl Outliner {
             let this = this.read(cx);
             match this.add_mode {
                 AddMode::Create => Some(Confirm::primary("Create Graph")),
-                // Opening Picks a Folder or File, and a Server Lists Graphs to Copy Here: Their Own Buttons Act.
-                AddMode::Open | AddMode::Connect => None,
+                // Opening Picks a Folder or File With Buttons of Its Own.
+                AddMode::Open => None,
+                AddMode::Connect => {
+                    let ready = !this.server.busy && !this.add_name.read(cx).value().trim().is_empty();
+                    this.server.session.is_some().then(|| Confirm::primary("Create on Server").enabled(ready))
+                }
             }
+        })
+        .on_dismiss(move |_, cx| {
+            dismiss.update(cx, |this, _| this.server.error = None).ok();
         })
         .keep_open()
         .open(window, cx);

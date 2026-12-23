@@ -105,9 +105,10 @@ pub fn server_transport(server: &ServerAddress) -> Result<(Transport, Uri), BoxE
         };
         return Ok((tunnel(dial, addr, &server.token)?, Uri::from_static(TUNNEL_ORIGIN)));
     }
-    let origin: Uri = server.url.trim_end_matches('/').parse()?;
+    let not_one = || format!("{} is not a server address. One looks like notes.example.com.", server.url);
+    let origin: Uri = server.url.trim_end_matches('/').parse().map_err(|_| not_one())?;
     if !matches!(origin.scheme_str(), Some("http" | "https")) || origin.authority().is_none() {
-        return Err(format!("{} is not an http(s) address", server.url).into());
+        return Err(not_one().into());
     }
     let connector = HttpsConnectorBuilder::new().with_provider_and_webpki_roots(provider())?.https_or_http().enable_http1().build();
     let client = Client::builder(TokioExecutor::new()).build(connector);

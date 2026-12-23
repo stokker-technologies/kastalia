@@ -45,7 +45,7 @@ use crate::error::{Error, Result};
 /* === Constants === */
 
 /// What a device is told whose account got new keys without it.
-const NEW_KEYS: &str = "Your account's keys were replaced on another device. Sign in again with your Recovery Phrase or a code.";
+const NEW_KEYS: &str = "Your account's keys were replaced on another device. Log in again with your Recovery Phrase or a code.";
 
 /// What a device is told whose own server offers it keys that are not the account's.
 const WRONG_KEYS: &str = "The server's keys for this account are not the ones this device knows.";

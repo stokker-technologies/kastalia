@@ -1418,10 +1418,11 @@ mod tests {
         // A Device That Logged In Is Let In Only by a Device of Its Account.
         assert!(control.begin_sign_in("request", "WDJB", LATER).unwrap());
         control.want_sign_in("request", "ana").unwrap();
-        assert!(control.is_wanted("ana").unwrap() && !control.is_wanted("again").unwrap());
+        assert_eq!(control.wanted("ana").unwrap(), ["request"]);
+        assert!(control.wanted("again").unwrap().is_empty());
         assert!(!control.ask_sign_in("WDJB", "again", "again", b"share").unwrap());
         assert!(control.ask_sign_in("WDJB", "ana", "ana", b"share").unwrap());
-        assert!(!control.is_wanted("ana").unwrap());
+        assert!(control.wanted("ana").unwrap().is_empty());
     }
 
     #[test]
