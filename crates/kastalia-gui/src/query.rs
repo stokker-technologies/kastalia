@@ -787,7 +787,7 @@ impl Outliner {
                     )
                     .into_any_element()
             }
-            Field::Created | Field::Updated | Field::Tags | Field::Kind => {
+            Field::Namespace | Field::Created | Field::Updated | Field::Tags | Field::Kind => {
                 cell.text_color(palette.muted).child(value.unwrap_or_default()).into_any_element()
             }
         }

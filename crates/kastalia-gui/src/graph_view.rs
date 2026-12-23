@@ -9,10 +9,14 @@
 
 // Graph View: every page as a circle, and lines for references, tags and namespaces, over the whole
 // main column. It is a board like the others (see `board`): the wheel zooms around the pointer, a
-// drag pans and Fit shows everything. The bar above it holds the filters, remembered per graph:
-// a filter line in the query language, namespaces, tags, journal days and pages without links. A
-// circle opens its page, and its right-click menu hides it or its namespace. The canvas paints it
-// all, so panning, zooming and hovering need no render.
+// drag pans and Fit shows everything. The bar above it holds the filters, remembered per graph: a
+// filter line in the query language for anything the graph itself names, and switches for the kinds
+// every graph has: journal days, tags and pages without links. A circle opens its page, and its
+// right-click menu hides it or its namespace by adding a term to that line.
+//
+// Hovering a circle lights the lines that lead away from it like the myelin sheath of a nerve: light
+// runs outwards line by line, thinner and fainter with each, and rests after the last. The canvas
+// paints it all, so a resting graph costs nothing.
 
 /* === Modules === */
 
@@ -22,15 +26,15 @@
 
 // Standard Library Imports
 use std::cell::Cell;
-use std::collections::BTreeSet;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 // Third Party Imports
+use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Disableable, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -43,7 +47,8 @@ use crate::page_list::Filter;
 use crate::page_menu::{page_items, plural};
 use crate::settings::GraphFilter;
 use crate::theme::{Palette, mono_family, sans_family, ui, zoom};
-use kastalia_domain::{NodeId, metadata};
+use kastalia_domain::NodeId;
+use kastalia_domain::query::{self, Field};
 
 /* === Constants === */
 
@@ -70,9 +75,33 @@ const GRAB: f32 = 5.;
 /// How many lines are stroked as one path.
 const BATCH: usize = 512;
 
+/// How many lines the light of a hovered circle travels, how long each takes, and how bright a
+/// circle is that many lines away.
+const STEPS: usize = 3;
+const HOP: Duration = Duration::from_millis(150);
+const GLOW: [f32; STEPS + 1] = [1., 0.48, 0.2, 0.09];
+
+/// The length of a sheath's pieces and of the gaps between them.
+const PIECE: f32 = 15.;
+const GAP: f32 = 7.5;
+
+/// The most pieces drawn at once: beyond them, as around a page everything links to, lines light up
+/// without a sheath.
+const MOST_PIECES: usize = 4000;
+
+/// How many brightnesses pieces are drawn in, each of them one pair of strokes.
+const SHADES: usize = 24;
+
 /* === Macros === */
 
 /* === Type Aliases === */
+
+/// A line's ends in the window.
+type Line = (Point<Pixels>, Point<Pixels>);
+
+/// A line the light runs along: where it starts from the canvas's corner, its direction, its length
+/// and the share of it that is lit.
+type LitLine = ((f32, f32), (f32, f32), f32, f32);
 
 /* === Structs === */
 
@@ -84,11 +113,28 @@ pub(crate) struct GraphBoard {
     /// The page under the pointer.
     pub hover: Rc<Cell<Option<NodeId>>>,
 
+    /// When the pointer reached that page, which the light around it runs from.
+    since: Rc<Cell<Option<Instant>>>,
+
     /// The page the left button went down on.
     pressed: Rc<Cell<Option<NodeId>>>,
 
     /// The layout's extent as last painted, to fit the view again when it changes.
     extent: Rc<Cell<(f32, f32, f32, f32)>>,
+}
+
+/// The light around the hovered circle.
+struct Light {
+    /// The hovered node's position in the layout.
+    from: usize,
+
+    /// How many lines away each node is, up to [`STEPS`].
+    away: Vec<Option<usize>>,
+
+    /// How many lines the light has travelled.
+    front: f32,
+
+    tone: Hsla,
 }
 
 /* === Enums === */
@@ -100,9 +146,10 @@ pub(crate) struct GraphBoard {
 impl GraphBoard {
     pub fn new(window: &mut Window, cx: &mut App) -> Self {
         Self {
-            filter: cx.new(|cx| InputState::new(window, cx).placeholder("Filter: #tag, not #tag, title words")),
+            filter: cx.new(|cx| InputState::new(window, cx).placeholder("Filter: #tag, not namespace: Projects, title words")),
             view: Rc::default(),
             hover: Rc::default(),
+            since: Rc::default(),
             pressed: Rc::default(),
             extent: Rc::default(),
         }
@@ -113,6 +160,23 @@ impl GraphBoard {
         let mut view = self.view.get();
         (view.fitted, view.touched) = (false, false);
         self.view.set(view);
+    }
+}
+
+impl Light {
+    /// How bright the node is: fainter with every line from the hovered one, and dark until the light
+    /// has reached it.
+    fn glow(&self, node: usize) -> f32 {
+        self.away[node].filter(|away| self.front >= *away as f32).map_or(0., |away| GLOW[away])
+    }
+
+    /// For a line between two nodes: whether the light enters it at the second, how many lines away
+    /// that end is, and how much of the line is lit.
+    fn along(&self, a: usize, b: usize) -> Option<(bool, usize, f32)> {
+        let (first, second) = (self.away[a].unwrap_or(usize::MAX), self.away[b].unwrap_or(usize::MAX));
+        let away = first.min(second);
+        let reach = if away < STEPS { (self.front - away as f32).clamp(0., 1.) } else { 0. };
+        (reach > 0.).then_some((second < first, away, reach))
     }
 }
 
@@ -158,6 +222,15 @@ impl Outliner {
                 input.set_value(line, window, cx);
             }
         });
+    }
+
+    /// Hides a page, or with [`Field::Namespace`] everything filed under it too, by a term in the
+    /// filter line, where it can be read, changed and taken out again.
+    fn hide_in_graph(&mut self, field: &Field, page: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        let title = self.workspace.read(|graph| graph.page_title(page));
+        let term = format!("not {} = {}", field.name(), query::page_value(&title));
+        self.change_graph_filter(|filter| filter.line = query::narrow(&filter.line, &term), cx);
+        self.fill_graph_filter(window, cx);
     }
 
     /// Clears every filter and shows all pages, journal days included.
@@ -247,32 +320,7 @@ impl Outliner {
         } else {
             format!("{} of {}, {}", layout.nodes.len(), plural(layout.total, "page"), plural(layout.edges.len(), "link"))
         };
-        // Top-Level Namespaces, and Deeper Ones That Were Hidden From a Circle's Menu.
-        let hierarchy = self.derived.hierarchy(&self.workspace);
-        let mut spaces: Vec<NodeId> = hierarchy.roots.iter().copied().filter(|page| !hierarchy.children_of(*page).is_empty()).collect();
-        spaces.extend(filter.namespaces.iter().filter_map(|page| NodeId::parse(page)).filter(|page| !hierarchy.roots.contains(page)));
-        let named = |pages: Vec<NodeId>, hidden: &BTreeSet<String>| -> Vec<Choice> {
-            self.workspace.read(|graph| {
-                pages
-                    .into_iter()
-                    .filter(|page| graph.node(*page).is_some())
-                    .map(|page| (page.to_string(), graph.display_title(page), !hidden.contains(&page.to_string())))
-                    .collect()
-            })
-        };
-        let spaces = named(spaces, &filter.namespaces);
-        let pages = named(filter.pages.iter().filter_map(|page| NodeId::parse(page)).collect(), &filter.pages);
-        let mut tags = self.derived.tags(&self.workspace).to_vec();
-        tags.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
-        let tags: Vec<Choice> = tags
-            .into_iter()
-            .map(|(tag, _)| {
-                let key = metadata::tag_key(&tag);
-                let shown = !filter.tags.contains(&key);
-                (key, format!("#{tag}"), shown)
-            })
-            .collect();
-        let (journals, linked_only) = (filter.journals, filter.hide_unlinked);
+        let (journals, untagged, linked_only) = (filter.journals, filter.hide_tags, filter.hide_unlinked);
         v_stack()
             .flex_none()
             .px_4()
@@ -285,16 +333,26 @@ impl Outliner {
                     .flex_wrap()
                     .gap_x_3()
                     .gap_y_2()
-                    .child(div().w(ui(280.)).child(Input::new(&self.graph_board.filter).small().cleanable(true).text_size(ui(13.))))
-                    .child(choices("graph-namespaces", "Namespaces", spaces, |filter| &mut filter.namespaces, cx))
-                    .child(choices("graph-tags", "Tags", tags, |filter| &mut filter.tags, cx))
-                    .when(!pages.is_empty(), |bar| bar.child(choices("graph-pages", "Hidden Pages", pages, |filter| &mut filter.pages, cx)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(ui(240.))
+                            .max_w(ui(560.))
+                            .child(Input::new(&self.graph_board.filter).small().cleanable(true).text_size(ui(13.))),
+                    )
                     .child(
                         Switch::new("graph-journals")
                             .label("Journals")
                             .checked(journals)
                             .small()
                             .on_click(cx.listener(|this, on: &bool, _, cx| this.change_graph_filter(|filter| filter.journals = *on, cx))),
+                    )
+                    .child(
+                        Switch::new("graph-tags")
+                            .label("Tags")
+                            .checked(!untagged)
+                            .small()
+                            .on_click(cx.listener(|this, on: &bool, _, cx| this.change_graph_filter(|filter| filter.hide_tags = !*on, cx))),
                     )
                     .child(
                         Switch::new("graph-unlinked").label("Unlinked Pages").checked(!linked_only).small().on_click(
@@ -316,13 +374,14 @@ impl Outliner {
     }
 
     /// The canvas: the lines, then the circles, then as many labels as fit without covering each
-    /// other. Hovering a circle lights it and its neighbours and dims the rest.
+    /// other. Hovering a circle lights what it leads to, up to [`STEPS`] lines away, and dims the rest.
     fn paint_graph(&self, layout: Rc<GraphLayout>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let palette = self.palette;
         let outliner = cx.entity().downgrade();
-        let (view, hover, pressed, extent) = (
+        let (view, hover, since, pressed, extent) = (
             self.graph_board.view.clone(),
             self.graph_board.hover.clone(),
+            self.graph_board.since.clone(),
             self.graph_board.pressed.clone(),
             self.graph_board.extent.clone(),
         );
@@ -343,7 +402,22 @@ impl Outliner {
                     });
                 }
                 view.set(shown);
-                let spots = Rc::new(paint(&layout, shown, hover.get(), bounds, palette, window, cx));
+                let light = hover.get().and_then(|page| {
+                    let from = layout.nodes.iter().position(|node| node.page == page)?;
+                    let travelled = since.get().map_or(Duration::MAX, |since| since.elapsed());
+                    let front = if cx.reduce_motion() { f32::MAX } else { travelled.as_secs_f32() / HOP.as_secs_f32() };
+                    Some(Light {
+                        from,
+                        away: layout.distances(from, STEPS),
+                        front,
+                        tone: colour(layout.nodes[from].kind, &palette),
+                    })
+                });
+                // Frames Follow Each Other Only While the Light Still Travels.
+                if light.as_ref().is_some_and(|light| light.front < STEPS as f32) {
+                    window.request_animation_frame();
+                }
+                let spots = Rc::new(paint(&layout, shown, light.as_ref(), bounds, palette, window, cx));
                 board::pointer_pans(window, &hitbox, &view, true);
                 board::on_scroll(window, hitbox.clone(), view.clone(), bounds.origin, outliner.clone());
                 if hover.get().is_some() && view.get().pan.is_none() {
@@ -357,6 +431,7 @@ impl Outliner {
                     }
                     let found = if over.is_hovered(window) { spot_at(&spots, event.position) } else { None };
                     if moved.replace(found) != found {
+                        since.set(Some(Instant::now()));
                         window.refresh();
                     }
                 });
@@ -396,45 +471,6 @@ impl Outliner {
 
 /* === Private Functions === */
 
-/// One entry of a filter menu: what the settings keep for it, its name, and whether it is shown.
-type Choice = (String, String, bool);
-
-/// A menu of what the graph shows, each entry checked while it is shown; a click hides it or shows
-/// it again. `hidden` is the set the settings keep the hidden ones in.
-fn choices(
-    id: &'static str, name: &'static str, entries: Vec<Choice>, hidden: fn(&mut GraphFilter) -> &mut BTreeSet<String>,
-    cx: &mut Context<Outliner>,
-) -> impl IntoElement + use<> {
-    let outliner = cx.entity().downgrade();
-    let shown = entries.iter().filter(|(_, _, shown)| *shown).count();
-    let label = if shown == entries.len() { name.to_owned() } else { format!("{name} ({shown} of {})", entries.len()) };
-    Button::new(id).label(label).small().outline().dropdown_caret(true).disabled(entries.is_empty()).dropdown_menu_with_anchor(
-        Anchor::TopLeft,
-        move |menu, _, _| {
-            let menu = menu.scrollable(true).max_h(px(420.));
-            let all = outliner.clone();
-            let menu = menu
-                .item(PopupMenuItem::new("Show All").disabled(shown == entries.len()).on_click(move |_, _, cx| {
-                    all.update(cx, |this, cx| this.change_graph_filter(|filter| hidden(filter).clear(), cx)).ok();
-                }))
-                .separator();
-            entries.iter().fold(menu, |menu, (key, title, shown)| {
-                let (outliner, key) = (outliner.clone(), key.clone());
-                menu.item(PopupMenuItem::new(title.clone()).checked(*shown).on_click(move |_, _, cx| {
-                    let key = key.clone();
-                    let toggle = move |filter: &mut GraphFilter| {
-                        let hidden = hidden(filter);
-                        if !hidden.remove(&key) {
-                            hidden.insert(key);
-                        }
-                    };
-                    outliner.update(cx, |this, cx| this.change_graph_filter(toggle, cx)).ok();
-                }))
-            })
-        },
-    )
-}
-
 /// The right-click menu: for a circle, hiding it or its namespace and then its page menu; for the
 /// space between, the view.
 fn graph_menu(menu: PopupMenu, page: Option<NodeId>, outliner: &WeakEntity<Outliner>, cx: &mut Context<PopupMenu>) -> PopupMenu {
@@ -456,14 +492,14 @@ fn graph_menu(menu: PopupMenu, page: Option<NodeId>, outliner: &WeakEntity<Outli
         })
     });
     let hide = outliner.clone();
-    let menu = menu.item(PopupMenuItem::new("Hide From Graph View").on_click(move |_, _, cx| {
-        hide.update(cx, |this, cx| this.change_graph_filter(|filter| _ = filter.pages.insert(page.to_string()), cx)).ok();
+    let menu = menu.item(PopupMenuItem::new("Hide From Graph View").on_click(move |_, window, cx| {
+        hide.update(cx, |this, cx| this.hide_in_graph(&Field::Page, page, window, cx)).ok();
     }));
     let menu = match space {
         Some((space, title)) => {
             let hide = outliner.clone();
-            menu.item(PopupMenuItem::new(format!("Hide Namespace “{title}”")).on_click(move |_, _, cx| {
-                hide.update(cx, |this, cx| this.change_graph_filter(|filter| _ = filter.namespaces.insert(space.to_string()), cx)).ok();
+            menu.item(PopupMenuItem::new(format!("Hide Namespace “{title}”")).on_click(move |_, window, cx| {
+                hide.update(cx, |this, cx| this.hide_in_graph(&Field::Namespace, space, window, cx)).ok();
             }))
         }
         None => menu,
@@ -503,10 +539,22 @@ fn cut(label: &str) -> SharedString {
     format!("{}…", label.chars().take(LABEL_CHARS - 1).collect::<String>().trim_end()).into()
 }
 
+/// The pieces of the sheath around a line `length` long, lit from its start up to `reach` of it and
+/// fading from the glow `from` to the glow `to`: where each starts and ends, and its glow.
+fn sheath(length: f32, (from, to): (f32, f32), reach: f32) -> impl Iterator<Item = (f32, f32, f32)> {
+    let count = ((length + GAP) / (PIECE + GAP)).round().max(1.);
+    let unit = length / count;
+    (0..count as usize).map_while(move |piece| {
+        let piece = piece as f32;
+        let (start, end) = (piece * unit + GAP / 2., ((piece + 1.) * unit - GAP / 2.).min(length * reach));
+        (end > start).then_some((start, end, from + (to - from) * (piece + 0.5) / count))
+    })
+}
+
 /// Paints `layout` at `view` over `bounds`, and returns where each page can be hit: labels, then the
 /// circles above them.
 fn paint(
-    layout: &GraphLayout, view: View, hover: Option<NodeId>, bounds: Bounds<Pixels>, palette: Palette, window: &mut Window, cx: &mut App,
+    layout: &GraphLayout, view: View, light: Option<&Light>, bounds: Bounds<Pixels>, palette: Palette, window: &mut Window, cx: &mut App,
 ) -> Vec<(Bounds<Pixels>, NodeId)> {
     let (width, height) = (bounds.size.width.as_f32(), bounds.size.height.as_f32());
     // Places From the Canvas's Corner, and Each Circle's Radius.
@@ -516,14 +564,12 @@ fn paint(
         .map(|node| (view.offset.0 + node.at.0 * view.zoom, view.offset.1 + node.at.1 * view.zoom, radius(node.degree, view.zoom)))
         .collect();
     let to_window = |x: f32, y: f32| bounds.origin + point(px(x), px(y));
-    let hovered = hover.and_then(|page| layout.nodes.iter().position(|node| node.page == page));
-    let mut lit = vec![hovered.is_none(); layout.nodes.len()];
-    let (mut quiet, mut bright) = (Vec::new(), Vec::new());
+    let hovered = light.map(|light| light.from);
+    let glow = |node: usize| light.map_or(1., |light| light.glow(node));
+    let mut lines = Vec::new();
+    // Lit Lines by How Far They Are: Their Lit Start, Direction, Length and Lit Share.
+    let mut lit: [Vec<LitLine>; STEPS] = Default::default();
     for &(a, b) in &layout.edges {
-        let touches = hovered.is_some_and(|node| node == a || node == b);
-        if touches {
-            (lit[a], lit[b]) = (true, true);
-        }
         let (from, to) = (places[a], places[b]);
         let (dx, dy) = (to.0 - from.0, to.1 - from.1);
         let length = dx.hypot(dy);
@@ -534,17 +580,18 @@ fn paint(
             continue;
         }
         let unit = (dx / length, dy / length);
-        let line = (to_window(from.0 + unit.0 * start, from.1 + unit.1 * start), to_window(to.0 - unit.0 * end, to.1 - unit.1 * end));
-        if touches { bright.push(line) } else { quiet.push(line) }
-    }
-    if let Some(node) = hovered {
-        lit[node] = true;
+        let ends = ((from.0 + unit.0 * start, from.1 + unit.1 * start), (to.0 - unit.0 * end, to.1 - unit.1 * end));
+        lines.push((to_window(ends.0.0, ends.0.1), to_window(ends.1.0, ends.1.1)));
+        if let Some((turned, away, reach)) = light.and_then(|light| light.along(a, b)) {
+            let (start_at, unit) = if turned { (ends.1, (-unit.0, -unit.1)) } else { (ends.0, unit) };
+            lit[away].push((start_at, unit, length - start - end, reach));
+        }
     }
     let mut spots = Vec::new();
     window.with_content_mask(Some(ContentMask { bounds }), |window| {
-        stroke(window, &quiet, 1., palette.faint.opacity(if hovered.is_some() { 0.2 } else { 0.6 }));
-        if let Some(node) = hovered {
-            stroke(window, &bright, 1.5, colour(layout.nodes[node].kind, &palette).opacity(0.9));
+        stroke(window, &lines, 1., LineCap::Butt, palette.faint.opacity(if light.is_some() { 0.2 } else { 0.6 }));
+        if let Some(light) = light {
+            paint_light(&lit, light.tone, bounds, window);
         }
         let inside = |(x, y, r): (f32, f32, f32)| x + r >= 0. && y + r >= 0. && x - r <= width && y - r <= height;
         let mut circles = Vec::new();
@@ -555,21 +602,28 @@ fn paint(
             }
             let (x, y, r) = place;
             let circle = |r: f32| Bounds::new(to_window(x - r, y - r), size(px(2. * r), px(2. * r)));
-            if hovered == Some(index) {
-                window.paint_quad(fill(circle(r + 2.), palette.ink).corner_radii(px(r + 2.)));
+            let mut disc = |r: f32, tint: Hsla| window.paint_quad(fill(circle(r), tint).corner_radii(px(r)));
+            let bright = glow(index);
+            if let Some(light) = light.filter(|_| bright > 0.) {
+                disc(r + 6. * bright + 2., light.tone.opacity(0.22 * bright));
+                disc(r + 1.5, palette.ground);
             }
-            let tint = colour(node.kind, &palette).opacity(if lit[index] { 1. } else { 0.25 });
-            window.paint_quad(fill(circle(r), tint).corner_radii(px(r)));
+            if hovered == Some(index) {
+                disc(r + 2., palette.ink);
+            }
+            disc(r, colour(node.kind, &palette).opacity(0.28 + 0.72 * (bright * 1.5).min(1.)));
             circles.push((circle(r + GRAB), node.page));
         }
-        // The Hovered Circle's Label Goes First, Then Its Neighbours', Then Those With Most Lines.
-        let first = hovered.into_iter();
-        let near = layout.order.iter().copied().filter(|&node| hovered.is_some() && lit[node] && hovered != Some(node));
-        let rest = layout.order.iter().copied().filter(|&node| hovered.is_none() || !lit[node]);
+        // The Hovered Circle's Label Goes First, Then the Nearest Ones, Then Those With Most Lines. All
+        // Find Their Places Before the Light Arrives, So None Moves as It Passes.
+        let mut order = layout.order.clone();
+        if let Some(light) = light {
+            order.sort_by_key(|&node| light.away[node].unwrap_or(usize::MAX));
+        }
         let scale = zoom(cx);
         let (text, line) = (LABEL_SIZE * scale, LABEL_LINE * scale);
         let mut taken: Vec<(f32, f32, f32, f32)> = Vec::new();
-        for index in first.chain(near).chain(rest) {
+        for index in order {
             if taken.len() >= MOST_LABELS {
                 break;
             }
@@ -593,14 +647,16 @@ fn paint(
             if !whole && !clear(place(label.chars().count() as f32 * text * 0.4), &taken) {
                 continue;
             }
-            let ink = if whole || (hovered.is_some() && lit[index]) { palette.ink } else { palette.muted };
+            // The Hovered Page and Its Neighbours Read in Ink, Pages Further Away Fainter.
+            let bright = glow(index);
+            let ink = if light.is_some() && bright >= GLOW[1] { palette.ink } else { palette.muted };
             let run = TextRun {
                 len: label.len(),
                 font: Font {
                     weight: if whole { FontWeight::MEDIUM } else { FontWeight::NORMAL },
                     ..font(sans_family())
                 },
-                color: if lit[index] { ink } else { ink.opacity(0.3) },
+                color: ink.opacity(0.3 + 0.7 * (bright * 1.6).min(1.)),
                 background_color: None,
                 underline: None,
                 strikethrough: None,
@@ -622,10 +678,47 @@ fn paint(
     spots
 }
 
+/// Paints the light along `lit` lines: a thin core each, and the pieces of the sheath around it,
+/// wider and stronger the brighter they are. The nearest lines get theirs first.
+fn paint_light(lit: &[Vec<LitLine>; STEPS], tone: Hsla, bounds: Bounds<Pixels>, window: &mut Window) {
+    let mut shades: Vec<Vec<Line>> = vec![Vec::new(); SHADES + 1];
+    let mut pieces = 0;
+    let seen = bounds.dilate(px(PIECE));
+    for (away, lines) in lit.iter().enumerate() {
+        let glow = (GLOW[away], GLOW[away + 1]);
+        let mut cores = Vec::with_capacity(lines.len());
+        for &((x, y), unit, length, reach) in lines {
+            let at = |along: f32| bounds.origin + point(px(x + unit.0 * along), px(y + unit.1 * along));
+            cores.push((at(0.), at(length * reach)));
+            for (start, end, glow) in sheath(length, glow, reach) {
+                if pieces >= MOST_PIECES {
+                    break;
+                }
+                let piece = (at(start), at(end));
+                if seen.contains(&piece.0) {
+                    shades[((glow * SHADES as f32).round() as usize).clamp(1, SHADES)].push(piece);
+                    pieces += 1;
+                }
+            }
+        }
+        stroke(window, &cores, 1.2, LineCap::Butt, tone.opacity(0.25 + 0.6 * glow.0));
+    }
+    for (rim, strength) in [(4., 0.26), (0., 0.62)] {
+        for (shade, pieces) in shades.iter().enumerate() {
+            let glow = shade as f32 / SHADES as f32;
+            stroke(window, pieces, 2.5 + 5.5 * glow + rim, LineCap::Round, tone.opacity(strength * glow));
+        }
+    }
+}
+
 /// Strokes `lines` in one colour, many to a path.
-fn stroke(window: &mut Window, lines: &[(Point<Pixels>, Point<Pixels>)], width: f32, tint: Hsla) {
+fn stroke(window: &mut Window, lines: &[Line], width: f32, line_cap: LineCap, tint: Hsla) {
     for batch in lines.chunks(BATCH) {
-        let mut path = PathBuilder::stroke(px(width));
+        let mut path = PathBuilder::stroke(px(width)).with_style(PathStyle::Stroke(StrokeOptions {
+            line_width: width,
+            line_cap,
+            ..StrokeOptions::default()
+        }));
         for (from, to) in batch {
             path.move_to(*from);
             path.line_to(*to);
@@ -671,9 +764,13 @@ mod tests {
         assert_eq!(shown(cx), 2, "the namespace and its page, without today's journal");
         outliner.update(cx, |this, cx| this.change_graph_filter(|filter| filter.journals = true, cx));
         assert_eq!(shown(cx), 3);
+        // Hiding Adds a Term to the Line, Where It Shows and Can Be Taken Out.
+        let line = |cx: &mut TestAppContext| outliner.read_with(cx, |this, cx| this.graph_board.filter.read(cx).value().to_string());
         let parent = outliner.read_with(cx, |this, _| this.workspace.read(|graph| graph.page_parent(page).unwrap()));
-        outliner.update(cx, |this, cx| this.change_graph_filter(|filter| _ = filter.namespaces.insert(parent.to_string()), cx));
-        assert_eq!(shown(cx), 1);
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.hide_in_graph(&Field::Page, page, window, cx)));
+        assert_eq!((shown(cx), line(cx).as_str()), (2, "not page = [[Projects/Acme]]"));
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.hide_in_graph(&Field::Namespace, parent, window, cx)));
+        assert_eq!((shown(cx), line(cx).as_str()), (1, "not page = [[Projects/Acme]] not namespace = [[Projects]]"));
         // The Filter Line Is Kept Too, and Comes Back With the View.
         act(window, cx, |window, cx| {
             outliner.update(cx, |this, cx| {
@@ -695,6 +792,32 @@ mod tests {
         act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.show_whole_graph(window, cx)));
         assert_eq!(shown(cx), 3);
         outliner.read_with(cx, |this, cx| assert_eq!(this.graph_board.filter.read(cx).value().as_ref(), ""));
+    }
+
+    #[::core::prelude::v1::test]
+    fn light_runs_outwards_and_fades() {
+        // A Chain of Four Lines, Hovered at Its Start, With the Light Halfway Along the Second.
+        let light = Light {
+            from: 0,
+            away: vec![Some(0), Some(1), Some(2), Some(3), None],
+            front: 1.5,
+            tone: Hsla::default(),
+        };
+        assert_eq!([0, 1, 2, 3, 4].map(|node| light.glow(node)), [1., GLOW[1], 0., 0., 0.]);
+        assert_eq!(light.along(0, 1), Some((false, 0, 1.)));
+        assert_eq!(light.along(2, 1), Some((true, 1, 0.5)), "light enters at the nearer end");
+        assert_eq!(light.along(2, 3), None);
+        let rested = Light { front: f32::MAX, ..light };
+        assert_eq!(rested.glow(3), GLOW[3]);
+        assert_eq!(rested.along(3, 4), None, "the last step lights no further line");
+
+        let whole: Vec<_> = sheath(220., (1., 0.5), 1.).collect();
+        assert_eq!(whole.len(), 10);
+        assert!(whole.windows(2).all(|pair| pair[0].1 < pair[1].0 && pair[0].2 > pair[1].2), "{whole:?}");
+        assert!(whole[0].0 > 0. && whole[9].1 < 220.);
+        let half: Vec<_> = sheath(220., (1., 0.5), 0.5).collect();
+        assert!(half.len() == 5 && half[4].1 <= 110., "{half:?}");
+        assert_eq!(sheath(4., (1., 0.5), 1.).count(), 0, "a line shorter than a gap has none");
     }
 
     #[gpui_kit::test]

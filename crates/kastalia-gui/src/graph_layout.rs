@@ -114,10 +114,9 @@ impl GraphLayout {
         let pages = graph.pages();
         let total = pages.len();
         let tags: HashSet<String> = graph.tags().into_iter().map(|(title, _)| normalize(&title)).collect();
-        let hidden = hidden_pages(graph, filter);
         let mut shown: Vec<(NodeId, Kind)> = pages
             .iter()
-            .filter(|page| !hidden.contains(page) && narrowed.is_none_or(|narrowed| narrowed.contains(page)))
+            .filter(|page| narrowed.is_none_or(|narrowed| narrowed.contains(page)))
             .filter_map(|page| {
                 let node = graph.node(*page)?;
                 let title = normalize(&graph.page_title(*page));
@@ -126,10 +125,12 @@ impl GraphLayout {
                     None if tags.contains(&title) => Kind::Tag,
                     None => Kind::Page,
                 };
-                let tagged = !filter.tags.is_empty()
-                    && (filter.tags.contains(&title)
-                        || metadata::tags(node).iter().any(|tag| filter.tags.contains(&metadata::tag_key(tag))));
-                (!tagged && (filter.journals || kind != Kind::Journal)).then_some((*page, kind))
+                let wanted = match kind {
+                    Kind::Journal => filter.journals,
+                    Kind::Tag => !filter.hide_tags,
+                    Kind::Page => true,
+                };
+                wanted.then_some((*page, kind))
             })
             .collect();
         let mut edges = links(graph, &shown);
@@ -167,6 +168,22 @@ impl GraphLayout {
         Self { nodes, edges, order, total }
     }
 
+    /// How many lines away from the node at `from` each node is, up to `most`; `None` beyond that.
+    pub fn distances(&self, from: usize, most: usize) -> Vec<Option<usize>> {
+        let mut away = vec![None; self.nodes.len()];
+        away[from] = Some(0);
+        for step in 0..most {
+            for &(a, b) in &self.edges {
+                if away[a] == Some(step) && away[b].is_none() {
+                    away[b] = Some(step + 1);
+                } else if away[b] == Some(step) && away[a].is_none() {
+                    away[a] = Some(step + 1);
+                }
+            }
+        }
+        away
+    }
+
     /// The rectangle (left, top, right, bottom) the pages sit in, in layout units.
     pub fn extent(&self) -> (f32, f32, f32, f32) {
         if self.nodes.is_empty() {
@@ -179,17 +196,6 @@ impl GraphLayout {
 }
 
 /* === Public Functions === */
-
-/// The pages hidden one by one or with the namespace they are filed under.
-pub fn hidden_pages(graph: &Graph, filter: &GraphFilter) -> HashSet<NodeId> {
-    let mut hidden: HashSet<NodeId> = filter.pages.iter().filter_map(|page| NodeId::parse(page)).collect();
-    let spaces: Vec<NodeId> = filter.namespaces.iter().filter_map(|page| NodeId::parse(page)).collect();
-    if !spaces.is_empty() {
-        hidden.extend(graph.pages_under(&spaces));
-        hidden.extend(spaces);
-    }
-    hidden
-}
 
 /* === Private Functions === */
 
@@ -402,39 +408,52 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn filters_hide_namespaces_pages_tags_and_unlinked_pages() {
+    fn filters_hide_tags_unlinked_pages_and_what_the_line_leaves_out() {
         let (mut graph, [rust, gpui, layout, _, alone]) = sample();
-        let hide = |filter: GraphFilter, graph: &Graph| shown(&GraphLayout::compute(graph, &filter, None));
-        let only = |page: NodeId| std::collections::BTreeSet::from([page.to_string()]);
-        let filter = GraphFilter {
-            namespaces: only(gpui),
-            ..GraphFilter::default()
-        };
-        assert_eq!(hide(filter, &graph), HashSet::from([rust, alone]), "a namespace goes with the pages under it");
-        let filter = GraphFilter {
-            pages: only(gpui),
-            ..GraphFilter::default()
-        };
-        assert_eq!(hide(filter, &graph), HashSet::from([rust, layout, alone]), "a page goes alone");
-        let filter = GraphFilter {
+        let unlinked = GraphFilter {
             hide_unlinked: true,
             ..GraphFilter::default()
         };
-        let placed = GraphLayout::compute(&graph, &filter, None);
+        let placed = GraphLayout::compute(&graph, &unlinked, None);
         assert_eq!(shown(&placed), HashSet::from([rust, gpui, layout]));
         for &(a, b) in &placed.edges {
             assert!(placed.nodes[a].page == gpui || placed.nodes[b].page == gpui, "the lines follow their pages");
         }
-        if let Some(edit) = metadata::set_tags(&graph, rust, &["tool".to_owned()]) {
+        // The Page Named by a Tag in Use Is a Tag.
+        if let Some(edit) = metadata::set_tags(&graph, rust, &["alone".to_owned()]) {
             Edit::from(edit).commit_to(&mut graph).unwrap();
         }
-        let filter = GraphFilter {
-            tags: ["tool".to_owned()].into(),
+        let placed = GraphLayout::compute(&graph, &GraphFilter::default(), None);
+        assert_eq!(placed.nodes.iter().find(|node| node.page == alone).unwrap().kind, Kind::Tag);
+        let tags = GraphFilter {
+            hide_tags: true,
             ..GraphFilter::default()
         };
-        assert_eq!(hide(filter, &graph), HashSet::from([gpui, layout, alone]));
+        assert_eq!(shown(&GraphLayout::compute(&graph, &tags, None)), HashSet::from([rust, gpui, layout]));
         let narrowed = HashSet::from([rust]);
-        assert_eq!(GraphLayout::compute(&graph, &GraphFilter::default(), Some(&narrowed)).nodes.len(), 1);
+        assert_eq!(shown(&GraphLayout::compute(&graph, &GraphFilter::default(), Some(&narrowed))), narrowed);
+    }
+
+    #[::core::prelude::v1::test]
+    fn distances_count_lines_up_to_the_most() {
+        let layout = GraphLayout {
+            nodes: vec![
+                Node {
+                    page: NodeId::generate(),
+                    kind: Kind::Page,
+                    label: "".into(),
+                    title: "".into(),
+                    at: (0., 0.),
+                    degree: 0,
+                };
+                6
+            ],
+            // A Chain 3-1-0-2-4 With a Shortcut From 3 to 0, and 5 Alone.
+            edges: vec![(0, 1), (0, 2), (0, 3), (1, 3), (2, 4)],
+            ..GraphLayout::default()
+        };
+        assert_eq!(layout.distances(3, 3), [Some(1), Some(1), Some(2), Some(0), Some(3), None]);
+        assert_eq!(layout.distances(3, 2), [Some(1), Some(1), Some(2), Some(0), None, None]);
     }
 
     #[::core::prelude::v1::test]

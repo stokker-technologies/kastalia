@@ -198,6 +198,10 @@ pub struct GraphFilter {
     /// Whether journal days are shown; off at first, since they link to nearly everything.
     pub journals: bool,
 
+    /// Whether the pages tags stand for are left out.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hide_tags: bool,
+
     /// Whether pages without a line to another shown page are left out.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub hide_unlinked: bool,
@@ -205,18 +209,6 @@ pub struct GraphFilter {
     /// The filter line, in the query language.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub line: String,
-
-    /// Pages hidden together with every page filed under them, by identifier.
-    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
-    pub namespaces: BTreeSet<String>,
-
-    /// Pages hidden on their own, by identifier.
-    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
-    pub pages: BTreeSet<String>,
-
-    /// Tags hidden together with the pages that carry them, as compared.
-    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
-    pub tags: BTreeSet<String>,
 }
 
 /// A graph's `[translate]` entry: `from` is empty to detect the language.

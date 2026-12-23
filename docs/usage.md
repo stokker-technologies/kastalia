@@ -58,9 +58,13 @@ Every page is a circle, and lines join pages that link to each other, a page and
 and the page it is filed under. Scroll to zoom, drag to move and press Fit to see everything. Click a
 circle to open its page, or `Shift`-click to open it in the right sidebar.
 
-The bar above narrows the graph: a filter line as in All Pages, menus that hide namespaces and tags,
-and switches for journal days (off at first) and pages without links. Right-click a circle to hide the
-page or its namespace. Each graph remembers its filters on this device.
+Hover a circle and its lines light up like nerves, fainter with each step, up to three steps away.
+
+The filter line above narrows the graph as in All Pages: `#book`, `not #archived`,
+`namespace: Projects`, `rating >= 4` or words from titles. The switches show or hide what every graph
+has: journal days (off at first), tags and pages without links. Right-click a circle to hide the page
+or its namespace, which adds a term such as `not namespace = [[Projects]]` to the line; take it out to
+show them again. Each graph remembers its filters on this device.
 
 ## Recordings
 

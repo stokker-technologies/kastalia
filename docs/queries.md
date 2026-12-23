@@ -30,7 +30,9 @@ limit 50
 | `sort field [asc\|desc], …` | Orders rows; priorities and statuses sort by rank, numbers numerically, empty values last |
 | `limit n` | Shows at most `n` rows |
 
-Fields are `title`, `page`, `created`, `updated`, `tags`, `kind` and any property key. Values are
+Fields are `title`, `page`, `namespace`, `created`, `updated`, `tags`, `kind` and any property key.
+`namespace = [[Projects]]` holds for that page and everything filed under it at any depth, and for
+blocks by their page; `namespace` alone holds for pages filed under another. Values are
 words, quoted text, numbers, `[[Page]]`, `#tag`, `this` (the page the block is on), dates
 (`2026-12-24`) and relative dates: `today`, `today+7d`, `today-2w`, `this-week`, `next-month`,
 `last-year`, and ranges such as `deadline in this-week`. Words compare ignoring case. Keywords are
