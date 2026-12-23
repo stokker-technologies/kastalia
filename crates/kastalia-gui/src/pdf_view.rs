@@ -44,7 +44,7 @@ use crate::components::{ToolButton, h_stack, reader_find, reader_toolbar, v_stac
 use crate::menu::{DecreaseTextSize, IncreaseTextSize, ResetTextSize};
 use crate::theme::{Palette, ui};
 use kastalia_domain::highlight::{self, Anchor, Color};
-use kastalia_domain::{File, NodeId};
+use kastalia_domain::{File, NodeId, file_block};
 use kastalia_pdf::{Document, Info, Match, PageText, Point as PdfPoint, Quad, Raster, Window as Area};
 
 /* === Constants === */
@@ -1518,7 +1518,11 @@ impl Outliner {
     pub(crate) fn open_highlight(&mut self, highlight: NodeId, window: &mut Window, cx: &mut Context<Self>) {
         let found = self.workspace.read(|graph| {
             let (anchor, _, source) = graph.node(highlight).and_then(highlight::of)?;
-            let file = graph.node(source).and_then(kastalia_domain::file_block::file_of).cloned()?;
+            // The File May Have Moved to Another Block Since, With the Text It Stands In.
+            let source = file_block::holder(graph, anchor.hash.trim_start_matches("sha256:"), source).unwrap_or(source);
+            let files = graph.node(source).map(file_block::files)?;
+            let marked = files.iter().find(|file| same_file(&anchor.hash, &file.hash));
+            let file = marked.or_else(|| files.iter().find(|file| readable(file))).cloned()?;
             Some((anchor, source, file))
         });
         let Some((anchor, source, file)) = found else {
@@ -1549,12 +1553,11 @@ impl Outliner {
 
     /// Adds a highlight of `color` at `anchor` to the book page of the file block `block`.
     pub(crate) fn add_highlight(&mut self, block: NodeId, name: &str, anchor: Anchor, color: Color, cx: &mut Context<Self>) {
-        let current =
-            self.workspace.read(|graph| graph.node(block).and_then(kastalia_domain::file_block::file_of).map(|file| file.hash.clone()));
-        if !current.is_some_and(|hash| same_file(&anchor.hash, &hash)) {
+        let holder = self.workspace.read(|graph| file_block::holder(graph, anchor.hash.trim_start_matches("sha256:"), block));
+        let Some(block) = holder else {
             self.inform("The file has changed since it was opened; open it again to highlight it.");
             return cx.notify();
-        }
+        };
         let made = self.workspace.read(|graph| highlight::add(graph, block, name, anchor, color));
         if let Some((edit, _)) = self.report(made.map_err(Into::into)) {
             let applied = self.workspace.apply(edit);

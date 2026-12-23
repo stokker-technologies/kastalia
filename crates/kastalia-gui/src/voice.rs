@@ -1157,7 +1157,7 @@ impl Outliner {
             && self.workspace.read(|graph| {
                 graph
                     .node(target.block)
-                    .is_some_and(|node| node.content == target.content && kastalia_domain::file_block::file_of(node).is_none())
+                    .is_some_and(|node| node.content == target.content && !kastalia_domain::file_block::is_file_block(&node.content))
             });
         if !unchanged {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -1192,7 +1192,10 @@ impl Outliner {
         let name = clip_key(&speech, services.synthesizer.provider(), format).file_name(format);
         let existing = self.workspace.read(|graph| {
             let mut nodes = graph.pages().into_iter().flat_map(|page| graph.subtree(page));
-            nodes.find_map(|id| graph.node(id)?.files.iter().find(|file| file.name == name).map(|file| file.hash.clone()))
+            nodes.find_map(|id| {
+                let files = graph.node(id).map(kastalia_domain::file_block::files)?;
+                files.into_iter().find(|file| file.name == name).map(|file| file.hash)
+            })
         });
         let blobs = self.workspace.blob_store();
         self.commit_text(window, cx);
@@ -1708,9 +1711,9 @@ impl Outliner {
             std::iter::once(block)
                 .chain(node.children.iter().copied())
                 .filter_map(|id| graph.node(id))
-                .flat_map(|node| node.files.iter())
-                .find(|file| crate::media::audio(file))
-                .map(|file| (file.name.clone(), file.hash.clone()))
+                .flat_map(kastalia_domain::file_block::files)
+                .find(crate::media::audio)
+                .map(|file| (file.name, file.hash))
         });
         let Some(clip) = clip else {
             self.inform("This block has no audio. Attach a recording to it, or use Dictate.");
@@ -2373,7 +2376,8 @@ fn title_case(word: &str) -> String {
 }
 
 fn has_clip(graph: &Graph, node: &kastalia_domain::Node) -> bool {
-    node.files.iter().any(is_clip) || node.children.iter().any(|id| graph.node(*id).is_some_and(|child| child.files.iter().any(is_clip)))
+    let clip = |node| kastalia_domain::file_block::files(node).iter().any(is_clip);
+    clip(node) || node.children.iter().any(|id| graph.node(*id).is_some_and(clip))
 }
 
 /// Whether `file` is a clip Text to Speech or Fill Missing Audio made.

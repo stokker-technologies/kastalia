@@ -278,7 +278,7 @@ fn first_highlight_and_book_page_share_one_history_step() {
     let page = workspace.page("Library").unwrap();
     let bytes = b"%PDF-1.7";
     let source = workspace.add_files(page, &[("Paper.pdf".into(), bytes.to_vec())]).unwrap()[0];
-    let file = workspace.read(|graph| graph.node(source).unwrap().files[0].clone());
+    let file = workspace.read(|graph| kastalia_domain::file_block::file_of(graph.node(source).unwrap()).unwrap());
     assert_eq!(workspace.file_bytes(&file).unwrap(), bytes);
     let anchor = Anchor {
         format: highlight::Format::Pdf,

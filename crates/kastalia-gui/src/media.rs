@@ -135,6 +135,13 @@ impl EventEmitter<Refresh> for MediaPlayer {}
 
 /* === Implementations === */
 
+impl Track {
+    /// Whether this is the recording `other` is, in the same block.
+    fn is(&self, other: &Self) -> bool {
+        self.block == other.block && self.file.hash == other.file.hash
+    }
+}
+
 impl MediaPlayer {
     pub(crate) fn new(settings: Playback, path: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
         let positions = Positions::shared(path, settings.remember_positions, cx);
@@ -305,7 +312,7 @@ impl MediaPlayer {
 
     fn toggle(&mut self, track: Track, owner: WeakEntity<Outliner>, cx: &mut Context<Self>) {
         self.preview = None;
-        if let Some(loaded) = self.loaded.as_mut().filter(|l| l.track.block == track.block && l.state != State::Failed) {
+        if let Some(loaded) = self.loaded.as_mut().filter(|l| l.track.is(&track) && l.state != State::Failed) {
             if matches!(loaded.state, State::Playing | State::Opening) {
                 loaded.player.pause();
                 loaded.state = State::Paused;
@@ -320,7 +327,7 @@ impl MediaPlayer {
                 self.tick(cx);
             }
         } else {
-            let retry = self.loaded.as_ref().filter(|l| l.track.block == track.block).map(|l| l.player.position());
+            let retry = self.loaded.as_ref().filter(|l| l.track.is(&track)).map(|l| l.player.position());
             self.start(track, retry, owner, cx);
         }
         cx.emit(Refresh(None));
@@ -442,7 +449,7 @@ impl Outliner {
         use recording::Binding;
 
         let source = self.workspace.read(|graph| match recording::bind(graph, block, target) {
-            Binding::Recording(id) => graph.node(id).and_then(file_block::file_of).map(|file| (id, file.clone())).ok_or(UNAVAILABLE),
+            Binding::Recording(id) => graph.node(id).and_then(recording::recording_of).map(|file| (id, file)).ok_or(UNAVAILABLE),
             Binding::NoRecording => Err("There is no recording before this timestamp on the page."),
             Binding::MissingTarget => Err("The block this timestamp names was deleted or is not in this graph."),
             Binding::NotRecording => Err("The block this timestamp names holds no recording."),
@@ -469,7 +476,7 @@ impl Outliner {
             let at = Duration::from_millis(millis);
             let at = p.duration(&track.file).map_or(at, |end| at.min(end));
             p.preview = None;
-            if let Some(loaded) = p.loaded.as_mut().filter(|l| l.track.block == track.block && l.state != State::Failed) {
+            if let Some(loaded) = p.loaded.as_mut().filter(|l| l.track.is(&track) && l.state != State::Failed) {
                 loaded.player.seek(at);
                 if matches!(loaded.state, State::Paused | State::Ended) {
                     loaded.player.play();
@@ -531,9 +538,7 @@ impl Outliner {
             let valid = self.workspace.read(|graph| {
                 graph
                     .node(track.block)
-                    .filter(|n| recording::is_recording(n))
-                    .and_then(file_block::file_of)
-                    .is_some_and(|file| audio(file) && file.hash == track.file.hash)
+                    .is_some_and(|node| file_block::files(node).iter().any(|file| audio(file) && file.hash == track.file.hash))
             });
             if !valid {
                 self.media.update(cx, |p, cx| p.close(cx));
@@ -571,8 +576,9 @@ impl Outliner {
         }
     }
 
-    pub(crate) fn audio_tile(&self, block: NodeId, file: File, caption: AnyElement, cx: &mut Context<Self>) -> AnyElement {
-        let Ok(path) = self.workspace.blobs().local_path(&file.hash) else { return caption };
+    /// The player of the recording `file` in `block`, shown under the block's text.
+    pub(crate) fn audio_tile(&self, block: NodeId, file: File, cx: &mut Context<Self>) -> AnyElement {
+        let Ok(path) = self.workspace.blobs().local_path(&file.hash) else { return div().into_any_element() };
         let palette = self.palette;
         v_stack()
             .id(("audio", key(block)))
@@ -581,7 +587,6 @@ impl Outliner {
             .when(self.media.read(cx).reveal.get() && self.media.read(cx).loaded.as_ref().is_some_and(|l| l.track.block == block), |row| {
                 row.child(crate::find::reveal_marker(self.media.read(cx).reveal.clone(), self.main_scroll.clone()))
             })
-            .group("file")
             .my_2()
             .w_full()
             .max_w(ui(860.))
@@ -596,7 +601,6 @@ impl Outliner {
                 track: Some(Track { block, file, path }),
                 palette,
             }))
-            .child(caption)
             .into_any_element()
     }
 
@@ -687,7 +691,7 @@ impl Render for Controls {
         let jump = owner.clone();
         let player = self.mount.player.clone();
         let model = player.read(cx);
-        let state = model.loaded.as_ref().filter(|l| l.track.block == block).map(|l| l.state);
+        let state = model.loaded.as_ref().filter(|l| l.track.is(&track)).map(|l| l.state);
         let playing = matches!(state, Some(State::Opening | State::Playing));
         let failed = state == Some(State::Failed);
         let position = model.position(&track.file);
@@ -942,7 +946,7 @@ fn codec_problem(file: &File, codec: &str) -> Problem {
         .detail(format!("This system cannot decode {}.", file.name))
         .step(step)
         .step("Convert the recording to WAV or MP3 and drop it in again.")
-        .fix(Fix::OpenFile)
+        .fix(Fix::OpenFile(file.hash.clone()))
 }
 
 fn damaged(file: &File) -> Problem {
@@ -950,7 +954,7 @@ fn damaged(file: &File) -> Problem {
         .detail(format!("{} contains no readable audio.", file.name))
         .step("Open the file in another app to check the sound.")
         .step("Export the audio again and drop the new file here.")
-        .fix(Fix::OpenFile)
+        .fix(Fix::OpenFile(file.hash.clone()))
 }
 
 fn unreadable(file: &File) -> Problem {
@@ -958,7 +962,7 @@ fn unreadable(file: &File) -> Problem {
         .detail(file.name.clone())
         .step("Check that you have permission to read the file.")
         .step("Drop a readable copy into the outline.")
-        .fix(Fix::OpenFile)
+        .fix(Fix::OpenFile(file.hash.clone()))
 }
 
 /* === Tests === */
@@ -981,7 +985,7 @@ mod tests {
         Caret, Route,
         tests::{act, click_timestamp, open, secondary},
     };
-    use kastalia_domain::{File, InsertBlock, NodeId, markup};
+    use kastalia_domain::{File, InsertBlock, NodeId, file_block, markup};
     use kastalia_media::Format;
 
     /// The test stream records commands and never touches the system output.
@@ -1069,7 +1073,7 @@ mod tests {
                     ],
                 )
                 .unwrap();
-            let file = this.workspace.read(|g| g.node(blocks[1]).unwrap().files[0].clone());
+            let file = this.workspace.read(|g| file_block::file_of(g.node(blocks[1]).unwrap()).unwrap());
             cx.notify();
             (parent, blocks, file, this.media.clone())
         });
@@ -1527,7 +1531,7 @@ mod tests {
                     ],
                 )
                 .unwrap();
-            let bad = this.workspace.read(|g| g.node(blocks[0]).unwrap().files[0].clone());
+            let bad = this.workspace.read(|g| file_block::file_of(g.node(blocks[0]).unwrap()).unwrap());
             let rows = blocks.iter().map(|id| (*id, 0)).collect();
             this.render_rows(rows, &[], cx);
             let player = this.media.read(cx);
@@ -1684,7 +1688,7 @@ mod tests {
             let card = problem(&file, &error);
             assert_eq!(card.title.as_ref(), title);
             assert!(!card.steps.is_empty());
-            assert_eq!(card.fixes, vec![crate::problem::Fix::OpenFile]);
+            assert_eq!(card.fixes, vec![crate::problem::Fix::OpenFile(file.hash.clone())]);
         }
     }
 }

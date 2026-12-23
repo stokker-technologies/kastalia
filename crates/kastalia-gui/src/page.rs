@@ -19,15 +19,17 @@
 /* === Imports === */
 
 // Standard Library Imports
-
-// Third Party Imports
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::Instant;
 
+// Third Party Imports
 use gpui_kit::component::Icon;
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu as _};
+use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -35,9 +37,12 @@ use gpui_kit::*;
 // Local Imports
 use crate::agents::Identity;
 use crate::app::{Caret, JOURNAL_DAYS, Outliner, Route, key};
-use crate::components::{BlockRow, Card, Disclosure, INDENT, TEXT_OFFSET, ToolButton, crumb_separator, h_stack, icon, label, v_stack};
+use crate::components::{
+    BlockRow, Card, Disclosure, INDENT, TEXT_GAP, TEXT_OFFSET, ToolButton, crumb_separator, h_stack, icon, label, v_stack,
+};
 use crate::dragdrop::{DraggedBlocks, drop_line};
 use crate::fenced::Fenced;
+use crate::files::Holder;
 use crate::math::Shown;
 use crate::page_list::tag_pill;
 use crate::page_menu::plural;
@@ -45,9 +50,10 @@ use crate::page_settings::{Field, Section};
 use crate::problem::Problem;
 use crate::text::{self, Body, Hit, Rendered, Segment};
 use crate::theme::{LINE_HEIGHT, TEXT_SIZE, line_px, sans_family, serif_family, text_px, ui, zoom};
+use kastalia_domain::NodeId;
+use kastalia_domain::file_block::{self, InlineFile};
 use kastalia_domain::markup::{self, PrefixKind};
 use kastalia_domain::metadata;
-use kastalia_domain::{File, NodeId};
 
 /* === Constants === */
 
@@ -68,11 +74,28 @@ pub(crate) const EDITOR_INSET_Y: f32 = 8.;
 
 /* === Structs === */
 
+/// One word of a block laid out word by word, exactly as wide as its glyphs. Text elements round their
+/// width up to a whole pixel, which would add up along a line and shift it when editing starts.
+#[derive(IntoElement)]
+struct Word {
+    run: Div,
+    text: SharedString,
+    runs: Vec<TextRun>,
+    size: Pixels,
+}
+
 /* === Enums === */
 
 /* === Traits === */
 
 /* === Implementations === */
+
+impl RenderOnce for Word {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let width = window.text_system().shape_line(self.text, self.size, &self.runs, None).width;
+        self.run.mr(width - width.ceil())
+    }
+}
 
 impl Outliner {
     pub(crate) fn render_main(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -566,14 +589,16 @@ impl Outliner {
         // Markup Is Laid Out Inside the Read, So the Text Is Never Copied Out of the Graph.
         let shown = self.workspace.read(|graph| {
             let node = graph.node(id)?;
+            // Files Kept Beside the Text by an Older Version or the Graph Service Show in It All the Same.
+            let content = file_block::text(node);
             // A Fenced Block Is Drawn as Its Diagram or Code; Any Other as Its Markup, with Formulas
             // Typeset Only While the Block Is Not Being Edited; the Editor Shows Their Source.
-            let scale = crate::format::heading_scale(&node.content);
-            let rendered = (!editing).then(|| match AtRest::of(&node.content) {
+            let scale = crate::format::heading_scale(&content);
+            let rendered = (!editing).then(|| match AtRest::of(&content) {
                 Some(special) => Err(special),
                 None => Ok((
                     text::body(
-                        &node.content,
+                        &content,
                         &self.palette,
                         &self.math,
                         &self.snippets,
@@ -581,7 +606,7 @@ impl Outliner {
                         &text::resolver(graph, self.workspace.index(), &self.typst.project),
                     ),
                     scale,
-                    crate::format::is_heading(&node.content),
+                    crate::format::is_heading(&content),
                 )),
             });
             // A Numbered Item Counts the Numbered Items Right Before It Among Its Siblings.
@@ -607,9 +632,10 @@ impl Outliner {
                 && node.files.is_empty()
                 && node.properties.is_empty();
             let template = node.properties.get(kastalia_domain::template::TEMPLATE).map(|name| name.value.clone());
-            // A File Block's Own File Is Its Body; Any Other File Rows Show Under It.
-            let own = kastalia_domain::file_block::source(&node.content);
-            let files: Vec<File> = node.files.iter().filter(|file| Some(file.hash.as_str()) != own).cloned().collect();
+            // The Pictures and Players of the Files in the Text Show Under It; File Rows the Text Cannot
+            // Take Show There as Cards Too.
+            let held: Vec<InlineFile> = file_block::spans(&content).into_iter().map(|(_, held)| held).collect();
+            let files = file_block::loose(node);
             let document = graph.in_document(id);
             // A Callout Shows Its Body in a Panel of Its Kind's Colour; the Editor Shows the Call.
             let callout = markup::callout(&node.content).map(|callout| (callout.kind, callout.title));
@@ -617,6 +643,7 @@ impl Outliner {
                 rendered,
                 !node.children.is_empty(),
                 node.collapsed,
+                held,
                 files,
                 spacer,
                 graph.task(id),
@@ -627,18 +654,24 @@ impl Outliner {
                 callout,
             ))
         });
-        let Some((rendered, parent, collapsed, files, spacer, task, template, number, scale, document, callout)) = shown else {
+        let Some((rendered, parent, collapsed, held, files, spacer, task, template, number, scale, document, callout)) = shown else {
             return div().into_any_element();
         };
         // While Edited, the Block Takes the Size of the Text Typed, So a New Heading Grows at Once.
         let scale = if editing { crate::format::heading_scale(&self.editor.read(cx).value()) } else { scale };
+        // The Pictures Follow the Text Being Typed Too, So One Goes the Moment Its File Does.
+        let held = match editing && self.coding.is_none() {
+            true => file_block::spans(&self.editor.read(cx).value()).into_iter().map(|(_, held)| held).collect(),
+            false => held,
+        };
+        let figures = self.render_figures(Holder::Text(id), host, &held, cx);
         // Snippets the Block Was Missing Are Asked for Now, Off the UI Thread.
         self.snippets.start(cx);
         // Find Matches Are Painted on the Rendered Text, and the Current One Is Scrolled To.
         let marks = self.find_marks(id, cx);
         let rendered = rendered.map(|rendered| rendered.map(|(body, scale, heading)| (body.mark(&marks), scale, heading)));
         let reveals = self.find_reveals(id, cx);
-        let problems = self.block_problems(id, &rendered, cx);
+        let problems = self.block_problems(&rendered, cx);
         let text = match rendered {
             Some(Ok((rendered, scale, heading))) => {
                 let text = self.render_text(id, rendered, scale, heading, cx).into_any_element();
@@ -647,7 +680,7 @@ impl Outliner {
                     None => text,
                 }
             }
-            Some(Err(AtRest::Fenced(fenced))) => self.render_fenced(id, host, fenced, cx),
+            Some(Err(AtRest::Fenced(fenced))) => self.render_fenced(id, fenced, cx),
             Some(Err(AtRest::Embed(embed))) => self.render_embed(id, embed, hosts, cx),
             Some(Err(AtRest::Layout((kind, tracks)))) => self.render_layout_head(id, kind, tracks, cx),
             None => {
@@ -769,6 +802,7 @@ impl Outliner {
             .child(text)
             .when_some(badge, |body, badge| body.child(badge))
             .when_some(logbook, |body, logbook| body.child(div().pl(px(22.)).child(logbook)))
+            .children(figures)
             .when(!files.is_empty(), |body| body.child(self.render_files(id, host, files, cx)))
             .when(!problems.is_empty(), |body| body.child(self.render_problems(id, problems, cx)))
             .when_some(referrers, |body, referrers| body.child(referrers));
@@ -825,7 +859,7 @@ impl Outliner {
 
     /// What keeps a block at rest from showing as written, each shown as an error card under it.
     /// A block being edited shows none: its editor and preview say what is wrong as it is typed.
-    fn block_problems(&self, id: NodeId, rendered: &Option<Result<(Body, f32, bool), AtRest>>, cx: &mut Context<Self>) -> Vec<Problem> {
+    fn block_problems(&self, rendered: &Option<Result<(Body, f32, bool), AtRest>>, cx: &mut Context<Self>) -> Vec<Problem> {
         let mut problems = Vec::new();
         match rendered {
             Some(Ok((Body::Segments(segments), _, _))) => {
@@ -839,15 +873,20 @@ impl Outliner {
                 if !messages.is_empty() {
                     problems.push(Problem::formulas(&messages));
                 }
+                for segment in segments {
+                    if let Segment::File { file, .. } = segment {
+                        problems.extend(self.file_problem(Some(&file.file), cx));
+                    }
+                }
             }
             Some(Err(AtRest::Fenced(Fenced::Diagram(source)))) => {
                 if let crate::diagram::State::Failed(message) = self.diagrams.state(source, cx) {
                     problems.push(Problem::diagram(message));
                 }
             }
-            Some(Err(AtRest::Fenced(Fenced::File))) => {
-                let file = self.workspace.read(|graph| graph.node(id).and_then(kastalia_domain::file_block::file_of).cloned());
-                problems.extend(self.file_problem(file.as_ref(), cx));
+            // A `file` Fence That Names No File Shows as Written.
+            Some(Err(AtRest::Fenced(Fenced::Code { language, .. }))) if language == file_block::LANGUAGE => {
+                problems.extend(self.file_problem(None, cx));
             }
             Some(Err(AtRest::Fenced(Fenced::Drawing(body)))) => {
                 let inked = self.inks.get(body);
@@ -869,12 +908,24 @@ impl Outliner {
             (crate::format::heading_scale(&value), crate::format::is_heading(&value))
         };
         self.mark_calls(cx);
+        // The Editor Asks for the Card of Each File in Its Text by the Call That Writes It.
+        let cards: HashMap<SharedString, InlineFile> = {
+            let value = self.editor.read(cx).value();
+            let spans = file_block::spans(&value);
+            spans.into_iter().map(|(range, held)| (value[range].to_owned().into(), held)).collect()
+        };
+        let outliner = cx.entity().downgrade();
+        let opened: Rc<HashMap<SharedString, InlineFile>> = Rc::new(cards);
+        let (drawn, drawer, clicked) = (opened.clone(), outliner.clone(), outliner.clone());
         let editor = self.editor.clone();
         div()
             .id("block-editor")
             .key_context("BlockEditor")
             .w_full()
             .on_action(cx.listener(Self::fix_spelling))
+            .on_action(cx.listener(Self::on_file_command))
+            // A Press Is on No File Until the File's Card Says So.
+            .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, _| this.pressed_file = None))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| this.hover_call(event.position, window, cx)))
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if !*hovered {
@@ -892,7 +943,29 @@ impl Outliner {
                         .p_0()
                         .text_size(text_px(cx) * scale)
                         .line_height(line_px(cx) * scale)
-                        .context_menu(move |menu, _, cx| crate::spelling::context_menu(menu, &editor, cx)),
+                        .token(move |token, _, cx| {
+                            let card = drawn.get(token.token().text()).zip(drawer.upgrade());
+                            card.map(|(held, outliner)| {
+                                outliner.update(cx, |this, cx| {
+                                    this.render_token(held, token.line_height(), token.available_width(), token.is_selected(), cx)
+                                })
+                            })
+                            .unwrap_or_else(|| div().child(token.token().label().clone()).into_any_element())
+                        })
+                        .on_token_click(move |event, window, cx| {
+                            let Some(held) = opened.get(event.token().text()) else { return };
+                            outliner
+                                .update(cx, |this, cx| {
+                                    if let Some(block) = this.editing {
+                                        this.open_held(block, &held.file, window, cx);
+                                    }
+                                })
+                                .ok();
+                        })
+                        .context_menu(move |menu, _, cx| {
+                            let on_file = clicked.upgrade().and_then(|outliner| outliner.read(cx).editor_file_menu(NativeMenu::new()));
+                            on_file.unwrap_or_else(|| crate::spelling::context_menu(menu, &editor, cx))
+                        }),
                 ),
             )
     }
@@ -916,18 +989,76 @@ impl Outliner {
                 let (ascent, descent) = (system.ascent(font_id, px(size)), system.descent(font_id, px(size)));
                 // Line Layout Centres Ascent Plus Descent in the Line; Some Platforms Report Descent as Negative.
                 let below = (line - f32::from(ascent) - f32::from(descent).abs()) / 2. + f32::from(descent).abs();
-                row.flex().flex_wrap().items_end().children(segments.into_iter().enumerate().map(|(index, segment)| {
-                    match segment {
-                        Segment::Text(rendered) => self.render_run(id, rendered, false, cx).into_any_element(),
+                row.flex().flex_wrap().items_end().children(segments.into_iter().enumerate().flat_map(|(index, segment)| {
+                    // A Row of No Height Sends What Follows a Line's End to the Next Line.
+                    let ends = matches!(segment, Segment::LineEnd { more: true, .. });
+                    let shown = match segment {
+                        Segment::File { file, opens } => div()
+                            .relative()
+                            .h(px(line))
+                            .max_w_full()
+                            .flex()
+                            .items_center()
+                            .child(self.render_file(index, Holder::Text(id), &file, px(line), cx))
+                            // The Room Left of a Card That Opens Its Line Puts the Caret Before It.
+                            .when_some(opens, |card, caret| {
+                                card.child(
+                                    div()
+                                        .id(("line-start", index))
+                                        .test_support()
+                                        .absolute()
+                                        .top_0()
+                                        .left(px(-TEXT_GAP))
+                                        .w(px(TEXT_GAP))
+                                        .h_full()
+                                        .on_mouse_down(MouseButton::Left, self.edit_at(id, caret, cx)),
+                                )
+                            })
+                            .into_any_element(),
+                        // The Room After a Line Puts the Caret at Its End, and the Next Line Starts Below.
+                        Segment::LineEnd { caret, blank, .. } => div()
+                            .id(("line-end", index))
+                            .test_support()
+                            .flex_1()
+                            .min_w_0()
+                            .when(blank, |end| end.h(px(line)))
+                            .when(!blank, |end| end.self_stretch())
+                            .on_mouse_down(MouseButton::Left, self.edit_at(id, caret, cx))
+                            .into_any_element(),
+                        Segment::Text(rendered) => {
+                            let (text, runs) = (rendered.text.clone().into(), rendered.runs.clone());
+                            let run = self.render_run(id, rendered, false, cx);
+                            Word { run, text, runs, size: px(size) }.into_any_element()
+                        }
                         Segment::Formula { shown, caret } => self.render_formula(id, index, shown, caret, below, cx).into_any_element(),
                         Segment::Failed { source, message } => div()
                             .id(("failed", index))
                             .child(self.render_run(id, source, false, cx))
                             .tooltip(move |window, cx| Tooltip::new(message.clone()).build(window, cx))
                             .into_any_element(),
-                    }
+                    };
+                    std::iter::once(shown).chain(ends.then(|| div().w_full().into_any_element()))
                 }))
             }
+        }
+    }
+
+    /// A press that puts the caret at byte `caret` of a block; with Shift it selects blocks up to it.
+    fn edit_at(
+        &self, id: NodeId, caret: usize, cx: &mut Context<Self>,
+    ) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static + use<> {
+        let outliner = cx.entity().downgrade();
+        move |event, window, cx| {
+            outliner
+                .update(cx, |this, cx| {
+                    cx.stop_propagation();
+                    this.close_preview(cx);
+                    match event.modifiers.shift {
+                        true => this.select_to(id, window, cx),
+                        false => this.edit(id, Caret::At(caret), window, cx),
+                    }
+                })
+                .ok();
         }
     }
 

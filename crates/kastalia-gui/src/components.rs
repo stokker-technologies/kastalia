@@ -37,7 +37,7 @@ use crate::theme::{Palette, line_px, mono_family, serif_family, ui};
 pub const INDENT: f32 = 26.;
 const ARROW: f32 = 16.;
 const BULLET: f32 = 18.;
-const TEXT_GAP: f32 = 4.;
+pub const TEXT_GAP: f32 = 4.;
 
 /// Where a block's text starts, past its arrow and bullet.
 pub const TEXT_OFFSET: f32 = ARROW + BULLET + TEXT_GAP;

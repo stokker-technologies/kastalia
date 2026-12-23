@@ -161,7 +161,7 @@ impl Outliner {
     /// drawing, or the one block being edited or selected.
     pub(crate) fn export_current_figure(&mut self, format: FigureFormat, window: &mut Window, cx: &mut Context<Self>) {
         match self.figure_target() {
-            Some(block) => self.export_figure(block, format, window, cx),
+            Some(block) => self.export_figure(block, None, format, window, cx),
             None => {
                 self.inform("Select a drawing, diagram or annotated image to export it.");
                 cx.notify();
@@ -173,13 +173,16 @@ impl Outliner {
     #[cfg(test)]
     pub(crate) fn save_current_figure(&mut self, format: FigureFormat, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let block = self.figure_target().expect("a figure to export");
-        let figure = self.read_figure(block).expect("a drawn figure");
+        let figure = self.read_figure(block, None).expect("a drawn figure");
         self.save_figure(figure, format, path, window, cx);
     }
 
-    /// Asks where to save the drawing or diagram `block` as `format`, then saves it there.
-    pub(crate) fn export_figure(&mut self, block: NodeId, format: FigureFormat, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(figure) = self.read_figure(block) else {
+    /// Asks where to save the drawing or diagram `block`, or its annotated image `image`, as `format`,
+    /// then saves it there.
+    pub(crate) fn export_figure(
+        &mut self, block: NodeId, image: Option<&str>, format: FigureFormat, window: &mut Window, cx: &mut Context<Self>,
+    ) {
+        let Some(figure) = self.read_figure(block, image) else {
             self.status = Some("The diagram is not drawn yet.".into());
             return cx.notify();
         };
@@ -208,19 +211,18 @@ impl Outliner {
             self.editing,
             (selected.len() == 1).then(|| selected[0]),
         ];
-        candidates.into_iter().flatten().find(|&block| self.figure_body(block).is_some())
+        candidates.into_iter().flatten().find(|&block| self.figure_body(block, None).is_some())
     }
 
-    /// The figure of the drawing or diagram `block`; `None` when it is neither, or a diagram not
-    /// drawn yet.
-    fn read_figure(&self, block: NodeId) -> Option<Figure> {
-        let (language, body) = self.figure_body(block)?;
+    /// The figure of the drawing or diagram `block`, or its annotated image `image`; `None` when it is
+    /// none of them, or a diagram not drawn yet.
+    fn read_figure(&self, block: NodeId, image: Option<&str>) -> Option<Figure> {
+        let (language, body, hash) = self.figure_body(block, image)?;
         if language == D2 {
             return Some(Figure::Diagram(self.diagrams.ready(&body)?.svg));
         }
         let blobs = self.workspace.blobs();
-        if language == file_block::LANGUAGE {
-            let hash = self.workspace.read(|graph| graph.node(block).and_then(file_block::file_of).map(|file| file.hash.clone()))?;
+        if let Some(hash) = hash {
             let bytes = blobs.get(&hash).ok()?;
             let annotations = Drawing::overlay(&body)?;
             return Some(Figure::Image(annotations.over(&hash), HashMap::from([(hash, bytes)]), annotations.paper()));
@@ -230,16 +232,21 @@ impl Outliner {
         Some(Figure::Drawing(drawing, pictures))
     }
 
-    /// The language and body of `block` when it is a drawing or a diagram, or the annotations of an
-    /// annotated image.
-    fn figure_body(&self, block: NodeId) -> Option<(String, String)> {
+    /// The language and body of `block` when it is a drawing or a diagram, or the annotations and the
+    /// hash of its annotated image `image`, the first one when `None`.
+    fn figure_body(&self, block: NodeId, image: Option<&str>) -> Option<(String, String, Option<String>)> {
         self.workspace.read(|graph| {
-            let content = &graph.node(block)?.content;
-            if let Some(annotations) = file_block::annotations(content) {
-                return Some((file_block::LANGUAGE.to_owned(), annotations));
+            let node = graph.node(block)?;
+            let annotated = file_block::spans(&file_block::text(node))
+                .into_iter()
+                .map(|(_, held)| held)
+                .filter(|held| image.is_none_or(|image| image == held.file.hash))
+                .find_map(|held| Some((held.drawing?, held.file.hash)));
+            if let Some((annotations, hash)) = annotated {
+                return Some((file_block::LANGUAGE.to_owned(), annotations, Some(hash)));
             }
-            let fence = fence(content)?;
-            [D2, kastalia_ink::LANGUAGE].contains(&fence.language).then(|| (fence.language.to_owned(), fence.body.to_owned()))
+            let fence = fence(&node.content)?;
+            [D2, kastalia_ink::LANGUAGE].contains(&fence.language).then(|| (fence.language.to_owned(), fence.body.to_owned(), None))
         })
     }
 
@@ -301,7 +308,7 @@ impl Outliner {
             "export-figure",
             "download",
             "Export",
-            move |menu, _, _| figure_menu(menu, block, outliner.clone()),
+            move |menu, _, _| figure_menu(menu, block, None, outliner.clone()),
             cx,
         )
     }
@@ -309,12 +316,12 @@ impl Outliner {
 
 /* === Public Functions === */
 
-/// Adds the export commands for the figure `block` to `menu`.
-pub fn figure_menu(mut menu: PopupMenu, block: NodeId, outliner: WeakEntity<Outliner>) -> PopupMenu {
+/// Adds the export commands for the figure `block`, or its annotated image `image`, to `menu`.
+pub fn figure_menu(mut menu: PopupMenu, block: NodeId, image: Option<String>, outliner: WeakEntity<Outliner>) -> PopupMenu {
     for format in FigureFormat::ALL {
-        let outliner = outliner.clone();
+        let (outliner, image) = (outliner.clone(), image.clone());
         menu = menu.item(PopupMenuItem::new(format.title()).on_click(move |_, window, cx| {
-            outliner.update(cx, |this, cx| this.export_figure(block, format, window, cx)).ok();
+            outliner.update(cx, |this, cx| this.export_figure(block, image.as_deref(), format, window, cx)).ok();
         }));
     }
     menu

@@ -32,6 +32,7 @@ use gpui_kit::*;
 use crate::math::{Math, Shown};
 use crate::snippet::{self, Snippets};
 use crate::theme::{Palette, mono_family, sans_family};
+use kastalia_domain::file_block::InlineFile;
 use kastalia_domain::markup::{Color, Inline, InlineKind, PrefixKind, ReferenceKind, Script, Target, parse, script};
 use kastalia_domain::{Graph, Index, NodeId};
 use kastalia_typst::Project;
@@ -90,14 +91,15 @@ struct Piece {
     lead: usize,
 }
 
-/// A block's rendered text: one run, or words and formulas when it has formulas that typeset.
+/// A block's rendered text: one run, or words, formulas and files when it has any of the last two.
 #[derive(Clone, Debug)]
 pub enum Body {
     Text(Rendered),
     Segments(Vec<Segment>),
 }
 
-/// One piece of a block with formulas: a word with its trailing space, or a typeset formula or snippet.
+/// One piece of a block with formulas or files: a word with its trailing space, a typeset formula or
+/// snippet, a file, or the end of a line.
 #[derive(Clone, Debug)]
 pub enum Segment {
     Text(Rendered),
@@ -112,6 +114,26 @@ pub enum Segment {
     Failed {
         source: Rendered,
         message: String,
+    },
+
+    /// A file, shown as its card.
+    File {
+        file: Box<InlineFile>,
+
+        /// Where the caret goes for a click left of the card, when it opens its line.
+        opens: Option<usize>,
+    },
+
+    /// Where a line of the text ends.
+    LineEnd {
+        /// Where the caret lands when the room after the line is clicked.
+        caret: usize,
+
+        /// Whether nothing stands on the line, so it keeps its height by itself.
+        blank: bool,
+
+        /// Whether another line follows.
+        more: bool,
     },
 }
 
@@ -224,6 +246,8 @@ impl Rendered {
                 InlineKind::Typst => (palette.muted, Some(palette.plate), None),
                 // A Template Variable Reads as Code Waiting to Be Filled In.
                 InlineKind::Variable(_) => (palette.accent, Some(palette.plate), None),
+                // A File Is Drawn as Its Card; Where Only Text Fits, Its Name Stands for It.
+                InlineKind::File(_) => (palette.ink, None, None),
                 InlineKind::Plain if style.raw => (palette.ink, Some(palette.plate), None),
                 InlineKind::Plain if style.math => (palette.accent, None, None),
                 InlineKind::Plain => (palette.ink, None, None),
@@ -367,6 +391,14 @@ impl Rendered {
         words
     }
 
+    /// The source byte the displayed byte `display` was written at.
+    fn source_at(&self, display: usize) -> usize {
+        self.pieces
+            .iter()
+            .find(|piece| piece.display.contains(&display))
+            .map_or(0, |piece| (piece.source.start + piece.lead + display - piece.display.start).min(piece.source.end))
+    }
+
     /// What lies under a displayed byte offset: a reference, or the matching caret in the source.
     pub fn hit(&self, display: usize) -> Hit {
         let Some(piece) = self.pieces.iter().find(|piece| piece.display.contains(&display)).or(self.pieces.last()) else {
@@ -447,17 +479,23 @@ pub fn body(source: &str, palette: &Palette, math: &Math, snippets: &Snippets, s
     }
 }
 
-/// The words, formulas and snippets of a block with at least one formula that typesets or one
-/// snippet, or `None` when the block is plain text and renders as one run.
+/// The words, formulas, snippets and files of a block with at least one formula that typesets, one
+/// snippet or one file, or `None` when the block is plain text and renders as one run.
 pub fn segments(source: &str, palette: &Palette, math: &Math, snippets: &Snippets, scale: f32, resolve: Resolve) -> Option<Vec<Segment>> {
     let inlines = parse(source);
-    if !inlines.iter().any(|inline| inline.style.math || inline.kind == InlineKind::Typst) {
+    if !inlines.iter().any(|inline| inline.style.math || matches!(inline.kind, InlineKind::Typst | InlineKind::File(_))) {
         return None;
     }
     let mut segments = Vec::new();
     let mut pending: Vec<Inline> = Vec::new();
     let mut typeset = false;
     for inline in inlines {
+        if let InlineKind::File(file) = inline.kind {
+            typeset = true;
+            flush(&mut pending, palette, resolve, &mut segments);
+            segments.push(Segment::File { file, opens: Some(inline.source.start) });
+            continue;
+        }
         // A Snippet Runs Typst Code, So Only the Sandboxed Worker Typesets It.
         if let Some(snippet) = snippet::source(&inline) {
             typeset = true;
@@ -496,10 +534,9 @@ pub fn segments(source: &str, palette: &Palette, math: &Math, snippets: &Snippet
         .collect();
     let mut keep = keep.into_iter();
     segments.retain(|_| keep.next().unwrap_or(true));
-    typeset.then_some(segments)
+    typeset.then(|| lines(segments, source.len()))
 }
 
-/// The element painting `rendered`, or an empty line that keeps the block's height.
 /// A key for a rendered run, to tell runs apart between frames.
 pub fn fingerprint(rendered: &Rendered) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -508,6 +545,7 @@ pub fn fingerprint(rendered: &Rendered) -> u64 {
     hasher.finish()
 }
 
+/// The element painting `rendered`, or an empty line that keeps the block's height.
 pub fn element(rendered: &Rendered) -> StyledText {
     if rendered.text.is_empty() {
         return StyledText::new(" ");
@@ -528,7 +566,6 @@ fn highlight(color: Color, palette: &Palette) -> Hsla {
     if palette.dark { shown.opacity(0.45) } else { shown }
 }
 
-/// Moves the pending text runs into `segments`, one word each.
 /// `runs` with the displayed bytes in `range` on `color`, splitting the runs it cuts.
 fn paint(runs: &[TextRun], range: Range<usize>, color: Hsla) -> Vec<TextRun> {
     let mut out = Vec::with_capacity(runs.len() + 2);
@@ -551,6 +588,44 @@ fn paint(runs: &[TextRun], range: Range<usize>, color: Hsla) -> Vec<TextRun> {
     out
 }
 
+/// `segments` with the line breaks in their words as [`Segment::LineEnd`]s, and one for the last line,
+/// which ends at byte `end` of the source.
+fn lines(segments: Vec<Segment>, end: usize) -> Vec<Segment> {
+    let mut out = Vec::with_capacity(segments.len() + 1);
+    let mut blank = true;
+    for mut segment in segments {
+        if let Segment::File { opens, .. } = &mut segment {
+            *opens = opens.filter(|_| blank);
+        }
+        let Segment::Text(word) = segment else {
+            blank = false;
+            out.push(segment);
+            continue;
+        };
+        let mut start = 0;
+        for (at, _) in word.text.match_indices('\n') {
+            if start < at {
+                out.push(Segment::Text(word.slice(start..at)));
+                blank = false;
+            }
+            out.push(Segment::LineEnd {
+                caret: word.source_at(at),
+                blank,
+                more: true,
+            });
+            blank = true;
+            start = at + 1;
+        }
+        if start < word.text.len() {
+            out.push(Segment::Text(word.slice(start..word.text.len())));
+            blank = false;
+        }
+    }
+    out.push(Segment::LineEnd { caret: end, blank, more: false });
+    out
+}
+
+/// Moves the pending text runs into `segments`, one word each.
 fn flush(pending: &mut Vec<Inline>, palette: &Palette, resolve: Resolve, segments: &mut Vec<Segment>) {
     if pending.is_empty() {
         return;
@@ -701,7 +776,8 @@ mod tests {
         assert!(segments("no math here", &palette, &math, &snippets, 1., &|_, _| None).is_none());
         assert!(segments("broken $frac(1$ only", &palette, &math, &snippets, 1., &|_, _| None).is_none());
         let segments = segments("so $a^2$ holds", &palette, &math, &snippets, 1., &|_, _| None).unwrap();
-        assert_eq!(segments.len(), 4);
+        assert_eq!(segments.len(), 5);
+        assert!(matches!(&segments[4], Segment::LineEnd { caret: 14, blank: false, more: false }));
         assert!(matches!(&segments[0], Segment::Text(word) if word.text == "so "));
         assert!(matches!(&segments[1], Segment::Formula { caret: 4, .. }));
         assert!(matches!(&segments[2], Segment::Text(word) if word.text == " "));
@@ -714,11 +790,37 @@ mod tests {
         let segments = segments("so $ x^2 $ ends", &Palette::light(), &math, &no_worker(), 1., &|_, _| None).unwrap();
         let texts: Vec<_> = segments
             .iter()
-            .map(|segment| match segment {
-                Segment::Text(word) => word.text.as_str(),
-                Segment::Formula { .. } | Segment::Failed { .. } => "$",
+            .filter_map(|segment| match segment {
+                Segment::Text(word) => Some(word.text.as_str()),
+                Segment::LineEnd { .. } => None,
+                _ => Some("$"),
             })
             .collect();
         assert_eq!(texts, ["so ", "$", "ends"]);
+    }
+
+    #[::core::prelude::v1::test]
+    fn files_stand_among_the_words_of_their_line() {
+        let file = InlineFile::new(kastalia_domain::File {
+            hash: "a".repeat(64),
+            name: "plan.pdf".into(),
+            size: 12,
+            ..Default::default()
+        });
+        let call = file.markup();
+        let source = format!("The plan\n\n{call} {call} here");
+        let segments = segments(&source, &Palette::light(), &Math::new(), &no_worker(), 1., &|_, _| None).unwrap();
+        let shown: Vec<String> = segments
+            .iter()
+            .map(|segment| match segment {
+                Segment::Text(word) => word.text.clone(),
+                Segment::File { file, opens } => format!("{}{}", file.file.name, if opens.is_some() { "<" } else { "" }),
+                Segment::LineEnd { caret, blank, more } => format!("|{caret} {blank} {more}"),
+                _ => unreachable!("no formulas"),
+            })
+            .collect();
+        let end = format!("|{} false false", source.len());
+        assert_eq!(shown, ["The ", "plan", "|8 false true", "|9 true true", "plan.pdf<", " ", "plan.pdf", " ", "here", end.as_str()]);
+        assert_eq!(Rendered::new(&call, &Palette::light(), &|_, _| None).text, "plan.pdf", "a reference shows its name");
     }
 }

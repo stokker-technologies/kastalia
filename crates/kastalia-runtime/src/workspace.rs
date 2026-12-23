@@ -326,6 +326,7 @@ impl Workspace {
         // Text From Before Kastalia's Markup Was Plain Typst Is Converted Once, Whoever Opens It. A
         // Graph That Cannot Be Converted Still Opens, and the Next Open Tries Again.
         let _ = workspace.upgrade_markup();
+        let _ = workspace.upgrade_files();
         workspace.source_keys = workspace.opening_source_keys(path, user);
         let _ = workspace.upgrade_block_refs();
         Ok(workspace)
@@ -913,6 +914,38 @@ impl Workspace {
         Ok(changed)
     }
 
+    /// Converts a graph whose files are blocks of their own or rows beside a block's text, as
+    /// Kastalia kept them before files were inline, once: each is written in its block's text (see
+    /// [`kastalia_domain::file_block`]). The bytes stay where they are. A backup of the graph's file
+    /// is taken first, and the change is one edit of the [`UPKEEP`] principal, so no undo takes it
+    /// back. Returns whether anything changed.
+    pub fn upgrade_files(&mut self) -> Result<bool> {
+        if !self.store.legacy_files()? {
+            return Ok(false);
+        }
+        let edit = self.read(kastalia_domain::file_block::inline_all);
+        let changed = edit.is_some();
+        if let Some(edit) = edit {
+            if let Some(path) = &self.path {
+                kastalia_storage::backup::take(path, &kastalia_storage::backup::folder_for(path))?;
+            }
+            self.apply_as(UPKEEP, edit)?;
+        }
+        self.store.mark_files_current()?;
+        Ok(changed)
+    }
+
+    /// Writes the files `block` still holds beside its text into it, before the text is edited: rows
+    /// the graph service attached, or a file block another device wrote before it was updated. It is
+    /// an edit of the [`UPKEEP`] principal, so an undo goes straight to what the person did.
+    pub fn inline_files(&mut self, block: NodeId) -> Result<()> {
+        let ops = self.read(|graph| graph.node(block).and_then(|node| kastalia_domain::file_block::inline(block, node)));
+        match ops {
+            Some(ops) => self.apply_as(UPKEEP, kastalia_domain::Patch { ops }),
+            None => Ok(()),
+        }
+    }
+
     /// Converts a graph whose blocks reference each other by id, `((id))`, as Kastalia wrote them
     /// before block labels, once: each referenced block gets a label and references become
     /// `@label` and `#embed(<label>)` (see [`kastalia_domain::label::to_labels`]). A backup of the
@@ -1088,6 +1121,27 @@ impl Workspace {
         Ok(id)
     }
 
+    /// Adds `bytes` to `node` as a file named `name`, on behalf of `principal`, as one edit: at the end
+    /// of a block's text, or as a row of a page or a block whose text takes no files. Returns the id
+    /// [`kastalia_domain::file_block::files`] lists it under.
+    pub fn add_file_as(&mut self, principal: &str, node: NodeId, name: &str, bytes: &[u8]) -> Result<FileId> {
+        use kastalia_domain::file_block;
+
+        let writable = self.read(|graph| !graph.is_project(node) && graph.node(node).is_some_and(|node| node.kind == Kind::Block));
+        if !writable {
+            return self.attach_as(principal, node, name, bytes);
+        }
+        self.inline_files(node)?;
+        let file = store_file(self.blobs.as_ref(), name, bytes)?;
+        let hash = file.hash.clone();
+        let Some(content) = self.read(|graph| graph.node(node).and_then(|node| file_block::append(&node.content, vec![file]))) else {
+            return self.attach_as(principal, node, name, bytes);
+        };
+        self.apply_as(principal, kastalia_domain::EditBlock { block: node, content })?;
+        let written = self.read(|graph| graph.node(node).and_then(|node| file_block::find(node, &hash)));
+        Ok(written.map(|held| held.file.id).unwrap_or_default())
+    }
+
     /// Attaches the file at `path` to `node`, under its file name.
     pub fn attach_path(&mut self, node: NodeId, path: impl AsRef<Path>) -> Result<FileId> {
         let path = path.as_ref();
@@ -1107,21 +1161,36 @@ impl Workspace {
         Ok(blocks)
     }
 
-    /// Adds a file block for each of `files` where they were pasted or picked in `block`, as one
-    /// undoable edit: in place of `block` when it is empty, else beside it (see
-    /// [`kastalia_domain::file_block::place`]). Returns the new blocks.
-    pub fn place_files(&mut self, block: NodeId, files: &[(String, Vec<u8>)]) -> Result<Vec<NodeId>> {
-        let rows = self.store_files(files)?;
-        let edit = self.read(|graph| kastalia_domain::file_block::place(graph, block, rows))?;
-        let blocks = edit.blocks.iter().map(|new| new.block).collect();
-        self.apply(edit)?;
-        Ok(blocks)
+    /// Puts `files` in `block`, as one undoable edit: into its text at byte `at`, or at its end, and
+    /// returns the byte after them. A block whose text takes no files, such as code, gets a file
+    /// block for each beside it instead (see [`kastalia_domain::file_block::place`]), which is `None`.
+    pub fn place_files(&mut self, block: NodeId, at: Option<usize>, files: &[(String, Vec<u8>)]) -> Result<Option<usize>> {
+        use kastalia_domain::file_block;
+
+        let files = self.store_files(files)?;
+        self.inline_files(block)?;
+        let written = self.read(|graph| {
+            let node = graph.node(block).filter(|node| node.kind == Kind::Block)?;
+            at.and_then(|at| file_block::insert_at(&node.content, at, files.clone()))
+                .or_else(|| file_block::append(&node.content, files.clone()).map(|text| (text.clone(), text.len())))
+        });
+        match written {
+            Some((content, end)) => {
+                self.apply(kastalia_domain::EditBlock { block, content })?;
+                Ok(Some(end))
+            }
+            None => {
+                let edit = self.read(|graph| file_block::place(graph, block, files))?;
+                self.apply(edit)?;
+                Ok(None)
+            }
+        }
     }
 
     /// Like [`Workspace::place_files`], for the files at `paths`, under their file names.
-    pub fn place_file_paths(&mut self, block: NodeId, paths: &[impl AsRef<Path>]) -> Result<Vec<NodeId>> {
+    pub fn place_file_paths(&mut self, block: NodeId, at: Option<usize>, paths: &[impl AsRef<Path>]) -> Result<Option<usize>> {
         let files = read_paths(paths)?;
-        self.place_files(block, &files)
+        self.place_files(block, at, &files)
     }
 
     pub fn file_batch(&self) -> FileBatch {

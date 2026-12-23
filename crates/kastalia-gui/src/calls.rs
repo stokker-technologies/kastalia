@@ -27,7 +27,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 // Third Party Imports
-use gpui_kit::component::input::{InputHitArea, TextDecoration};
+use gpui_kit::component::input::{InlineToken, InputContent, InputHitArea, TextDecoration};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -35,6 +35,7 @@ use gpui_kit::*;
 use crate::app::Outliner;
 use crate::components::{h_stack, v_stack};
 use crate::theme::{Palette, mono_family, ui};
+use kastalia_domain::file_block;
 use kastalia_domain::markup::{self, CallTokenKind};
 use kastalia_math::docs::{self, FunctionDocs, ParamDocs};
 
@@ -70,15 +71,21 @@ pub struct CallDocs {
 /* === Implementations === */
 
 impl Outliner {
-    /// Colours the Typst calls in the editor's text, unless that text is already coloured.
+    /// Colours the Typst calls in the editor's text and shows its files as cards, unless that text is
+    /// already marked.
     pub(crate) fn mark_calls(&self, cx: &mut App) {
         let value = self.editor.read(cx).value().to_string();
         if *self.marked_calls.borrow() == value {
             return;
         }
         let decorations = decorations(&value, &self.palette);
+        let files = files(&value);
         self.marked_calls.replace(value);
-        self.editor.update(cx, |editor, cx| editor.set_decorations(decorations, cx));
+        self.editor.update(cx, |editor, cx| {
+            editor.set_decorations(decorations, cx);
+            // Refused While Text Is Being Composed, Which Keeps the Files It Had; the Next Change Asks Again.
+            editor.set_tokens(files, cx).ok();
+        });
     }
 
     /// Follows the pointer over the editor: a function's name starts its card's wait, anything else
@@ -154,6 +161,15 @@ impl Outliner {
 }
 
 /* === Public Functions === */
+
+/// `text` with each file in it as one unit, which the caret passes and Backspace removes whole.
+fn files(text: &str) -> InputContent {
+    file_block::spans(text).into_iter().fold(InputContent::new(text), |content, (range, held)| {
+        let token = InlineToken::new(held.file.hash.clone(), &text[range.clone()]).with_label(held.file.name.clone());
+        // One the Editor Cannot Show as a Unit Stays as Its Call.
+        content.clone().with_token(range, token).unwrap_or(content)
+    })
+}
 
 /// The text decorations that colour the Typst calls in `text`.
 pub fn decorations(text: &str, palette: &Palette) -> Vec<TextDecoration> {

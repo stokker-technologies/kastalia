@@ -35,13 +35,14 @@ use std::path::{Path, PathBuf};
 
 // Third Party Imports
 use kastalia_blobs::BlobStore;
+use kastalia_domain::file_block::{self, InlineFile};
 use kastalia_domain::highlight::BOOKKEEPING;
 use kastalia_domain::label;
 use kastalia_domain::markup::{self, InlineKind, PrefixKind, ReferenceKind, Script, Style};
 use kastalia_domain::metadata::TAGS;
 use kastalia_domain::outline::{self, TextBlock};
 use kastalia_domain::task::{Clock, DEADLINE, LOGBOOK, PRIORITY, Priority, REPEAT, Repeat, SCHEDULED, STATUS, Status};
-use kastalia_domain::{Graph, Kind, Node, NodeId, Property, PropertyKind};
+use kastalia_domain::{File, Graph, Kind, Node, NodeId, Property, PropertyKind};
 use time::OffsetDateTime;
 use time::macros::format_description;
 
@@ -178,6 +179,11 @@ pub fn folder(graph: &Graph, pages: &[NodeId]) -> Result<Bundle> {
 
 /// Kastalia block text as Markdown.
 pub fn to_markdown(text: &str) -> String {
+    written(text, &mut |file| escape(&file.file.name, None))
+}
+
+/// [`to_markdown`], with `file` writing each file in the text.
+fn written(text: &str, file: &mut dyn FnMut(&InlineFile) -> String) -> String {
     if markup::fence(text).is_some() {
         return text.to_owned();
     }
@@ -226,6 +232,7 @@ pub fn to_markdown(text: &str) -> String {
             | InlineKind::Timestamp { .. }
             | InlineKind::Variable(_) => text[inline.source.clone()].to_owned(),
             InlineKind::Typst => raw(&inline.text),
+            InlineKind::File(held) => file(held),
             InlineKind::Plain | InlineKind::Link(_) if inline.style.raw => raw(&inline.text),
             InlineKind::Plain | InlineKind::Link(_) if inline.style.math => format!("${}$", inline.text),
             InlineKind::Plain | InlineKind::Link(_) => escape(&inline.text, before),
@@ -330,11 +337,9 @@ fn block(graph: &Graph, id: NodeId, up: &str, referenced: &Referenced, assets: &
             Priority::Low => "[#C] ",
         });
     }
-    // A File Block Is Written as Its File Link Alone, Which Logseq Reads as an Embedded File.
-    let file_block = kastalia_domain::file_block::is_file_block(&node.content);
-    if !file_block {
-        first.push_str(&to_markdown(&label::to_ids(&node.content, |name| referenced.labels.get(name).copied())));
-    }
+    // A File Is Written as a Link to It, Which Logseq Reads as an Embedded File.
+    let content = label::to_ids(&file_block::text(node), |name| referenced.labels.get(name).copied());
+    first.push_str(&written(&content, &mut |held| file_link(&held.file, up, assets)));
     lines.push(first);
     // A Repeat Rides on Each Date, as Logseq Writes It: `SCHEDULED: <2026-12-19 Sat .+1d>`.
     let repeat =
@@ -356,21 +361,7 @@ fn block(graph: &Graph, id: NodeId, up: &str, referenced: &Referenced, assets: &
         lines.extend(clocks);
         lines.push(":END:".to_owned());
     }
-    for file in &node.files {
-        let link = format!("{up}{}", assets.link(&file.hash, &file.name));
-        let link = link.replace(' ', "%20");
-        let bang = if file.media_type().starts_with("image/") { "!" } else { "" };
-        let written = format!("{bang}[{}]({link})", file.name.replace(['[', ']'], ""));
-        match (file_block, lines.as_mut_slice()) {
-            (true, [first]) => {
-                if !first.is_empty() && !first.ends_with(' ') {
-                    first.push(' ');
-                }
-                first.push_str(&written);
-            }
-            _ => lines.push(written),
-        }
-    }
+    lines.extend(file_block::loose(node).iter().map(|file| file_link(file, up, assets)));
     let mut properties: Vec<(String, String)> =
         properties(graph, node).into_iter().filter(|(key, _)| key != STATUS && key != PRIORITY && key != "id").collect();
     if referenced.ids.contains(&id) {
@@ -382,6 +373,13 @@ fn block(graph: &Graph, id: NodeId, up: &str, referenced: &Referenced, assets: &
         collapsed: node.collapsed,
         children: node.children.iter().filter_map(|child| block(graph, *child, up, referenced, assets)).collect(),
     })
+}
+
+/// The link to `file` among the bundle's assets, shown in place when it is an image.
+fn file_link(file: &File, up: &str, assets: &mut Assets) -> String {
+    let link = format!("{up}{}", assets.link(&file.hash, &file.name)).replace(' ', "%20");
+    let bang = if file.media_type().starts_with("image/") { "!" } else { "" };
+    format!("{bang}[{}]({link})", file.name.replace(['[', ']'], ""))
 }
 
 /// A node's properties as written text, multi-valued ones joined with commas. Task fields are left
@@ -561,7 +559,7 @@ fn unique(path: PathBuf, taken: &mut HashSet<String>) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kastalia_domain::{File, FileId, Graph, Kind, Node};
+    use kastalia_domain::{FileId, Graph, Kind, Node};
 
     fn add(graph: &mut Graph, node: Node) -> NodeId {
         let id = NodeId::generate();
@@ -718,7 +716,7 @@ mod tests {
         assert_eq!(
             bundle.files[0].1,
             "---\ntitle: Plans\ndescription: \"What next: soon\"\n---\n\n\
-             - TODO [#A] Ship **it**\n  owner:: [[Plans]]\n  SCHEDULED: <2026-12-18 Fri>\n  ![My Shot.png](assets/My%20Shot.png)\n\
+             - TODO [#A] Ship **it**\n  owner:: [[Plans]]\n  ![My Shot.png](assets/My%20Shot.png)\n  SCHEDULED: <2026-12-18 Fri>\n\
              \x20 - child\n"
         );
         assert_eq!(bundle.assets, vec![(PathBuf::from("assets/My Shot.png"), "ab".repeat(32))]);
@@ -731,15 +729,14 @@ mod tests {
         let mut graph = Graph::default();
         let page = add(&mut graph, Node::page("Maps", None));
         let hash = "ab".repeat(32);
-        let text = file_block::annotate(&file_block::fence(&hash), "size 4000 3000\npen red 12 100,100 200,200").unwrap();
-        let mut block = Node::block(page, text);
-        block.files.push(File {
-            id: FileId(1),
+        let map = file_block::InlineFile::new(File {
             hash: hash.clone(),
             name: "map.png".into(),
             mime: "image/png".into(),
-            size: 3,
+            ..File::default()
         });
+        let mut block = Node::block(page, map.markup());
+        block.content = file_block::annotate(&block, &hash, "size 4000 3000\npen red 12 100,100 200,200").unwrap();
         add(&mut graph, block);
         let bundle = super::page(&graph, page, "Maps.md").unwrap();
         assert_eq!(bundle.files[0].1, "---\ntitle: Maps\n---\n\n- ![map.png](assets/map.png)\n");

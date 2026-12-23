@@ -9,7 +9,7 @@
 | `Tab` / `Shift+Tab` | Indent / outdent the block |
 | `Alt+Shift+Up` / `Alt+Shift+Down` | Move the block among its siblings |
 | `Ctrl+Shift+T` | Insert the current recording time at the caret, even when paused |
-| `Ctrl+Shift+A` | Attach files to the block; dropping files on a block attaches them too |
+| `Ctrl+Shift+A` | Add files at the caret; dropping files on a block adds them after its text |
 | `Up` / `Down` | Edit the previous / next visible block |
 | Click a bullet, or `Alt+.` / `Alt+,` | Zoom into the block / step back out; View > Collapse All Blocks / Expand All Blocks fold the whole page |
 | `Ctrl+Up` / `Ctrl+Down` | Fold / unfold the edited or selected blocks |
