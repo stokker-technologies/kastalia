@@ -12,6 +12,9 @@
 The baseline is the one saved by --refresh-baseline, or, with --against, the given revision measured
 on this machine just before the current tree. Wall-clock medians from two different runners differ by
 tens of percent with no code change, so CI always passes --against.
+
+A shared runner also slows down for seconds at a time, so with --against each benchmark that looks
+slower, or over its budget, is measured once more on both sides and fails only when it does again.
 """
 
 # === Imports === #
@@ -20,10 +23,13 @@ tens of percent with no code change, so CI always passes --against.
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 # Third Party Imports
@@ -61,22 +67,42 @@ BUDGETS = {
 def main() -> int:
     """Measure every benchmark, report its change from the baseline, and fail on a regression."""
     arguments = parse()
-    if arguments.against and not measure_revision(arguments.against, arguments):
+    if not arguments.against:
+        return measure(arguments, None)
+    with checkout(arguments.against) as tree:
+        if tree is None:
+            return 1
+        shutil.rmtree(CRITERION, ignore_errors=True)
+        return measure(arguments, tree)
+
+
+# === Private Functions === #
+
+def measure(arguments: argparse.Namespace, tree: Path | None) -> int:
+    """Measure the baseline checkout, if any, then this tree, and report the difference."""
+    if tree and not run(BASELINE, arguments, arguments.select, tree):
         return 1
     # Measurements From an Earlier Run, Another Selection or a Removed Benchmark Must Not Be Reported or Fail This One.
     for stale in CRITERION.glob(f"**/{CURRENT}"):
         shutil.rmtree(stale)
-    if subprocess.run(bench_command(CURRENT, arguments)).returncode != 0:
+    if not run(CURRENT, arguments, arguments.select):
         return 1
     rows = compare()
     if not rows:
         print("no benchmark was measured", file=sys.stderr)
         return 1
-    if arguments.against and all(change is None for _, _, change in rows):
+    if tree and all(change is None for _, _, change in rows):
         print(f"no benchmark could be compared with {arguments.against}", file=sys.stderr)
         return 1
-    regressions = [name for name, _, change in rows if change is not None and change > arguments.threshold]
-    regressions += [name for name, median, _ in rows if median > budget(name) and name not in regressions]
+    regressions = regressed(rows, arguments.threshold)
+    if tree and regressions:
+        print(f"measuring again: {', '.join(regressions)}", file=sys.stderr)
+        again = f"^({'|'.join(re.escape(name) for name in regressions)})$"
+        # A Benchmark the Baseline Lacks Is Simply Not Matched There.
+        if not run(BASELINE, arguments, again, tree) or not run(CURRENT, arguments, again):
+            return 1
+        rows = compare()
+        regressions = [name for name in regressed(rows, arguments.threshold) if name in regressions]
     write(rows, arguments.threshold)
     for name in regressions:
         print(f"benchmark regression: {name}", file=sys.stderr)
@@ -84,8 +110,6 @@ def main() -> int:
         refresh()
     return 1 if regressions else 0
 
-
-# === Private Functions === #
 
 def parse() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -97,26 +121,31 @@ def parse() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def bench_command(baseline: str, arguments: argparse.Namespace) -> list[str]:
+def run(baseline: str, arguments: argparse.Namespace, select: str | None, tree: Path | None = None) -> bool:
+    """Save the measurements of `tree`, or of this tree, as `baseline`; a checkout shares this tree's
+    target directory, so only workspace crates rebuild."""
     command = ["cargo", "bench", "--locked", "--workspace", "--bench", "*", "--", "--save-baseline", baseline]
     if arguments.quick:
         command.append("--quick")
-    if arguments.select:
-        command.append(arguments.select)
-    return command
+    if select:
+        command.append(select)
+    environment = dict(os.environ)
+    if tree:
+        target = Path("target").resolve()
+        environment |= {"CARGO_TARGET_DIR": str(target), "CRITERION_HOME": str(target / "criterion")}
+    return subprocess.run(command, cwd=tree, env=environment).returncode == 0
 
 
-def measure_revision(revision: str, arguments: argparse.Namespace) -> bool:
-    """Save the revision's measurements as the baseline, sharing this tree's target directory so only workspace crates rebuild."""
-    shutil.rmtree(CRITERION, ignore_errors=True)
-    target = Path("target").resolve()
-    environment = dict(os.environ, CARGO_TARGET_DIR=str(target), CRITERION_HOME=str(target / "criterion"))
+@contextmanager
+def checkout(revision: str) -> Iterator[Path | None]:
+    """A temporary worktree of `revision`, or None when git cannot make one."""
     with tempfile.TemporaryDirectory() as directory:
         worktree = Path(directory) / "baseline"
         if subprocess.run(["git", "worktree", "add", "--detach", str(worktree), revision]).returncode != 0:
-            return False
+            yield None
+            return
         try:
-            return subprocess.run(bench_command(BASELINE, arguments), cwd=worktree, env=environment).returncode == 0
+            yield worktree
         finally:
             subprocess.run(["git", "worktree", "remove", "--force", str(worktree)])
 
@@ -134,6 +163,11 @@ def compare() -> list[tuple[str, float, float | None]]:
             change = (median - before) / before * 100
         rows.append((name, median, change))
     return rows
+
+
+def regressed(rows: list[tuple[str, float, float | None]], threshold: float) -> list[str]:
+    """The benchmarks slower than the baseline by more than the threshold, or over their budget."""
+    return [name for name, median, change in rows if median > budget(name) or (change is not None and change > threshold)]
 
 
 def budget(name: str) -> float:

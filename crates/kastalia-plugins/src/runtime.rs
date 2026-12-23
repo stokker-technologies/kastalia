@@ -175,8 +175,6 @@ pub enum Error {
     Graph(#[from] kastalia_engine::Error),
     #[error("{0} is not available")]
     Unavailable(String),
-    #[error("the Harmos settings receipt log is full")]
-    ProjectionFull,
     #[error("plugin already running a command")]
     Busy,
     #[error("command deadline exceeded")]
@@ -226,18 +224,6 @@ impl Running {
 impl Drop for PackagePermit {
     fn drop(&mut self) {
         self.running.0.lock().expect("running commands").remove(&self.id);
-    }
-}
-
-impl PackagePermit {
-    async fn settle(
-        self, task: tokio::task::JoinHandle<Result<InvokeCommandResponse>>,
-        rollover: impl AsyncFnOnce(&str) -> Result<InvokeCommandResponse>,
-    ) -> Result<InvokeCommandResponse> {
-        match task.await? {
-            Err(Error::ProjectionFull) => rollover(&self.id).await,
-            result => result,
-        }
     }
 }
 
@@ -433,35 +419,15 @@ impl Manager {
         self.executor
             .get()
             .spawn(async move {
-                // A timeout can stop awaiting an invocation, but must never interrupt
-                // the registry commit or teardown during receipt-log rollover.
+                // This task survives caller cancellation and timeout, holding the package until the command settles.
                 let run = tokio::spawn(async move {
-                    // This task survives caller cancellation and timeout until settlement.
-                    let (active, task) = {
+                    let task = {
                         let state = state.lock().await;
-                        let host = state.hosts.get(&permit.id).ok_or(Error::Denied("plugin inactive"))?;
-                        (host.active.clone(), host.invoke(&command, cancel.clone(), deadline)?)
+                        state.hosts.get(&permit.id).ok_or(Error::Denied("plugin inactive"))?.invoke(&command, cancel.clone(), deadline)?
                     };
-                    permit
-                        .settle(task, async |id| {
-                            // Rebuild a full receipt log only if this activation is still current.
-                            let retry = {
-                                let mut state = state.lock().await;
-                                if cancel.is_cancelled()
-                                    || !active.live()
-                                    || !state.hosts.get(id).is_some_and(|host| Arc::ptr_eq(&active, &host.active))
-                                {
-                                    return Err(Error::Cancelled);
-                                }
-                                if tokio::time::Instant::now() >= deadline {
-                                    return Err(Error::Timeout);
-                                }
-                                state.change(id, Change::Reload).await?;
-                                state.hosts[id].invoke(&command, cancel.clone(), deadline)?
-                            };
-                            retry.await?
-                        })
-                        .await
+                    let result = task.await?;
+                    drop(permit);
+                    result
                 });
                 tokio::time::timeout_at(deadline, run).await.map_err(|_| Error::Timeout)??
             })
@@ -650,31 +616,5 @@ fn fs_remove_package(registry: &Registry, id: &str) -> Result<()> {
     match std::fs::remove_dir_all(registry.packages().join(id)) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         result => Ok(result?),
-    }
-}
-
-/* === Tests === */
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn rollover_excludes_commands() {
-        let running = Arc::new(Running::default());
-        let permit = running.acquire("notes").unwrap();
-        let task = tokio::spawn(async { Err(Error::ProjectionFull) });
-        permit
-            .settle(task, async |id| {
-                // The original host task has exited, but reload and retry still own admission.
-                assert!(matches!(running.acquire(id), Err(Error::Busy)));
-                let _other = running.acquire("other").unwrap();
-                tokio::task::yield_now().await;
-                assert!(matches!(running.acquire(id), Err(Error::Busy)));
-                Ok(Default::default())
-            })
-            .await
-            .unwrap();
-        assert!(running.acquire("notes").is_ok());
     }
 }

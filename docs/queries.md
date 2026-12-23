@@ -64,10 +64,11 @@ the same language people write. See [SDKs](sdk.md) and [MCP](mcp.md).
 ## Engine
 
 `kastalia_domain::query` parses, highlights and checks the text. `kastalia_storage::query` compiles
-a statement to one SQL statement over five temporary views (`query_nodes`, `query_properties`,
-`query_tags`, `query_templates`, `query_links`), which keep the schema unchanged and give the compiler a stable
-contract. The most selective condition drives the scan and the rest run as indexed `EXISTS`
-lookups. `kastalia_runtime::run_query` (behind `Workspace::run_query` and the engine's `Graph::run_query`) resolves page names and aliases and orders unsorted results in
+a statement to one SQL statement over six temporary views (`query_nodes`, `query_properties`,
+`query_values`, `query_tags`, `query_templates`, `query_links`), which keep the schema unchanged and
+give the compiler a stable contract. The most selective condition drives the scan and the rest run as
+indexed `EXISTS` lookups, inside the driver's own subquery where its tables can answer them.
+`kastalia_runtime::run_query` (behind `Workspace::run_query` and the engine's `Graph::run_query`) resolves page names and aliases and orders unsorted results in
 outline order. The app re-runs a query only while it is on screen and after a save that changed
 the graph, and caches the answer by text, graph revision and day.
 
