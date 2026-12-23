@@ -385,7 +385,7 @@ and relay sealed envelopes and blobs, check roles and signatures, and never hold
 The local `graph.db` stays plaintext and relies on disk encryption, and keeps the graph keys it
 holds. `kastalia-crypto` holds the primitives and pins their formats with test vectors; the
 replica's side is `kastalia-engine::sync::sealed`, the server's `kastalia-server` relay. A graph
-shared from this PC is served from the app's own plaintext copy over the encrypted tunnel, so
+shared from this device is served from the app's own plaintext copy over the encrypted tunnel, so
 its peers sync without sealing.
 
 - **Account key.** Random, made at first sign-in, holding an X25519 key that receives graph

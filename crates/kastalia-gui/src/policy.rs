@@ -222,7 +222,7 @@ impl Policy {
 
     pub(crate) fn share(&self) -> Result<(), String> {
         if self.rules.servers.share_from_this_pc == Some(false) {
-            return Err("Your organization has disabled sharing from this PC.".into());
+            return Err("Your organization has disabled sharing from this device.".into());
         }
         Ok(())
     }

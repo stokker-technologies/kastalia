@@ -184,7 +184,7 @@ No app running? `kastalia serve path/to/graph` serves it headless. [Command line
 
 ## Sync
 
-End-to-end encrypted, through a server you own: this PC, or one container.
+End-to-end encrypted, through a server you own: this device, or one container.
 
 ```sh
 docker run -d --name kastalia -p 8080:8080 -v kastalia-data:/data ghcr.io/stokker-technologies/kastalia-server

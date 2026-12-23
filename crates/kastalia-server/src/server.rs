@@ -10,14 +10,14 @@
 // The server's state: the account database, the graphs it relays and the sync service that serves
 // them. The account database decides who may open each graph: its owner, and the accounts it is
 // shared with, each with a role. Relayed graphs live in the graph library, one folder each, as a
-// log of sealed operations the server cannot open; graphs shared from the app's PC stay where the
+// log of sealed operations the server cannot open; graphs shared from the app's device stay where the
 // app keeps them.
 
 /* === Imports === */
 
 // Standard Library Imports
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 // Third Party Imports
@@ -35,7 +35,7 @@ use kastalia_engine::Host;
 use kastalia_engine::sync::{Caller, Gate, HostService, Hosted};
 use kastalia_runtime::files_folder;
 use kastalia_storage::Role;
-use kastalia_storage::control::{Account, CodeKind, Control, Device, GraphRecord, Member, Person, Share};
+use kastalia_storage::control::{Account, CodeKind, Control, Device, GraphRecord, Member};
 use kastalia_storage::relay::Relay;
 
 /* === Constants === */
@@ -43,7 +43,7 @@ use kastalia_storage::relay::Relay;
 /// The account database in the data folder.
 const CONTROL: &str = "control.db";
 
-/// The account of the person whose PC runs the server the app embeds.
+/// The account of the person whose device runs the server the app embeds.
 const LOCAL_OWNER: &str = "local";
 
 /// How long a share code works unless its maker asks otherwise.
@@ -57,6 +57,9 @@ const MAX_SEALED_KEYS: usize = 16 * 1024;
 
 /// The name prefix of a graph folder still being made.
 const STAGING: &str = ".new-";
+
+/// The device id of the app that runs this server, which signs in to it without a stored device.
+const OWN_DEVICE: &str = "this-device";
 
 /// Where deleted graphs go, so an operator can still recover one by hand.
 const DELETED: &str = "deleted";
@@ -89,8 +92,21 @@ pub struct Session {
     pub device: Device,
 }
 
+/// A graph on the device whose app runs this server: its name there and its database.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LibraryGraph {
+    pub name: String,
+    pub database: PathBuf,
+}
+
 struct Shared {
     config: Config,
+
+    /// The hash of the token the app that runs this server signs in with, for this run only.
+    own_token: RwLock<Option<String>>,
+
+    /// The graphs on the device whose app runs this server; none for a server of its own.
+    library: RwLock<Option<Vec<LibraryGraph>>>,
     control: Arc<Mutex<Control>>,
     sync: HostService,
     relays: Relays,
@@ -163,6 +179,8 @@ impl Server {
                 graphs: GraphRoutes::default(),
                 agents,
                 stop: CancellationToken::new(),
+                own_token: RwLock::new(None),
+                library: RwLock::new(None),
                 config,
             }),
         };
@@ -195,12 +213,12 @@ impl Server {
         &self.shared.config
     }
 
-    /// The host service, which serves graphs shared from the app's PC to the devices that follow them.
+    /// The host service, which serves graphs shared from the app's device to the devices that follow them.
     pub fn sync(&self) -> &HostService {
         &self.shared.sync
     }
 
-    /// The sync service the server answers: relayed graphs and graphs shared from this PC.
+    /// The sync service the server answers: relayed graphs and graphs shared from this device.
     pub(crate) fn sync_router(&self) -> SyncRouter {
         SyncRouter {
             host: self.shared.sync.clone(),
@@ -268,12 +286,49 @@ impl Server {
         Ok((device, token))
     }
 
+    /// Signs the app that runs this server in to it, as the person whose device it is, and returns
+    /// the token its calls carry. It lasts until the server stops and is never stored, so the app
+    /// is not listed among the devices that signed in. The account is [`Server::local_owner`].
+    pub fn sign_in_app(&self) -> String {
+        let token = secret::token();
+        *self.shared.own_token.write().expect("own token lock") = Some(secret::hash(&token));
+        token
+    }
+
+    /// The app's own session, when `hash` is of the token [`Server::sign_in_app`] gave it.
+    fn app_session(&self, hash: &str) -> Result<Option<Session>> {
+        if self.shared.own_token.read().expect("own token lock").as_deref() != Some(hash) {
+            return Ok(None);
+        }
+        let account = self.control().account(LOCAL_OWNER)?;
+        Ok(account.map(|account| Session {
+            device: Device {
+                id: OWN_DEVICE.to_owned(),
+                account: account.id.clone(),
+                name: account.name.clone(),
+                created_at: now(),
+                last_used_at: now(),
+            },
+            account,
+        }))
+    }
+
+    /// Lists `graphs` as the graphs of the person whose device this server runs on. They stay where
+    /// they are: the app opens their files itself, so there is nothing to copy or sync.
+    pub fn set_library(&self, graphs: Vec<LibraryGraph>) {
+        *self.shared.library.write().expect("library lock") = Some(graphs);
+    }
+
     /// The session a bearer token belongs to, if it is live. An error means the account
     /// database could not answer, not that the token is bad.
     pub fn authenticate(&self, token: &str) -> Result<Option<Session>> {
+        let hash = secret::hash(token);
+        if let Some(session) = self.app_session(&hash)? {
+            return Ok(Some(session));
+        }
         let idle = millis(self.shared.config.device_idle);
         let mut control = self.control();
-        let Some((device, account)) = control.device_by_token(&secret::hash(token), idle)? else {
+        let Some((device, account)) = control.device_by_token(&hash, idle)? else {
             return Ok(None);
         };
         // Last Use Only Decides When an Idle Device Expires: A Failed Update Retries Next Call.
@@ -337,7 +392,7 @@ impl Server {
         Ok(id)
     }
 
-    /// The account of the person whose PC runs this server, made on first use. It owns the graphs
+    /// The account of the person whose device runs this server, made on first use. It owns the graphs
     /// they share from the app.
     pub fn local_owner(&self, name: &str) -> Result<Account> {
         let mut control = self.control();
@@ -411,11 +466,6 @@ impl Server {
         Ok(())
     }
 
-    /// Everyone `owner` shares a graph with, across all of their graphs.
-    pub fn people(&self, owner: &str) -> Result<Vec<Person>> {
-        Ok(self.control().people(owner, "", None, usize::MAX)?)
-    }
-
     /// Stops sharing every one of `owner`'s graphs with `account`.
     pub fn remove_person(&self, owner: &str, account: &str) -> Result<()> {
         let mut control = self.control();
@@ -456,11 +506,6 @@ impl Server {
         self.control().is_admin(account)
     }
 
-    /// The share codes for `owner`'s graphs that can still be redeemed, newest first.
-    pub fn shares(&self, owner: &str) -> Result<Vec<Share>> {
-        Ok(self.control().shares(owner, "", None, usize::MAX)?)
-    }
-
     /// Withdraws one of `owner`'s share codes, named by its hash.
     pub fn revoke_share(&self, owner: &str, hash: &str) -> Result<()> {
         let mut control = self.control();
@@ -471,24 +516,33 @@ impl Server {
         Ok(())
     }
 
-    /// `account`'s signed-in devices, newest first.
-    pub fn devices(&self, account: &str) -> Result<Vec<Device>> {
-        Ok(self.control().devices(account, None, usize::MAX)?)
-    }
-
-    /// Signs out `account`'s device `id`.
-    pub fn revoke_device(&self, account: &str, id: &str) -> Result<()> {
-        let mut control = self.control();
-        if !control.revoke_device(account, id)? {
-            return Err(Error::NotFound);
-        }
-        control.audit(Some(account), None, "device.revoke", id)?;
-        Ok(())
-    }
-
-    /// The live graphs `account` owns or can open, with its role on each, by name.
-    pub fn graphs(&self, account: &str) -> Result<Vec<(GraphRecord, Role)>> {
-        Ok(self.control().graphs(Some(account), None, usize::MAX)?)
+    /// Up to `limit` of the live graphs `account` owns or can open after the one named and
+    /// identified by `after`, with its role on each, by name. For the person whose device this
+    /// server runs on, they are the graphs on the device. This reads their files, so call it off
+    /// the async threads.
+    pub fn graphs(&self, account: &str, after: Option<(&str, &str)>, limit: usize) -> Result<Vec<(GraphRecord, Role)>> {
+        let library = self.shared.library.read().expect("library lock").clone();
+        let Some(library) = library.filter(|_| account == LOCAL_OWNER) else {
+            return Ok(self.control().graphs(Some(account), after, limit)?);
+        };
+        let mut graphs: Vec<GraphRecord> = library
+            .into_iter()
+            .filter_map(|graph| {
+                // A Graph Whose File Is Gone or Not Made Yet Has No Id to List It By.
+                let id = kastalia_storage::Store::id_at(&graph.database).ok()?;
+                Some(GraphRecord {
+                    id: id.to_string(),
+                    owner: account.to_owned(),
+                    name: graph.name,
+                    created_at: id.created_ms(),
+                    folder: graph.database.parent().unwrap_or(Path::new("")).to_string_lossy().into_owned(),
+                })
+            })
+            .filter(|graph| after.is_none_or(|after| (graph.name.as_str(), graph.id.as_str()) > after))
+            .collect();
+        graphs.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
+        graphs.truncate(limit);
+        Ok(graphs.into_iter().map(|graph| (graph, Role::Owner)).collect())
     }
 
     /// Stops hosting `owner`'s graph `id`; its folder moves aside once its owner thread lets go of
@@ -604,7 +658,7 @@ impl Server {
         self.shared.relays.close_all();
     }
 
-    /// Closes every relayed graph. Graphs shared from the app's PC belong to the app, which closes them.
+    /// Closes every relayed graph. Graphs shared from the app's device belong to the app, which closes them.
     pub fn close(&self, _patience: Duration) {
         self.stop_serving();
     }

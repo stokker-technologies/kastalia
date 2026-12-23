@@ -62,7 +62,7 @@ developer_mode = false   # Settings > Plugins > Developer Mode stays off
 
 [servers]
 allow = ["sync.example.com", "*.example.com"]   # Add Server, share links and Publish to Server
-share_from_this_pc = false                       # Share From This PC stays off
+share_from_this_pc = false                       # Share From This Device stays off
 
 [updates]
 mode = "automatic"       # automatic, manual or off; locks the Update Automatically row

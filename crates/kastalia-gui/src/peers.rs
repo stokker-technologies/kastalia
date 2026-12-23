@@ -7,8 +7,8 @@
  * ***
  */
 
-// Sharing the open graph from this PC, and following a graph on a server. Both run on the app's
-// one embedded server: sharing from this PC records the graph on it under the person's own account
+// Sharing the open graph from this device, and following a graph on a server. Both run on the app's
+// one embedded server: sharing from this device records the graph on it under the person's own account
 // and opens an iroh tunnel to it, so people who redeem a share code reach it like any server. Every
 // change a sync makes arrives as a job on this window's thread, like an agent's call, so the
 // person's own edit path is untouched; others' cursors show through the agents' presence.
@@ -45,14 +45,14 @@ const ONLINE_WAIT: Duration = Duration::from_secs(10);
 
 /* === Structs === */
 
-/// The window's sharing: the tunnel to this PC's server, what it shares and what it follows.
+/// The window's sharing: the tunnel to this device's server, what it shares and what it follows.
 #[derive(Default)]
 pub(crate) struct Peers {
     tunnel: Option<Tunnel>,
     opening: Option<Task<()>>,
     shared: Option<SharedGraph>,
 
-    /// The open graph's id while this PC shares it.
+    /// The open graph's id while this device shares it.
     pub(crate) hosting: Option<kastalia_domain::NodeId>,
 
     links: Vec<Following>,
@@ -71,7 +71,7 @@ struct Following {
     replica: Option<Replica>,
 }
 
-/// This PC's server, reachable from anywhere through iroh while it shares a graph.
+/// This Device's server, reachable from anywhere through iroh while it shares a graph.
 struct Tunnel {
     url: String,
     _peer: Peer,
@@ -90,7 +90,7 @@ impl Peers {
         self.tasks.clear();
     }
 
-    /// The tunnel address people reach this PC's server at, once it is open.
+    /// The tunnel address people reach this device's server at, once it is open.
     pub(crate) fn tunnel_url(&self) -> Option<&str> {
         self.tunnel.as_ref().map(|tunnel| tunnel.url.as_str())
     }
@@ -194,7 +194,7 @@ impl Outliner {
         }
     }
 
-    /// Shares the open graph from this PC's server.
+    /// Shares the open graph from this device's server.
     pub(crate) fn share_from_this_pc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Err(error) = crate::policy::get().share() {
             self.share.error = Some(error);
@@ -220,10 +220,10 @@ impl Outliner {
         cx.notify();
     }
 
-    /// Serves the open graph from this PC's server, under the person's own account.
+    /// Serves the open graph from this device's server, under the person's own account.
     fn host_open_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Err(error) = self.try_host_open_graph(window, cx) {
-            self.status = Some(format!("Cannot share from this PC: {error}").into());
+            self.status = Some(format!("Cannot share from this device: {error}").into());
         }
     }
 
@@ -252,7 +252,7 @@ impl Outliner {
         self.open_tunnel(cx)
     }
 
-    /// Opens the tunnel to this PC's server, once: its key, its relay, and the server's routes.
+    /// Opens the tunnel to this device's server, once: its key, its relay, and the server's routes.
     fn open_tunnel(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
         if self.peers.tunnel.is_some() || self.peers.opening.is_some() {
             return Ok(());
@@ -386,7 +386,7 @@ impl Outliner {
         self.settings.name.clone().filter(|name| !name.trim().is_empty()).unwrap_or_else(system_user)
     }
 
-    /// The name others see for this PC, such as "Dana's PC".
+    /// The name others see for this device, such as "Dana's PC".
     fn host_name(&self) -> String {
         format!("{}'s PC", self.display_name())
     }
@@ -397,7 +397,7 @@ impl Outliner {
         if self.peers.hosting.is_some() {
             let others = self.peers.here.iter().filter(|presence| presence.online).count();
             let line = match others {
-                0 => "Shared From This PC".into(),
+                0 => "Shared From This Device".into(),
                 1 => "Shared · 1 Other Here".into(),
                 others => format!("Shared · {others} Others Here"),
             };

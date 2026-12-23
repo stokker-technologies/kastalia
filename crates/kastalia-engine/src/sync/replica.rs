@@ -292,7 +292,7 @@ pub async fn join_server_with_keys(
 /// Published replicas retain all originals and can follow additional servers.
 pub fn publishable(store: &kastalia_storage::Store) -> Result<NodeId> {
     if store.is_hosting() {
-        return Err(Error::Invalid("stop sharing from this PC before publishing".into()));
+        return Err(Error::Invalid("stop sharing from this device before publishing".into()));
     }
     Ok(store.graph_id())
 }

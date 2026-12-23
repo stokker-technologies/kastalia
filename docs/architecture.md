@@ -539,7 +539,7 @@ them back. A workspace opened for writing holds `graph.db.lock`, so one process 
 [docs/sdk.md](sdk.md) describes the service and the SDKs, [docs/mcp.md](mcp.md) the MCP server
 built on it, and [docs/plugins.md](plugins.md) the plugin design that shares its principals.
 
-## Sharing From This PC
+## Sharing From This Device
 
 The app can host a graph for invited peers without a server
 ([docs/embedded-engine.md](embedded-engine.md)). `kastalia-storage` numbers host receipts
