@@ -725,7 +725,7 @@ default one names Kastalia and the project.
 | `[theme.fonts] sans`, `serif`, `mono`, `files` | Families for interface and block text, headings and names, and code; `files` registers the pack's faces. Roboto, Roboto Slab and Roboto Mono are built in |
 | `[theme.corner_radii] base`, `lg` | Control and card radii in pixels, 0 to 24 |
 | `[updates] mode`, `feed` | Defaults: `automatic` or `manual`, and the release feed or `"none"` (see [Updates](updates.md)) |
-| `[[servers]] name`, `url`, `description`, `default` | Servers Add Server suggests; a click fills in the address, and `default` opens the dialog with it. Signing in still takes a code or another device's approval |
+| `[[servers]] name`, `url`, `description`, `default`, `hosted` | Servers Add Server suggests; a click fills in the address, and `default` opens the dialog with it. `hosted` also offers it on the first screen. Signing in still takes a code, a login or another device's approval |
 | `[installer] header_image`, `sidebar_image` | BMP images for the Windows setup's header (150 x 57) and Welcome and Finish pages (164 x 314) |
 
 `pack::locate` takes `KASTALIA_ORGANIZATION`, else the first folder with an `organization.toml`

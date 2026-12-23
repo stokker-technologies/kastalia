@@ -20,6 +20,7 @@ use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 
 // Third Party Imports
@@ -37,6 +38,7 @@ use tonic::service::Routes;
 use tonic::{Request, Response, Status};
 
 // Local Imports
+use crate::plans::Quota;
 use kastalia_domain::NodeId;
 
 /* === Constants === */
@@ -84,12 +86,17 @@ struct Shared {
     gate: Box<dyn Gate>,
     control: Arc<Mutex<Control>>,
     host_name: String,
+    quota: Arc<Quota>,
     graphs: RwLock<HashMap<String, Arc<Graph>>>,
 }
 
 struct Graph {
     log: Mutex<Relay>,
     files: PathBuf,
+
+    /// The bytes the log and the sealed files take up.
+    log_size: AtomicU64,
+    files_size: AtomicU64,
 
     /// The newest number in the log, which wakes live streams.
     head: watch::Sender<i64>,
@@ -106,12 +113,13 @@ struct Graph {
 /* === Implementations === */
 
 impl Relays {
-    pub(crate) fn new(host_name: &str, control: Arc<Mutex<Control>>, gate: impl Gate) -> Self {
+    pub(crate) fn new(host_name: &str, control: Arc<Mutex<Control>>, gate: impl Gate, quota: Arc<Quota>) -> Self {
         Self {
             shared: Arc::new(Shared {
                 gate: Box::new(gate),
                 control,
                 host_name: host_name.to_owned(),
+                quota,
                 graphs: RwLock::new(HashMap::new()),
             }),
         }
@@ -123,7 +131,10 @@ impl Relays {
         let files = folder.join(FILES);
         std::fs::create_dir_all(&files)?;
         let head = log.head()?;
+        let stored = std::fs::read_dir(&files)?.map(|file| Ok(file?.metadata()?.len())).sum::<std::io::Result<u64>>()?;
         let graph = Arc::new(Graph {
+            log_size: AtomicU64::new(log.size()?),
+            files_size: AtomicU64::new(stored),
             log: Mutex::new(log),
             files,
             head: watch::channel(head).0,
@@ -159,6 +170,12 @@ impl Relays {
 
     pub(crate) fn relays(&self, id: &str) -> bool {
         self.shared.graphs.read().expect("graphs lock").contains_key(id)
+    }
+
+    /// The bytes a relayed graph takes up; 0 for one the server does not relay.
+    pub(crate) fn size(&self, id: &str) -> u64 {
+        let graphs = self.shared.graphs.read().expect("graphs lock");
+        graphs.get(id).map_or(0, |graph| graph.log_size.load(Ordering::Relaxed) + graph.files_size.load(Ordering::Relaxed))
     }
 
     fn graph(&self, id: &str) -> Option<Arc<Graph>> {
@@ -266,8 +283,10 @@ impl SyncService for Relays {
         if sealed.is_empty() {
             return Ok(Response::new(pb::PushResponse::default()));
         }
+        let extra = sealed.iter().map(|op| (op.sealed.len() + op.signature.len() + op.signer.len()) as u64).sum();
+        self.shared.quota.room(self, &graph, extra)?;
         let uploader = caller.id.clone();
-        let (numbers, head) = found
+        let (numbers, head, size) = found
             .read(move |log| {
                 // The Same Id Signed Over Other Bytes Is Refused Whole, So Nothing Half-Lands.
                 for op in &sealed {
@@ -285,10 +304,11 @@ impl SyncService for Relays {
                         seq,
                     })
                     .collect();
-                Ok(Ok((acks, log.head()?)))
+                Ok(Ok((acks, log.head()?, log.size()?)))
             })
             .await?
             .map_err(Status::invalid_argument)?;
+        found.log_size.store(size, Ordering::Relaxed);
         found.head.send_if_modified(|old| std::mem::replace(old, head) != head);
         Ok(Response::new(pb::PushResponse { acks: numbers }))
     }
@@ -420,8 +440,14 @@ impl SyncService for Relays {
             return Err(Status::invalid_argument("this graph is end-to-end encrypted: upload sealed files under their locator"));
         }
         let path = found.file(&put.locator)?;
+        let size = put.data.len() as u64;
+        if !path.exists() {
+            self.shared.quota.room(self, &graph, size)?;
+        }
         let folder = found.files.clone();
-        tokio::task::spawn_blocking(move || store(&folder, &path, &put.data)).await.map_err(internal)?.map_err(internal)?;
+        if tokio::task::spawn_blocking(move || store(&folder, &path, &put.data)).await.map_err(internal)?.map_err(internal)? {
+            found.files_size.fetch_add(size, Ordering::Relaxed);
+        }
         Ok(Response::new(pb::PutBlobResponse { hash: put.locator }))
     }
 }
@@ -555,21 +581,21 @@ fn to_pb(op: Sealed) -> pb::Envelope {
     }
 }
 
-/// Stores a sealed file under `path`, unless one is there already: written aside, then renamed in.
-fn store(folder: &Path, path: &Path, data: &[u8]) -> std::io::Result<()> {
+/// Stores a sealed file under `path`, written aside, then renamed in. `false` when one is there already.
+fn store(folder: &Path, path: &Path, data: &[u8]) -> std::io::Result<bool> {
     if path.exists() {
-        return Ok(());
+        return Ok(false);
     }
     let mut staged = tempfile_in(folder)?;
     staged.1.write_all(data)?;
     staged.1.sync_all()?;
     drop(staged.1);
-    match std::fs::hard_link(&staged.0, path) {
-        Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
-            drop(std::fs::remove_file(&staged.0));
-            Err(error)
-        }
-        _ => std::fs::remove_file(&staged.0),
+    let linked = std::fs::hard_link(&staged.0, path);
+    std::fs::remove_file(&staged.0)?;
+    match linked {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(error) => Err(error),
     }
 }
 

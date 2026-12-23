@@ -59,8 +59,11 @@ needed on a machine without the app's window.
   hand.
 - **`auth login --new`** makes an account: it asks for a setup code or an invite and for your name, and
   prints the Recovery Phrase once. Write it down.
-- **`auth status`** checks every login with its server and says where it is kept. It exits with 1 when
-  one needs attention.
+- **On a server with a login service**, `auth login` opens the browser first. Someone new gets an account and
+  the Recovery Phrase, printed once; everyone else goes on with the one-time code. `--no-browser` prints the
+  address instead: open it on any machine, then paste the address the browser ends up at.
+- **`auth status`** checks every login with its server, says where it is kept and what the plan there allows.
+  It exits with 1 when one needs attention.
 - **`auth logout`** signs this device out, on the server too when it can be reached, and forgets the
   account's keys. Graphs already here stay. With several logins, `--hostname` and `--user` choose one.
 

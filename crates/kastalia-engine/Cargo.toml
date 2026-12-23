@@ -64,7 +64,7 @@ time = { workspace = true }
 # Concurrency
 
 # Async
-tokio = { workspace = true, features = ["macros", "net", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "time"] }
 tokio-stream = { workspace = true }
 tokio-util = { workspace = true, features = ["rt"] }
 

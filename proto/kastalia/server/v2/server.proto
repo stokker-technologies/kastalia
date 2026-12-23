@@ -26,8 +26,15 @@ service AccountService {
   // Says what a setup code, an invite or a share link is for, without using it. Needs no token.
   rpc CheckCode(CheckCodeRequest) returns (CheckCodeResponse);
   // Makes an account from keys the device made, with a setup code, an invite or a share link, and
-  // signs the device in. Needs no token.
+  // signs the device in. A server with a login service takes a finished login instead of a code, and
+  // needs one beside a share link. Needs no token.
   rpc CreateAccount(CreateAccountRequest) returns (CreateAccountResponse);
+
+  // Starts logging someone in through the server's login service, in the browser. Needs no token.
+  rpc BeginLogin(BeginLoginRequest) returns (BeginLoginResponse);
+  // Shows the code the browser brought back, and says whether the login has an account. With a
+  // device's token, the login becomes that account's instead, which renews one that ran out.
+  rpc FinishLogin(FinishLoginRequest) returns (FinishLoginResponse);
 
   // Starts signing a device in to an existing account: with a code typed on another device, or with
   // the Recovery Phrase. Needs no token.
@@ -49,12 +56,17 @@ service AccountService {
   rpc GetSignInAnswer(GetSignInAnswerRequest) returns (GetSignInAnswerResponse);
   // Hands the waiting device the sealed account key, or turns it away.
   rpc DecideSignIn(DecideSignInRequest) returns (DecideSignInResponse);
+  // Answers once a device that logged in as the caller starts or stops waiting with a code, or
+  // after a while, so the app can ask for the code by itself.
+  rpc AwaitSignIn(AwaitSignInRequest) returns (AwaitSignInResponse);
 
   // Reads the caller's account and its keys.
   rpc WhoAmI(WhoAmIRequest) returns (WhoAmIResponse);
   // Replaces the account's keys, signed by the Recovery Phrase or by the old account key. A device
   // that gets no copy of the new account key is signed out in the same step.
   rpc ChangeKeys(ChangeKeysRequest) returns (ChangeKeysResponse);
+  // Reads what the caller may keep on the server and how much it does.
+  rpc GetPlan(GetPlanRequest) returns (GetPlanResponse);
   // Replaces the caller's sealed profile.
   rpc SetProfile(SetProfileRequest) returns (SetProfileResponse);
   // Deletes the caller's account and its graphs: at once with the Recovery Phrase, otherwise after
@@ -110,6 +122,13 @@ message GetServerInfoResponse {
   string version = 5;
   // Whether it runs inside the app on someone's device. Accounts there have no Recovery Phrase.
   bool device = 6;
+  // The name of the login service people log in with, such as "Stokker Technologies"; empty when
+  // accounts come from setup codes and invites.
+  string provider = 7;
+  // The operator's own words for it, such as "family". Signed-in devices only.
+  repeated string tags = 8;
+  // The operator's own values, such as "location" and "basement". Signed-in devices only.
+  map<string, string> attributes = 9;
 }
 
 // Asks what a code is for.
@@ -126,9 +145,40 @@ message CheckCodeResponse {
   Invitation invitation = 2;
 }
 
+// Starts a login.
+message BeginLoginRequest {
+  // The port of 127.0.0.1 the app listens on, where the browser brings the code back to.
+  uint32 port = 1;
+}
+
+// A login that waits for the browser.
+message BeginLoginResponse {
+  // The secret the app names the login with.
+  string login = 1;
+  // The address to open in the browser.
+  string url = 2;
+  // Seconds until the login expires.
+  uint32 expires_in = 3;
+}
+
+// Finishes a login.
+message FinishLoginRequest {
+  // The secret `BeginLogin` returned.
+  string login = 1;
+  // The code the browser brought back.
+  string code = 2;
+}
+
+// Someone logged in.
+message FinishLoginResponse {
+  // Whether the login has an account here, which a device signs in to with a code or the Recovery
+  // Phrase: a login alone opens nothing.
+  bool known = 1;
+}
+
 // Makes an account.
 message CreateAccountRequest {
-  // The setup code, invite, or code of a share link.
+  // The setup code, invite, or code of a share link; empty when a login is enough.
   string code = 1;
   // The account's id, 32 random hexadecimal digits the device chose.
   string account = 2;
@@ -142,6 +192,11 @@ message CreateAccountRequest {
   NewDevice device = 6;
   // For a share link: joins its graph in the same step.
   Join join = 7;
+  // The finished login the account belongs to, on a server with a login service.
+  string login = 8;
+  // Whether the login leaves the account it had, which is then deleted after 30 days unless one of
+  // its devices or its Recovery Phrase brings it back.
+  bool start_again = 9;
 }
 
 // The new account's first device.
@@ -151,7 +206,11 @@ message CreateAccountResponse {
 }
 
 // Starts a sign-in.
-message BeginSignInRequest {}
+message BeginSignInRequest {
+  // A finished login that has an account: only that account's devices can then approve, and they ask
+  // for the code by themselves. Optional.
+  string login = 1;
+}
 
 // A sign-in that waits.
 message BeginSignInResponse {
@@ -278,6 +337,18 @@ message DecideSignInRequest {
 // The decision was passed on.
 message DecideSignInResponse {}
 
+// Waits for a device that logged in as the caller.
+message AwaitSignInRequest {
+  // Whether one was waiting the last time; the call answers as soon as that is no longer so.
+  bool waiting = 1;
+}
+
+// Whether a device waits.
+message AwaitSignInResponse {
+  // Whether a device that logged in as the caller shows a code.
+  bool waiting = 1;
+}
+
 // Asks for the caller's account.
 message WhoAmIRequest {}
 
@@ -320,6 +391,33 @@ message ChangeKeysRequest {
 message ChangeKeysResponse {
   // The new device's token and account, when the caller had no token.
   SignedIn signed_in = 1;
+}
+
+// Asks what the caller may keep.
+message GetPlanRequest {
+  // Whether to ask the login service again first, such as after a new plan was chosen.
+  bool refresh = 1;
+}
+
+// What the caller may keep on the server.
+message GetPlanResponse {
+  // The plan's name for people; empty without one.
+  string label = 1;
+  // The bytes the caller's graphs take up.
+  uint64 used = 2;
+  // The most bytes they may take up; unset without a limit.
+  optional uint64 storage = 3;
+  // The most graphs the caller may keep here; unset without a limit. The oldest ones count.
+  optional uint32 graphs = 4;
+  // The most people who can open them, the caller included; unset without a limit.
+  optional uint32 people = 5;
+  // When the graphs beyond the limit are deleted, in Unix milliseconds, once a plan has ended; 0
+  // when none are.
+  int64 deleted_at = 6;
+  // Where to choose a plan, for the browser; empty when there are none.
+  string url = 7;
+  // Whether the login ran out, so the plan does not count until the caller logs in again.
+  bool login_again = 8;
 }
 
 // Replaces the profile.
@@ -594,6 +692,8 @@ message Graph {
   repeated GraphKey keys = 8;
   // The owner and the newest member list the caller trusts, sealed for its own devices.
   bytes sealed_pin = 9;
+  // The bytes it takes up on the server.
+  uint64 size = 10;
 }
 
 // What an account trusts about a graph someone else owns, sealed for its own devices.

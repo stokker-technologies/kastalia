@@ -20,6 +20,7 @@
 /* === Imports === */
 
 // Standard Library Imports
+use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -38,6 +39,7 @@ use crate::theme::{serif_family, ui};
 use kastalia_engine::export::Exporter;
 use kastalia_engine::sync::Identity as Account;
 use kastalia_engine::{Access, DEFAULT_PRINCIPAL, Graph, Host, Job};
+use kastalia_server::plans::Plans;
 use kastalia_server::{Attached, Config, Keys, LOCAL_OWNER, OWN_DEVICE, Server};
 
 /* === Constants === */
@@ -428,6 +430,10 @@ fn start_embedded(data_dir: &Path, library: &Path) -> Result<Embedded, String> {
         name: crate::product!().to_owned(),
         identifier: String::new(),
         description: String::new(),
+        tags: Vec::new(),
+        attributes: BTreeMap::new(),
+        provider: None,
+        plans: Plans::default(),
         url: None,
         owner_code: None,
         admins: Vec::new(),

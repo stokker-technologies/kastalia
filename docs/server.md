@@ -34,7 +34,61 @@ people see.
   that entry. Its token holds the account key, which signs the machine in at every run; the server never
   sees the token, and ends a machine's login after a day without a call.
 
-Sign-in through an OIDC provider comes in a later phase.
+## Accounts From a Login Service
+
+A server for many people can take logins from any OpenID Connect provider instead of sending invites.
+Whoever can log in there gets an account:
+
+```toml
+# config.toml in the data folder
+accounts = "login"
+
+[server]
+label = "Example Notes"
+url = "https://notes.example.com"
+
+[provider]
+name = "Example"                              # what people see
+issuer = "https://login.example.com"
+client_id = "kastalia"
+plans_url = "https://example.com/plans"       # optional
+```
+
+Register the server at the provider as a confidential client with the redirect address
+`https://notes.example.com/login/callback`, and give the server the client's secret in
+`KASTALIA_PROVIDER_SECRET`. It is read from nowhere else.
+
+A login says who someone is. It never opens a graph: a second device still needs a code from the first
+one, or the Recovery Phrase. The server asks the provider for `openid offline_access` and keeps the
+person's id there, their plan and a refresh token. It asks for no name or email address.
+
+The setup code and invites still work, without a login. Someone with a share link logs in first.
+
+### Plans and Limits
+
+Nothing is limited unless the settings say so. `[free]` is for everyone without a plan, on any server.
+`[plans.<name>]` is for people whose profile at the provider (its UserInfo) has a `plan` claim with that name:
+
+```toml
+[free]
+graphs = 1
+storage = "250 MiB"
+people = 5              # who can open the graphs, their owner included
+total = "20 GiB"        # everyone without a plan together
+unused = "12 months"    # deletes accounts nobody used for that long
+
+[plans.personal]
+label = "Personal"
+storage = "50 GiB"
+```
+
+- A limit left out is no limit, and operators have none.
+- A graph counts for its owner, whoever writes in it. A machine is not a person.
+- On a full account syncing up stops and the app says why. Reading, receiving and deleting go on, and what
+  waits is sent once there is room.
+- When a plan ends, the oldest graphs that still fit go on syncing. The others stay readable for 90 days
+  and are then deleted from the server; copies on devices stay. Nobody loses access to a shared graph at once.
+- The server asks the provider about each plan once a day, and when someone presses Check Again.
 
 ## This Device
 
@@ -106,17 +160,23 @@ over the internet; platforms such as Railway terminate TLS for you.
 | `KASTALIA_SERVER_LABEL` | `Kastalia Server` | The name devices show; `KASTALIA_SERVER_NAME` still works |
 | `KASTALIA_SERVER_DESCRIPTION` | none | A sentence devices show under it |
 | `KASTALIA_SERVER_IDENTIFIER` | none | A short stable name of your own, such as `dana-notes` |
-| `KASTALIA_SERVER_URL` | the request's `Host` | The address people reach the server at, which a sign-in with a Recovery Phrase names |
+| `KASTALIA_SERVER_TAGS` | none | Words of your own, separated by commas, such as `family, basement`. Signed-in devices show them |
+| `KASTALIA_SERVER_ATTRIBUTES` | none | Values of your own for scripts, such as `region=eu, tier=2` |
+| `KASTALIA_SERVER_URL` | the request's `Host` | The address people reach the server at, which a sign-in with a Recovery Phrase names. Needed for logins |
 | `KASTALIA_OWNER_CODE` | none | A one-time code of your own, at least 16 letters and digits, that creates the owner, or a new one (see above) |
 | `KASTALIA_ADMINS` | none | Account ids that operate the server, separated by commas |
+| `KASTALIA_ACCOUNTS` | `invited` | `login` takes accounts from a [login service](#accounts-from-a-login-service) |
+| `KASTALIA_PROVIDER_NAME`, `_ISSUER`, `_CLIENT_ID`, `_PLANS_URL` | none | The login service, as in `[provider]` |
+| `KASTALIA_PROVIDER_SECRET` | none | The server's client secret there |
 
 Except for the data folder, the same settings can live in `config.toml` in that folder, as
-`address`, `owner_code`, `admins` (a list) and a `[server]` table with `label`, `description`,
-`identifier` and `url`. An environment variable wins over the
-file.
+`address`, `owner_code`, `admins` (a list), `accounts` and a `[server]` table with `label`,
+`description`, `identifier`, `tags` (a list), `attributes` (a table) and `url`. An environment variable
+wins over the file. The provider's secret comes from the environment only, and limits from the file only.
 
 Routes on the one port: the gRPC and gRPC-Web services `kastalia.server.v2.AccountService` and
-`kastalia.sync.v1.SyncService`, `/healthz`, and `/.well-known/kastalia` (name, version, protocol).
+`kastalia.sync.v1.SyncService`, `/login/callback` for the login service, `/healthz`, and
+`/.well-known/kastalia` (name, version, protocol).
 
 Lists that can run long, such as `ListGraphs`, come in pages: they take a `page_size` (100 by default,
 at most 500) and return a `next_page_token` until the last page.

@@ -38,7 +38,8 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kastalia_engine::sync::sharing::{self, Change, OpenLink, Person, Pins, Shared};
-use kastalia_engine::sync::{Role, account, graphs_on};
+use kastalia_engine::sync::{Role, account, graphs_on, login};
+use kastalia_server::plans;
 
 // Local Imports
 
@@ -562,7 +563,7 @@ fn account_group(entity: &Entity<Outliner>, this: &Outliner, url: &str, account:
             .keywords(["remove server", "sign out"]);
         return SettingGroup::new().item(back.item()).item(forget.item());
     }
-    let facts = this.server.facts.get(&key).copied().unwrap_or_default();
+    let facts = this.server.facts.get(&key).cloned().unwrap_or_default();
     // Someone's Own Device Runs This Server: It Has No Recovery Phrase and Nobody to Invite.
     let on_a_device = url.starts_with("iroh:");
     let id = Row::new("Your Account", copy_button("copy-account-id", account.to_owned()))
@@ -625,7 +626,36 @@ fn account_group(entity: &Entity<Outliner>, this: &Outliner, url: &str, account:
         }
     }
     .keywords(["delete", "close account"]);
+    let plan = {
+        let (outliner, plan, provider) = (entity.downgrade(), facts.plan.clone(), facts.provider.clone());
+        let shown = plans::describe(&plan);
+        let description = match (plan.login_again, plan.deleted_at) {
+            (true, _) => format!("Your login with {provider} ran out, so your plan does not count until you log in again."),
+            (false, 0) => shown,
+            (false, at) => format!("{shown}. The newest graphs, beyond the ones it keeps, are deleted {}.", until(now(), ms(at))),
+        };
+        Row::new("Plan", move |_, _| {
+            let button =
+                |id: &'static str, text: &'static str, act: fn(&mut Outliner, &(String, String), &mut Window, &mut Context<Outliner>)| {
+                    let (outliner, key) = (outliner.clone(), key.clone());
+                    Button::new(id).label(text).small().outline().on_click(move |_, window, cx| {
+                        outliner.update(cx, |this, cx| act(this, &key, window, cx)).ok();
+                    })
+                };
+            let again = || button("plan-login", "Log In Again", |this, key, window, cx| this.renew_login(&key.0, &key.1, window, cx));
+            let choose = || button("plan-choose", "Choose a Plan", |this, key, _, cx| this.choose_plan(key, cx));
+            let check = || button("plan-check", "Check Again", |this, key, window, cx| this.check_plan(&key.0, &key.1, window, cx));
+            h_stack()
+                .gap_2()
+                .children(plan.login_again.then(again))
+                .children(login::is_web(&plan.url).then(choose))
+                .children((!plan.login_again).then(check))
+        })
+        .description(description)
+        .keywords(["plan", "space", "storage", "limit", "upgrade", "subscription"])
+    };
     SettingGroup::new()
+        .items((!facts.provider.is_empty()).then(|| plan.item()))
         .item(devices.item())
         .items((!on_a_device).then(|| phrase.item()))
         .item(sync_all.item())

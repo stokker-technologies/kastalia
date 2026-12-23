@@ -18,6 +18,7 @@
 // Standard Library Imports
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -29,8 +30,10 @@ use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use kastalia_engine::sync::account::{self, SignedIn};
+use kastalia_engine::sync::login;
 use kastalia_engine::sync::sharing::{self, Invitation};
 use kastalia_engine::sync::{Identity, ServerAddress, ServerGraph, ShareLink, graphs_on, join_server};
+use kastalia_protocol::server::v2::GetPlanResponse;
 use kastalia_registry::{Auth, Remote, Saved, Server, identity_key};
 
 // Local Imports
@@ -42,6 +45,9 @@ use crate::theme::ui;
 
 /// How many server graphs are copied here at once.
 const JOINS: usize = 4;
+
+/// How long to wait before asking a server again that did not answer.
+const AWAIT_AGAIN: Duration = Duration::from_secs(60);
 
 /// How often the app asks its servers what changed on its accounts, such as a device that was added.
 const CHECK_EVERY: Duration = Duration::from_secs(5 * 60);
@@ -69,6 +75,12 @@ pub(crate) struct ServerForm {
     /// What the servers last said about the accounts, by url and account id.
     pub(crate) facts: BTreeMap<(String, String), Facts>,
 
+    /// The accounts whose other devices may ask to be let in by a login, which this device waits for.
+    awaiting: BTreeSet<(String, String)>,
+
+    /// The bytes each graph takes up on this device, by its database.
+    pub(crate) sizes: BTreeMap<PathBuf, u64>,
+
     /// The names of devices this one just let in, so their arrival is no news.
     pub(crate) added: Vec<String>,
 
@@ -84,7 +96,7 @@ pub(crate) struct ServerForm {
 }
 
 /// What a server says about an account.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Facts {
     /// Whether it runs the server, and whether it decides who else does.
     pub(crate) operator: bool,
@@ -92,6 +104,19 @@ pub(crate) struct Facts {
 
     /// When it will be deleted, in Unix milliseconds; 0 when it stays.
     pub(crate) deleted_at: i64,
+
+    /// What the server is for and its operator's own words about it.
+    pub(crate) description: String,
+    pub(crate) tags: Vec<String>,
+
+    /// The server's login service, by name; empty without one.
+    pub(crate) provider: String,
+
+    /// What the account may keep there, and how much it does.
+    pub(crate) plan: GetPlanResponse,
+
+    /// Every graph the account can open.
+    pub(crate) graphs: Vec<ServerGraph>,
 }
 
 /// What a dialog with several steps waits for. The answer to something it gave up is dropped.
@@ -127,6 +152,8 @@ impl ServerForm {
             error: None,
             publish_to: None,
             facts: BTreeMap::new(),
+            awaiting: BTreeSet::new(),
+            sizes: BTreeMap::new(),
             added: Vec::new(),
             checking: None,
             joining: BTreeSet::new(),
@@ -488,13 +515,25 @@ impl Outliner {
             let address = asked.address();
             let checked = async {
                 let (account, newer) = account::refresh(&address, &asked.identity).await?;
-                let devices = account::devices(&address, newer.as_ref().unwrap_or(&asked.identity)).await?;
-                Ok::<_, kastalia_engine::Error>((account, newer, devices))
+                let identity = newer.as_ref().unwrap_or(&asked.identity);
+                let devices = account::devices(&address, identity).await?;
+                let info = account::server_info(&address).await?;
+                let facts = Facts {
+                    operator: account.operator,
+                    owner: account.owner,
+                    deleted_at: account.deleted_at,
+                    description: info.description,
+                    tags: info.tags,
+                    provider: info.provider,
+                    plan: account::plan(&address, false).await?,
+                    graphs: graphs_on(&address, identity).await?,
+                };
+                Ok::<_, kastalia_engine::Error>((account, newer, devices, facts))
             };
             Ok(checked.await)
         };
         self.server_call(true, checking, window, cx, move |this, checked: kastalia_engine::Result<_>, window, cx| {
-            let (account, newer, devices) = match checked {
+            let (account, newer, devices, facts) = match checked {
                 Ok(checked) => checked,
                 // The Account Has Other Keys Now, So Nothing Syncs Until the Person Signs In Again.
                 Err(kastalia_engine::Error::Denied(reason)) => {
@@ -507,12 +546,18 @@ impl Outliner {
             if this.account_session(&session.url, &session.account).is_none_or(|now| now.token != session.token) {
                 return;
             }
-            let facts = Facts {
-                operator: account.operator,
-                owner: account.owner,
-                deleted_at: account.deleted_at,
-            };
-            this.server.facts.insert(session.key(), facts);
+            if !facts.provider.is_empty() {
+                this.await_devices(session.clone(), window, cx);
+            }
+            let deleted_at = facts.deleted_at;
+            let before = this.server.facts.insert(session.key(), facts);
+            if deleted_at != 0 && before.is_none_or(|before| before.deleted_at == 0) {
+                this.inform(format!(
+                    "Your account on {} is deleted {}. Settings > Server can keep it.",
+                    session.server,
+                    crate::server_settings::until(crate::server_settings::now(), crate::server_settings::ms(deleted_at))
+                ));
+            }
             let name = newer.as_ref().unwrap_or(&session.identity).profile(&account).name;
             if let Some(identity) = &newer {
                 if let Err(error) = this.store_identity(&session.url, identity) {
@@ -550,6 +595,116 @@ impl Outliner {
         });
     }
 
+    /// Waits for a device that logged in to the account of `session`, and asks for the code it shows.
+    /// Ends once this device is signed out.
+    fn await_devices(&mut self, session: ServerSession, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.server.awaiting.insert(session.key()) {
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let mut waiting = false;
+            loop {
+                let address = session.address();
+                let Ok(runtime) = crate::service::runtime() else { break };
+                let answer = runtime.spawn(async move { account::await_device(&address, waiting).await }).await;
+                let answer = answer.ok().and_then(Result::ok);
+                let live = this.update_in(cx, |this, window, cx| {
+                    let live = this.account_session(&session.url, &session.account).is_some_and(|now| now.token == session.token);
+                    if live && answer.is_some_and(|now| now && !waiting) {
+                        this.device_waits(&session, window, cx);
+                    }
+                    live
+                });
+                if !live.unwrap_or(false) {
+                    break;
+                }
+                waiting = answer.unwrap_or(waiting);
+                cx.background_executor().timer(if answer.is_some() { Duration::from_secs(1) } else { AWAIT_AGAIN }).await;
+            }
+            this.update(cx, |this, _| this.server.awaiting.remove(&session.key())).ok();
+        })
+        .detach();
+    }
+
+    /// Someone logged in to the account on another device, which shows a code now.
+    fn device_waits(&mut self, session: &ServerSession, window: &mut Window, cx: &mut Context<Self>) {
+        // Never Over Something the Person Is in the Middle Of.
+        if window.has_active_dialog(cx) {
+            self.inform(format!("Another device wants to join your account on {}. Open Settings > Server > Add a Device.", session.server));
+            return cx.notify();
+        }
+        self.open_add_device(&session.url, &session.account, window, cx);
+        cx.notify();
+    }
+
+    /// Logs in to the account again in the browser, once its login ran out and its plan with it.
+    pub(crate) fn renew_login(&mut self, url: &str, account: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.account_session(url, account) else { return };
+        let address = session.address();
+        let beginning = async move { login::begin(&address).await.map_err(refusal) };
+        self.server_call(true, beginning, window, cx, move |this, begun, window, cx| {
+            cx.open_url(begun.url());
+            let finishing = async move { begun.wait().await.map_err(refusal) };
+            this.server_call(true, finishing, window, cx, move |this, _, window, cx| {
+                window.activate_window();
+                this.inform(format!("Logged in to {} again.", session.server));
+                this.check_account(session, window, cx);
+            });
+        });
+    }
+
+    /// Asks the login service which plan the account has now, such as after choosing one.
+    pub(crate) fn check_plan(&mut self, url: &str, account: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.account_session(url, account) else { return };
+        let address = session.address();
+        let asking = async move { account::plan(&address, true).await.map_err(refusal) };
+        self.server_call(true, asking, window, cx, move |this, plan, _, cx| {
+            this.inform(match plan.label.as_str() {
+                "" => format!("Your account on {} has no plan.", session.server),
+                label => format!("Your account on {} has the {label} plan.", session.server),
+            });
+            this.server.facts.entry(session.key()).or_default().plan = plan;
+            cx.notify();
+        });
+    }
+
+    /// Brings the Graphs view up to date: what the servers hold, and how big the graphs here are.
+    pub(crate) fn look_over_graphs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for session in self.sessions() {
+            self.check_account(session, window, cx);
+        }
+        let databases: Vec<PathBuf> = self.registry.graphs.iter().map(|graph| graph.path.clone()).collect();
+        let measuring = cx.background_executor().spawn(async move {
+            databases.into_iter().map(|database| (kept_at(&database), database)).map(|(size, database)| (database, size)).collect()
+        });
+        cx.spawn(async move |this, cx| {
+            let sizes: BTreeMap<PathBuf, u64> = measuring.await;
+            this.update(cx, |this, cx| {
+                this.server.sizes = sizes;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Copies the graph `id` of a server account here, without leaving the open graph.
+    pub(crate) fn sync_here(&mut self, key: &(String, String), id: String, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.account_session(&key.0, &key.1) else {
+            return self.server_fail(SIGNED_OUT.into(), cx);
+        };
+        self.server.error = None;
+        self.registry.set_stopped(&session.url, &session.account, &id, false);
+        self.save_registry();
+        self.server_join(session, id, name, false, window, cx);
+        cx.notify();
+    }
+
+    /// Whether the server graph `id` is being copied here.
+    pub(crate) fn is_arriving(&self, id: &str) -> bool {
+        self.server.joining.contains(id) || self.server.queued.iter().any(|(_, queued)| queued.id == id)
+    }
+
     /// Lists the account's graphs and, when the account syncs all its graphs here, copies each one
     /// this device lacks into the library, except the graphs stopped here.
     pub(crate) fn sync_account(&mut self, session: ServerSession, window: &mut Window, cx: &mut Context<Self>) {
@@ -563,6 +718,7 @@ impl Outliner {
             if this.server.session.as_ref().is_some_and(|shown| shown.url == session.url && shown.account == session.account) {
                 this.server.graphs.clone_from(&graphs);
             }
+            this.server.facts.entry(session.key()).or_default().graphs.clone_from(&graphs);
             let Some(server) = this.registry.server(&session.url, &session.account) else { return };
             if !server.sync_all {
                 return cx.notify();
@@ -848,6 +1004,21 @@ impl Outliner {
 /// Whether the open graph still has a server remote, which Disconnect in the Graphs view removes.
 pub(crate) fn has_server_remote(this: &Outliner) -> bool {
     this.registry.get(&this.graph_name).is_some_and(|graph| graph.remotes.iter().any(Remote::is_server))
+}
+
+/// The bytes the graph whose database is `database` takes up here, attached files included.
+fn kept_at(database: &Path) -> u64 {
+    fn files(folder: &Path) -> u64 {
+        let Ok(entries) = std::fs::read_dir(folder) else { return 0 };
+        // Links Are Not Followed: What They Point To Is Not the Graph's.
+        let size = |entry: std::fs::DirEntry| match entry.metadata() {
+            Ok(meta) if meta.is_dir() => files(&entry.path()),
+            Ok(meta) => meta.len(),
+            Err(_) => 0,
+        };
+        entries.flatten().map(size).sum()
+    }
+    std::fs::metadata(database).map_or(0, |meta| meta.len()) + files(&kastalia_runtime::files_folder(database))
 }
 
 /// Why a server call failed, in the words that say what to do.

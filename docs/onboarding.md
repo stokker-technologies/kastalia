@@ -7,13 +7,29 @@ sync through it. There are no passwords. [Server](server.md) covers running one,
 | You have | You get in with |
 | --- | --- |
 | A new server | The setup code it prints, which makes its first account |
+| A server with a login service | Your login there, in the browser, which makes your account |
 | An invite | The invite code, which makes your account |
 | A share link | The link, which makes your account and opens the graph |
 | Another device that is signed in | A code: the new device shows it, you type it on the other one |
 | No device any more | Your Recovery Phrase |
 
 The first start opens the tour behind one question: where should graphs live? Stay local, or add a
-server. File > Add Server… is the same screen later.
+server. An [organization pack](architecture.md) can offer a hosted server there too. File > Add Server…
+is the same screen later.
+
+Graphs lists every place that keeps graphs: this device, then each server, with its graphs, their size
+and what the plan allows. Sync Here brings a graph to this device.
+
+## Logging In With a Browser
+
+Some servers take their accounts from a [login service](server.md#accounts-from-a-login-service). Add
+Server then opens the browser and goes on by itself afterwards. The login only says who you are:
+
+- **New there:** you get your Recovery Phrase and an account.
+- **Already have an account:** your other devices ask for this device's code by themselves. The
+  Recovery Phrase works too.
+- **Neither a device nor the phrase:** Start Again makes an empty account for the same login. The old one is
+  deleted after 30 days, unless one of your devices brings it back.
 
 ## Keys
 
@@ -76,10 +92,12 @@ FileVault or LUKS. Linux has no prompt an app can show without a polkit action, 
 | Where | What |
 | --- | --- |
 | `kastalia-crypto` | `phrase`, `cpace` and `pair` (the code), `identity`, `members`, `link` |
-| `kastalia-engine::sync::account` | Making accounts, signing in, codes, new keys, devices |
+| `kastalia-engine::sync::account` | Making accounts, signing in, codes, new keys, devices, plans |
+| `kastalia-engine::sync::login` | The device's side of a login in the browser |
 | `kastalia-engine::sync::sharing` | Member lists, links, graph keys |
+| `kastalia-server` | `login` (the provider's client) and `plans` (limits) |
 | `kastalia-storage::control` | What a server keeps, and the time limits |
-| `kastalia-gui` | `sign_in`, `phrase`, `account`, `server_settings`, `share` |
+| `kastalia-gui` | `sign_in`, `phrase`, `account`, `server_settings`, `share`, `graphs` |
 | `kastalia-cli` | `kastalia auth` ([Command Line](cli.md#logging-in)) |
 
 The code exchange is Kastalia's own implementation of CPace, and nobody outside the project has

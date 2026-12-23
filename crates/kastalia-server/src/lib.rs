@@ -26,6 +26,8 @@ pub mod backup;
 pub mod config;
 mod graphs;
 mod http;
+pub mod login;
+pub mod plans;
 mod relay;
 pub mod secret;
 mod server;

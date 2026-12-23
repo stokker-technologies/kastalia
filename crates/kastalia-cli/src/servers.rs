@@ -29,6 +29,7 @@ use kastalia_engine::sync::{Destination, Identity, ServerAddress, graphs_on, joi
 use kastalia_registry::{
     Auth, FILE, Graph, Keychain, Registry, Remote, Saved, Secrets, Server, Session as Memory, config_dir, identity_key, library_dir, policy,
 };
+use kastalia_server::plans;
 
 /* === Structs === */
 
@@ -55,6 +56,12 @@ pub struct Session {
     /// The name the server lists this device under.
     pub device: String,
     pub saved: Saved,
+
+    /// The account's plan and what it uses, on a server with a login service.
+    pub plan: Option<String>,
+
+    /// Whether that service has to hear from the person again before their plan counts.
+    pub login_again: bool,
 }
 
 /// Secrets that last as long as this command, which counts as kept: a machine's token brings them
@@ -138,9 +145,16 @@ impl Servers {
         let (address, identity) = self.current(server).await?;
         let devices = account::devices(&address, &identity).await.map_err(reason)?;
         let device = devices.into_iter().find(|device| device.current);
+        let info = account::server_info(&address).await.map_err(reason)?;
+        let plan = match info.provider.is_empty() {
+            true => None,
+            false => Some(account::plan(&address, false).await.map_err(reason)?),
+        };
         Ok(Session {
             device: device.map_or_else(|| "unnamed".to_owned(), |device| device.name),
             saved: self.secrets.place(&server.secret_key()).unwrap_or(Saved::Session),
+            login_again: plan.as_ref().is_some_and(|plan| plan.login_again),
+            plan: plan.as_ref().map(plans::describe),
         })
     }
 

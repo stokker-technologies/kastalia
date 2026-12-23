@@ -12,14 +12,17 @@
 // device tokens and codes are stored as their SHA-256, which the caller computes. Names and keys
 // are stored as devices sealed them, and graph content lives in each graph's own log, never here.
 //
-// [`sharing`] holds the graphs, their members, links and keys.
+// [`sharing`] holds the graphs, their members, links and keys, and [`logins`] who logs in at an outside
+// provider.
 
 /* === Modules === */
 
+mod logins;
 mod sharing;
 
 /* === Re-Exports === */
 
+pub use logins::{Login, Who};
 pub use sharing::{
     Change, Changed, GraphKey, GraphRecord, Joined, Link, ListedGraph, ListedLink, ListedMember, Member, NewLink, NewMachine,
 };
@@ -44,7 +47,12 @@ const OWNER: i64 = 1;
 const OPERATOR: i64 = 2;
 
 /// The control database's schema version, kept in `user_version`.
-pub const VERSION: i64 = 7;
+pub const VERSION: i64 = 8;
+
+/// The oldest version that can be brought up to date. Version 7 replaced every key and sealed every
+/// name, so nothing from before can be carried over: a server moves an older database aside and starts
+/// empty.
+pub const OLDEST: i64 = 7;
 
 /// How long the keys an account had stay usable after a change its Recovery Phrase did not sign.
 pub const UNDO_LIFE: i64 = 7 * DAY;
@@ -57,8 +65,7 @@ pub const MACHINE_IDLE: i64 = DAY;
 
 const DAY: i64 = 24 * 60 * 60 * 1000;
 
-/// The whole schema. Version 7 replaced every key and sealed every name, so nothing from before can
-/// be carried over: a server moves an older database aside and starts empty.
+/// The schema of version 7; [`logins`] adds version 8.
 ///
 /// Every BLOB is public, signed or sealed by devices. `accounts.number` counts the changes of an
 /// account's keys, and a graph key's `number` is the count of the key it is sealed to, so the
@@ -394,7 +401,7 @@ impl CodeKind {
 }
 
 impl Control {
-    /// Opens or creates the control database at `path`. One from before [`VERSION`] is refused:
+    /// Opens or creates the control database at `path`. One from before [`OLDEST`] is refused:
     /// see [`Control::version_at`].
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         Self::prepare(Connection::open(path)?)
@@ -424,7 +431,12 @@ impl Control {
         match found {
             0 => {
                 transaction.execute_batch(SCHEMA)?;
+                transaction.execute_batch(logins::SCHEMA)?;
                 transaction.execute("INSERT INTO server (key, value) VALUES ('id', lower(hex(randomblob(16))))", [])?;
+                transaction.pragma_update(None, "user_version", VERSION)?;
+            }
+            7 => {
+                transaction.execute_batch(logins::SCHEMA)?;
                 transaction.pragma_update(None, "user_version", VERSION)?;
             }
             VERSION => {}
@@ -923,7 +935,7 @@ impl Control {
     pub fn ask_sign_in(&mut self, locator: &str, account: &str, approver: &str, share: &[u8]) -> Result<bool> {
         self.step(
             "UPDATE sign_ins SET state = 'asked', account = ?3, approver = ?4, share = ?5
-             WHERE locator = ?1 AND state = 'waiting' AND expires_at > ?2",
+             WHERE locator = ?1 AND state = 'waiting' AND expires_at > ?2 AND COALESCE(wanted, ?3) = ?3",
             params![locator, now(), account, approver, share],
         )
     }
@@ -1371,16 +1383,90 @@ mod tests {
     }
 
     #[test]
+    fn a_login_opens_one_account_and_the_one_before_can_take_it_back() {
+        let mut control = Control::open_in_memory().unwrap();
+        for id in ["ana", "again"] {
+            join(&mut control, id, None).unwrap();
+        }
+        let who = |plan: &str| Who {
+            issuer: "https://login.example".into(),
+            subject: "1".into(),
+            token: "refresh".into(),
+            plan: plan.into(),
+        };
+        let opens = |control: &Control| control.login("https://login.example", "1").unwrap().unwrap().account;
+        let ends = |control: &Control, id: &str| control.account(id).unwrap().unwrap().delete_at.is_some();
+        control.set_login(&who("personal"), "ana").unwrap();
+        control.set_login(&who("personal"), "again").unwrap();
+        assert_eq!((opens(&control).as_str(), ends(&control, "ana"), ends(&control, "again")), ("again", true, false));
+        control.set_delete_at("ana", None).unwrap();
+        control.take_back_login("ana").unwrap();
+        assert_eq!((opens(&control).as_str(), ends(&control, "ana"), ends(&control, "again")), ("ana", false, true));
+
+        // A Plan That Ends Is Remembered Until There Is Another.
+        assert_eq!(control.logins_to_check(LATER).unwrap().len(), 1);
+        control.renew_login("ana", "next", "").unwrap();
+        let ended = control.login_of("ana").unwrap().unwrap();
+        assert!(ended.ended_at.is_some() && ended.who.token == "next");
+        control.lapse_login("ana").unwrap();
+        let lapsed = control.login_of("ana").unwrap().unwrap();
+        assert_eq!((lapsed.lapsed, lapsed.ended_at), (true, ended.ended_at));
+        assert!(control.logins_to_check(LATER).unwrap().is_empty(), "only the person can log in again");
+        control.renew_login("ana", "newer", "personal").unwrap();
+        assert_eq!(control.login_of("ana").unwrap().unwrap().ended_at, None);
+
+        // A Device That Logged In Is Let In Only by a Device of Its Account.
+        assert!(control.begin_sign_in("request", "WDJB", LATER).unwrap());
+        control.want_sign_in("request", "ana").unwrap();
+        assert!(control.is_wanted("ana").unwrap() && !control.is_wanted("again").unwrap());
+        assert!(!control.ask_sign_in("WDJB", "again", "again", b"share").unwrap());
+        assert!(control.ask_sign_in("WDJB", "ana", "ana", b"share").unwrap());
+        assert!(!control.is_wanted("ana").unwrap());
+    }
+
+    #[test]
+    fn accounts_nobody_used_are_found_and_people_are_counted_once() {
+        let mut control = Control::open_in_memory().unwrap();
+        for id in ["ana", "kim"] {
+            join(&mut control, id, None).unwrap();
+        }
+        control.set_operator("kim", true).unwrap();
+        assert!(control.unused_accounts(0).unwrap().is_empty());
+        assert_eq!(control.unused_accounts(LATER).unwrap(), ["ana"], "whoever runs the server stays");
+        for graph in ["one", "two"] {
+            control.add_graph(graph, "ana", "").unwrap();
+            let sql = "INSERT INTO members (graph, account, role, added_at) VALUES (?1, 'kim', 'viewer', 0)";
+            control.connection.execute(sql, [graph]).unwrap();
+        }
+        assert_eq!(control.owned_graphs("ana").unwrap(), ["one", "two"]);
+        assert_eq!(control.people_on_graphs_of("ana").unwrap(), ["kim"]);
+    }
+
+    #[test]
+    fn a_database_from_before_logins_is_brought_up_to_date() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("control.db");
+        let connection = Connection::open(&path).unwrap();
+        connection.execute_batch(SCHEMA).unwrap();
+        connection.pragma_update(None, "user_version", 7).unwrap();
+        drop(connection);
+        let mut control = Control::open(&path).unwrap();
+        join(&mut control, "ana", None).unwrap();
+        assert_eq!(control.login_of("ana").unwrap(), None);
+        assert_eq!(Control::version_at(&path).unwrap(), Some(VERSION));
+    }
+
+    #[test]
     fn an_older_database_is_refused_and_its_agents_can_be_taken_over() {
         let folder = tempfile::tempdir().unwrap();
         let (old, new) = (folder.path().join("old.db"), folder.path().join("control.db"));
         assert_eq!(Control::version_at(&old).unwrap(), None);
         let mut control = Control::open(&old).unwrap();
         let agent = control.set_agent_token("agent:Claude", "hash", true).unwrap();
-        control.connection.pragma_update(None, "user_version", VERSION - 1).unwrap();
+        control.connection.pragma_update(None, "user_version", OLDEST - 1).unwrap();
         drop(control);
         assert!(matches!(Control::open(&old), Err(crate::Error::NeedsMigration { .. })));
-        assert_eq!(Control::version_at(&old).unwrap(), Some(VERSION - 1));
+        assert_eq!(Control::version_at(&old).unwrap(), Some(OLDEST - 1));
         let mut control = Control::open(&new).unwrap();
         control.adopt_agents(&old).unwrap();
         assert_eq!(control.agent_tokens().unwrap(), [agent]);

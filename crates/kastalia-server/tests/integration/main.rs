@@ -37,6 +37,7 @@ use kastalia_server::{Config, LOCAL_OWNER, OWN_DEVICE, Server};
 use kastalia_storage::control::Keys;
 
 mod keys;
+mod login;
 mod machines;
 mod relay;
 

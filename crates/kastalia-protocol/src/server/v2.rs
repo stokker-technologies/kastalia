@@ -5,7 +5,7 @@
 pub struct GetServerInfoRequest {}
 /// What the server is.
 #[allow(clippy::all)]
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct GetServerInfoResponse {
     /// The server's permanent id. A renamed or moved server keeps it.
     #[prost(string, tag = "1")]
@@ -25,6 +25,19 @@ pub struct GetServerInfoResponse {
     /// Whether it runs inside the app on someone's device. Accounts there have no Recovery Phrase.
     #[prost(bool, tag = "6")]
     pub device: bool,
+    /// The name of the login service people log in with, such as "Stokker Technologies"; empty when
+    /// accounts come from setup codes and invites.
+    #[prost(string, tag = "7")]
+    pub provider: ::prost::alloc::string::String,
+    /// The operator's own words for it, such as "family". Signed-in devices only.
+    #[prost(string, repeated, tag = "8")]
+    pub tags: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// The operator's own values, such as "location" and "basement". Signed-in devices only.
+    #[prost(map = "string, string", tag = "9")]
+    pub attributes: ::std::collections::HashMap<
+        ::prost::alloc::string::String,
+        ::prost::alloc::string::String,
+    >,
 }
 /// Asks what a code is for.
 #[allow(clippy::all)]
@@ -45,11 +58,53 @@ pub struct CheckCodeResponse {
     #[prost(message, optional, tag = "2")]
     pub invitation: ::core::option::Option<Invitation>,
 }
+/// Starts a login.
+#[allow(clippy::all)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BeginLoginRequest {
+    /// The port of 127.0.0.1 the app listens on, where the browser brings the code back to.
+    #[prost(uint32, tag = "1")]
+    pub port: u32,
+}
+/// A login that waits for the browser.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BeginLoginResponse {
+    /// The secret the app names the login with.
+    #[prost(string, tag = "1")]
+    pub login: ::prost::alloc::string::String,
+    /// The address to open in the browser.
+    #[prost(string, tag = "2")]
+    pub url: ::prost::alloc::string::String,
+    /// Seconds until the login expires.
+    #[prost(uint32, tag = "3")]
+    pub expires_in: u32,
+}
+/// Finishes a login.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct FinishLoginRequest {
+    /// The secret `BeginLogin` returned.
+    #[prost(string, tag = "1")]
+    pub login: ::prost::alloc::string::String,
+    /// The code the browser brought back.
+    #[prost(string, tag = "2")]
+    pub code: ::prost::alloc::string::String,
+}
+/// Someone logged in.
+#[allow(clippy::all)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct FinishLoginResponse {
+    /// Whether the login has an account here, which a device signs in to with a code or the Recovery
+    /// Phrase: a login alone opens nothing.
+    #[prost(bool, tag = "1")]
+    pub known: bool,
+}
 /// Makes an account.
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct CreateAccountRequest {
-    /// The setup code, invite, or code of a share link.
+    /// The setup code, invite, or code of a share link; empty when a login is enough.
     #[prost(string, tag = "1")]
     pub code: ::prost::alloc::string::String,
     /// The account's id, 32 random hexadecimal digits the device chose.
@@ -70,6 +125,13 @@ pub struct CreateAccountRequest {
     /// For a share link: joins its graph in the same step.
     #[prost(message, optional, tag = "7")]
     pub join: ::core::option::Option<Join>,
+    /// The finished login the account belongs to, on a server with a login service.
+    #[prost(string, tag = "8")]
+    pub login: ::prost::alloc::string::String,
+    /// Whether the login leaves the account it had, which is then deleted after 30 days unless one of
+    /// its devices or its Recovery Phrase brings it back.
+    #[prost(bool, tag = "9")]
+    pub start_again: bool,
 }
 /// The new account's first device.
 #[allow(clippy::all)]
@@ -81,8 +143,13 @@ pub struct CreateAccountResponse {
 }
 /// Starts a sign-in.
 #[allow(clippy::all)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct BeginSignInRequest {}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BeginSignInRequest {
+    /// A finished login that has an account: only that account's devices can then approve, and they ask
+    /// for the code by themselves. Optional.
+    #[prost(string, tag = "1")]
+    pub login: ::prost::alloc::string::String,
+}
 /// A sign-in that waits.
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -256,6 +323,22 @@ pub struct DecideSignInRequest {
 #[allow(clippy::all)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct DecideSignInResponse {}
+/// Waits for a device that logged in as the caller.
+#[allow(clippy::all)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct AwaitSignInRequest {
+    /// Whether one was waiting the last time; the call answers as soon as that is no longer so.
+    #[prost(bool, tag = "1")]
+    pub waiting: bool,
+}
+/// Whether a device waits.
+#[allow(clippy::all)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct AwaitSignInResponse {
+    /// Whether a device that logged in as the caller shows a code.
+    #[prost(bool, tag = "1")]
+    pub waiting: bool,
+}
 /// Asks for the caller's account.
 #[allow(clippy::all)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -317,6 +400,44 @@ pub struct ChangeKeysResponse {
     /// The new device's token and account, when the caller had no token.
     #[prost(message, optional, tag = "1")]
     pub signed_in: ::core::option::Option<SignedIn>,
+}
+/// Asks what the caller may keep.
+#[allow(clippy::all)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GetPlanRequest {
+    /// Whether to ask the login service again first, such as after a new plan was chosen.
+    #[prost(bool, tag = "1")]
+    pub refresh: bool,
+}
+/// What the caller may keep on the server.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GetPlanResponse {
+    /// The plan's name for people; empty without one.
+    #[prost(string, tag = "1")]
+    pub label: ::prost::alloc::string::String,
+    /// The bytes the caller's graphs take up.
+    #[prost(uint64, tag = "2")]
+    pub used: u64,
+    /// The most bytes they may take up; unset without a limit.
+    #[prost(uint64, optional, tag = "3")]
+    pub storage: ::core::option::Option<u64>,
+    /// The most graphs the caller may keep here; unset without a limit. The oldest ones count.
+    #[prost(uint32, optional, tag = "4")]
+    pub graphs: ::core::option::Option<u32>,
+    /// The most people who can open them, the caller included; unset without a limit.
+    #[prost(uint32, optional, tag = "5")]
+    pub people: ::core::option::Option<u32>,
+    /// When the graphs beyond the limit are deleted, in Unix milliseconds, once a plan has ended; 0
+    /// when none are.
+    #[prost(int64, tag = "6")]
+    pub deleted_at: i64,
+    /// Where to choose a plan, for the browser; empty when there are none.
+    #[prost(string, tag = "7")]
+    pub url: ::prost::alloc::string::String,
+    /// Whether the login ran out, so the plan does not count until the caller logs in again.
+    #[prost(bool, tag = "8")]
+    pub login_again: bool,
 }
 /// Replaces the profile.
 #[allow(clippy::all)]
@@ -692,6 +813,9 @@ pub struct Graph {
     /// The owner and the newest member list the caller trusts, sealed for its own devices.
     #[prost(bytes = "vec", tag = "9")]
     pub sealed_pin: ::prost::alloc::vec::Vec<u8>,
+    /// The bytes it takes up on the server.
+    #[prost(uint64, tag = "10")]
+    pub size: u64,
 }
 /// What an account trusts about a graph someone else owns, sealed for its own devices.
 #[allow(clippy::all)]
@@ -1160,7 +1284,8 @@ pub mod account_service_client {
             self.inner.unary(req, path, codec).await
         }
         /// Makes an account from keys the device made, with a setup code, an invite or a share link, and
-        /// signs the device in. Needs no token.
+        /// signs the device in. A server with a login service takes a finished login instead of a code, and
+        /// needs one beside a share link. Needs no token.
         pub async fn create_account(
             &mut self,
             request: impl tonic::IntoRequest<super::CreateAccountRequest>,
@@ -1184,6 +1309,61 @@ pub mod account_service_client {
             req.extensions_mut()
                 .insert(
                     GrpcMethod::new("kastalia.server.v2.AccountService", "CreateAccount"),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        /// Starts logging someone in through the server's login service, in the browser. Needs no token.
+        pub async fn begin_login(
+            &mut self,
+            request: impl tonic::IntoRequest<super::BeginLoginRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::BeginLoginResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/kastalia.server.v2.AccountService/BeginLogin",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new("kastalia.server.v2.AccountService", "BeginLogin"),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        /// Shows the code the browser brought back, and says whether the login has an account. With a
+        /// device's token, the login becomes that account's instead, which renews one that ran out.
+        pub async fn finish_login(
+            &mut self,
+            request: impl tonic::IntoRequest<super::FinishLoginRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::FinishLoginResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/kastalia.server.v2.AccountService/FinishLogin",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new("kastalia.server.v2.AccountService", "FinishLogin"),
                 );
             self.inner.unary(req, path, codec).await
         }
@@ -1409,6 +1589,34 @@ pub mod account_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        /// Answers once a device that logged in as the caller starts or stops waiting with a code, or
+        /// after a while, so the app can ask for the code by itself.
+        pub async fn await_sign_in(
+            &mut self,
+            request: impl tonic::IntoRequest<super::AwaitSignInRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::AwaitSignInResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/kastalia.server.v2.AccountService/AwaitSignIn",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new("kastalia.server.v2.AccountService", "AwaitSignIn"),
+                );
+            self.inner.unary(req, path, codec).await
+        }
         /// Reads the caller's account and its keys.
         pub async fn who_am_i(
             &mut self,
@@ -1457,6 +1665,31 @@ pub mod account_service_client {
                 .insert(
                     GrpcMethod::new("kastalia.server.v2.AccountService", "ChangeKeys"),
                 );
+            self.inner.unary(req, path, codec).await
+        }
+        /// Reads what the caller may keep on the server and how much it does.
+        pub async fn get_plan(
+            &mut self,
+            request: impl tonic::IntoRequest<super::GetPlanRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::GetPlanResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/kastalia.server.v2.AccountService/GetPlan",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(GrpcMethod::new("kastalia.server.v2.AccountService", "GetPlan"));
             self.inner.unary(req, path, codec).await
         }
         /// Replaces the caller's sealed profile.
@@ -1902,12 +2135,30 @@ pub mod account_service_server {
             tonic::Status,
         >;
         /// Makes an account from keys the device made, with a setup code, an invite or a share link, and
-        /// signs the device in. Needs no token.
+        /// signs the device in. A server with a login service takes a finished login instead of a code, and
+        /// needs one beside a share link. Needs no token.
         async fn create_account(
             &self,
             request: tonic::Request<super::CreateAccountRequest>,
         ) -> std::result::Result<
             tonic::Response<super::CreateAccountResponse>,
+            tonic::Status,
+        >;
+        /// Starts logging someone in through the server's login service, in the browser. Needs no token.
+        async fn begin_login(
+            &self,
+            request: tonic::Request<super::BeginLoginRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::BeginLoginResponse>,
+            tonic::Status,
+        >;
+        /// Shows the code the browser brought back, and says whether the login has an account. With a
+        /// device's token, the login becomes that account's instead, which renews one that ran out.
+        async fn finish_login(
+            &self,
+            request: tonic::Request<super::FinishLoginRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::FinishLoginResponse>,
             tonic::Status,
         >;
         /// Starts signing a device in to an existing account: with a code typed on another device, or with
@@ -1977,6 +2228,15 @@ pub mod account_service_server {
             tonic::Response<super::DecideSignInResponse>,
             tonic::Status,
         >;
+        /// Answers once a device that logged in as the caller starts or stops waiting with a code, or
+        /// after a while, so the app can ask for the code by itself.
+        async fn await_sign_in(
+            &self,
+            request: tonic::Request<super::AwaitSignInRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::AwaitSignInResponse>,
+            tonic::Status,
+        >;
         /// Reads the caller's account and its keys.
         async fn who_am_i(
             &self,
@@ -1991,6 +2251,11 @@ pub mod account_service_server {
             tonic::Response<super::ChangeKeysResponse>,
             tonic::Status,
         >;
+        /// Reads what the caller may keep on the server and how much it does.
+        async fn get_plan(
+            &self,
+            request: tonic::Request<super::GetPlanRequest>,
+        ) -> std::result::Result<tonic::Response<super::GetPlanResponse>, tonic::Status>;
         /// Replaces the caller's sealed profile.
         async fn set_profile(
             &self,
@@ -2312,6 +2577,96 @@ pub mod account_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = CreateAccountSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/kastalia.server.v2.AccountService/BeginLogin" => {
+                    #[allow(non_camel_case_types)]
+                    struct BeginLoginSvc<T: AccountService>(pub Arc<T>);
+                    impl<
+                        T: AccountService,
+                    > tonic::server::UnaryService<super::BeginLoginRequest>
+                    for BeginLoginSvc<T> {
+                        type Response = super::BeginLoginResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::BeginLoginRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as AccountService>::begin_login(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = BeginLoginSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/kastalia.server.v2.AccountService/FinishLogin" => {
+                    #[allow(non_camel_case_types)]
+                    struct FinishLoginSvc<T: AccountService>(pub Arc<T>);
+                    impl<
+                        T: AccountService,
+                    > tonic::server::UnaryService<super::FinishLoginRequest>
+                    for FinishLoginSvc<T> {
+                        type Response = super::FinishLoginResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::FinishLoginRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as AccountService>::finish_login(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = FinishLoginSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(
@@ -2689,6 +3044,51 @@ pub mod account_service_server {
                     };
                     Box::pin(fut)
                 }
+                "/kastalia.server.v2.AccountService/AwaitSignIn" => {
+                    #[allow(non_camel_case_types)]
+                    struct AwaitSignInSvc<T: AccountService>(pub Arc<T>);
+                    impl<
+                        T: AccountService,
+                    > tonic::server::UnaryService<super::AwaitSignInRequest>
+                    for AwaitSignInSvc<T> {
+                        type Response = super::AwaitSignInResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::AwaitSignInRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as AccountService>::await_sign_in(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = AwaitSignInSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
                 "/kastalia.server.v2.AccountService/WhoAmI" => {
                     #[allow(non_camel_case_types)]
                     struct WhoAmISvc<T: AccountService>(pub Arc<T>);
@@ -2764,6 +3164,51 @@ pub mod account_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = ChangeKeysSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/kastalia.server.v2.AccountService/GetPlan" => {
+                    #[allow(non_camel_case_types)]
+                    struct GetPlanSvc<T: AccountService>(pub Arc<T>);
+                    impl<
+                        T: AccountService,
+                    > tonic::server::UnaryService<super::GetPlanRequest>
+                    for GetPlanSvc<T> {
+                        type Response = super::GetPlanResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::GetPlanRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as AccountService>::get_plan(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = GetPlanSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(
