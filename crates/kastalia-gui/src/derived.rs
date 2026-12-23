@@ -27,8 +27,9 @@ use std::rc::Rc;
 use kastalia_domain::markup::normalize;
 use kastalia_domain::tag;
 
+use crate::graph_layout::GraphLayout;
 use crate::page_list::{Filter, Order};
-use crate::views::GraphLayout;
+use crate::settings::GraphFilter;
 use kastalia_domain::{Graph, Hierarchy, NodeId, Property, PropertyKind, Query, Sort, metadata};
 use kastalia_runtime::{QueryScope, Workspace};
 
@@ -84,7 +85,7 @@ struct Cache {
     hierarchy: Option<Rc<Hierarchy>>,
     listed: Option<(Filter, Order, Rc<Vec<usize>>)>,
     reversals: Option<(bool, bool)>,
-    graph_layout: Option<Rc<GraphLayout>>,
+    graph_layout: Option<(GraphFilter, Rc<GraphLayout>)>,
     linked: HashMap<NodeId, Groups>,
     unlinked: HashMap<NodeId, Groups>,
     tagging: HashMap<NodeId, Tagging>,
@@ -247,9 +248,20 @@ impl Derived {
         })
     }
 
-    /// Where Graph View places each page.
-    pub fn graph_layout(&self, workspace: &Workspace) -> Rc<GraphLayout> {
-        self.with(workspace, |cache| cache.graph_layout.get_or_insert_with(|| Rc::new(workspace.read(GraphLayout::compute))).clone())
+    /// The pages Graph View shows with `filter`, whose line reads as `line`, and where each one sits.
+    pub fn graph_layout(&self, workspace: &Workspace, filter: &GraphFilter, line: &Filter) -> Rc<GraphLayout> {
+        let kept =
+            self.with(workspace, |cache| cache.graph_layout.as_ref().filter(|(of, _)| of == filter).map(|(_, layout)| layout.clone()));
+        if let Some(layout) = kept {
+            return layout;
+        }
+        let narrowed = line.statement.is_some().then(|| {
+            let rows = self.pages(workspace);
+            self.listed(workspace, line, &Order::default()).iter().map(|&position| rows[position].id).collect()
+        });
+        let layout = Rc::new(workspace.read(|graph| GraphLayout::compute(graph, filter, narrowed.as_ref())));
+        self.with(workspace, |cache| cache.graph_layout = Some((filter.clone(), layout.clone())));
+        layout
     }
 
     /// Whether there is an edit to undo, and one to redo.

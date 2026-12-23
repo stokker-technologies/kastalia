@@ -341,6 +341,9 @@ impl Outliner {
         if let Some(pair) = self.settings.translate.remove(&old) {
             self.settings.translate.insert(renamed.name.clone(), pair);
         }
+        if let Some(filter) = self.settings.graph_view.remove(&old) {
+            self.settings.graph_view.insert(renamed.name.clone(), filter);
+        }
         if self.settings.graph.as_deref().is_some_and(|graph| graph.eq_ignore_ascii_case(name)) {
             self.settings.graph = Some(renamed.name.clone());
         }

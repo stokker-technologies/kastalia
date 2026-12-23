@@ -101,6 +101,8 @@ impl Outliner {
             .children(self.render_find(cx))
             .map(|main| match reader {
                 Some(reader) => main.child(div().flex_1().min_h_0().child(reader)),
+                // Graph View Fills the Column and Pans Instead of Scrolling.
+                None if self.route == Route::Graph => main.child(div().flex_1().min_h_0().child(body)),
                 None => main.child(div().id("main").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.main_scroll).child(body)),
             })
             .children(self.compact_player(cx))

@@ -259,8 +259,7 @@ pub struct Outliner {
     // Pages whose child pages All Pages shows; the others are folded.
     pub(crate) expanded_pages: std::collections::HashSet<NodeId>,
     pub(crate) graph_menu: bool,
-    // The Graph View node under the pointer, by its index in the layout.
-    pub(crate) graph_hover: Option<usize>,
+    pub(crate) graph_board: crate::graph_view::GraphBoard,
     pub(crate) derived: Derived,
     pub(crate) math: Math,
 
@@ -432,6 +431,7 @@ impl Outliner {
         let source_form = crate::sources::SourceForm::new(window, cx);
         let (voice, voice_subscriptions) = crate::voice::VoiceForm::new(window, cx);
         let page_list = crate::page_list::PageList::new(window, cx);
+        let graph_board = crate::graph_view::GraphBoard::new(window, cx);
         let task_filter =
             cx.new(|cx| InputState::new(window, cx).placeholder("Filter: #project, priority: high, deadline <= today+7d, words"));
         let mut subscriptions = vec![
@@ -447,6 +447,7 @@ impl Outliner {
             cx.subscribe_in(&find.replacement, window, Self::on_replacement),
             cx.subscribe_in(&title_input, window, Self::on_title_input),
             cx.subscribe_in(&page_list.filter, window, |_, _, _: &InputEvent, _, cx| cx.notify()),
+            cx.subscribe_in(&graph_board.filter, window, |this, _, _: &InputEvent, _, cx| this.on_graph_filter(cx)),
             cx.subscribe_in(&task_filter, window, |_, _, _: &InputEvent, _, cx| cx.notify()),
             cx.subscribe_in(&graph_filter, window, |_, _, _: &InputEvent, _, cx| cx.notify()),
             cx.subscribe_in(&server.filter, window, |_, _, _: &InputEvent, _, cx| cx.notify()),
@@ -581,7 +582,7 @@ impl Outliner {
             child_pages_open: true,
             expanded_pages: std::collections::HashSet::new(),
             graph_menu: false,
-            graph_hover: None,
+            graph_board,
             derived: Derived::default(),
             diagrams: Diagrams::new(
                 std::env::current_exe().unwrap_or_default(),
@@ -1732,6 +1733,9 @@ impl Outliner {
             }
         }
         self.route = route;
+        if route == Route::Graph {
+            self.fill_graph_filter(window, cx);
+        }
         self.graph_menu = false;
         self.present_here();
         let reader = match route {
@@ -1928,6 +1932,7 @@ impl Outliner {
         self.connect_peers(window, cx);
         self.right.clear();
         self.derived = Derived::default();
+        self.graph_board.refit();
         self.stop_editing();
         self.adopt_all_tags();
         self.prune_journals();

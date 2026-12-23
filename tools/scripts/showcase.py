@@ -167,7 +167,7 @@ SCENES = (
     Scene("tag", page("book"), crop=(335, 95, 1340, 435)),
     Scene("tasks", ("key escape", "key alt-6"), crop=(335, 95, 1340, 726)),
     Scene("pages", ("key escape", "key alt-2")),
-    Scene("graph", ("key escape", "key alt-5"), crop=(410, 190, 1282, 825)),
+    Scene("graph", ("key escape", "key alt-5")),
     # From here on the scenes change the graph. The image's Annotate button shows under the pointer.
     Scene(
         "annotate",

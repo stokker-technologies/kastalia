@@ -55,6 +55,8 @@ mod figure;
 mod files;
 mod find;
 mod format;
+mod graph_layout;
+mod graph_view;
 mod graphs;
 mod image_board;
 mod keymap;

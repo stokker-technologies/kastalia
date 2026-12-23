@@ -52,6 +52,16 @@ open its page; `Shift`-click opens it in the right sidebar. Type a title in the 
 finder and press `Enter` to open or create that page. Add a page property as `key: value`
 under its title, and star a page to pin it to Favorites.
 
+## Graph View
+
+Every page is a circle, and lines join pages that link to each other, a page and its tags, and a page
+and the page it is filed under. Scroll to zoom, drag to move and press Fit to see everything. Click a
+circle to open its page, or `Shift`-click to open it in the right sidebar.
+
+The bar above narrows the graph: a filter line as in All Pages, menus that hide namespaces and tags,
+and switches for journal days (off at first) and pages without links. Right-click a circle to hide the
+page or its namespace. Each graph remembers its filters on this device.
+
 ## Recordings
 
 Play audio in a file block, seek, adjust speed and volume, and keep listening while browsing other

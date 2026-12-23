@@ -142,6 +142,10 @@ pub struct Settings {
     /// The languages Translate last used in each graph, by graph name.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub translate: BTreeMap<String, LanguagePair>,
+
+    /// What Graph View shows of each graph, by graph name.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub graph_view: BTreeMap<String, GraphFilter>,
 }
 
 /// The `[spelling]` table.
@@ -185,6 +189,34 @@ pub struct Speech {
     /// The voice chosen for each language, by its provider's name for it.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub voices: BTreeMap<String, String>,
+}
+
+/// A graph's `[graph_view]` entry: what Graph View shows and hides.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(default)]
+pub struct GraphFilter {
+    /// Whether journal days are shown; off at first, since they link to nearly everything.
+    pub journals: bool,
+
+    /// Whether pages without a line to another shown page are left out.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hide_unlinked: bool,
+
+    /// The filter line, in the query language.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub line: String,
+
+    /// Pages hidden together with every page filed under them, by identifier.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub namespaces: BTreeSet<String>,
+
+    /// Pages hidden on their own, by identifier.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub pages: BTreeSet<String>,
+
+    /// Tags hidden together with the pages that carry them, as compared.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub tags: BTreeSet<String>,
 }
 
 /// A graph's `[translate]` entry: `from` is empty to detect the language.
