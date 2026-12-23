@@ -214,7 +214,8 @@ impl Store {
         // One Row Past the Limit Says Whether More Matched, Without Counting Them All.
         let sql = format!("{}{} ORDER BY {} LIMIT {}", select.sql, filter.sql, order.sql, limit + 1);
         let params: Vec<&Sql> = select.params.iter().chain(&filter.params).chain(&order.params).collect();
-        let mut prepared = self.connection.prepare(&sql)?;
+        // A Query Block Runs the Same SQL After Every Save, and Compiling It Costs More Than a Small Search.
+        let mut prepared = self.connection.prepare_cached(&sql)?;
         let mut found = prepared.query(params_from_iter(params))?;
         let mut rows = Vec::new();
         while let Some(row) = found.next()? {
@@ -256,7 +257,7 @@ impl Store {
     fn ensure_query_views(&self) -> Result<()> {
         let exists = self
             .connection
-            .prepare("SELECT 1 FROM sqlite_temp_master WHERE type = 'view' AND name = 'query_links'")?
+            .prepare_cached("SELECT 1 FROM sqlite_temp_master WHERE type = 'view' AND name = 'query_links'")?
             .query_row([], |_| Ok(()))
             .optional()?
             .is_some();
