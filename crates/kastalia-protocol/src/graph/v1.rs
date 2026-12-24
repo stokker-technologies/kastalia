@@ -2028,9 +2028,9 @@ pub mod graph_service_client {
                 .insert(GrpcMethod::new("kastalia.graph.v1.GraphService", "ReadFile"));
             self.inner.unary(req, path, codec).await
         }
-        /// Exports pages to PDF, PDF/A-2b or Markdown, as the app's Export dialog does. The first response
-        /// is the summary; then each file follows as its name and its bytes, in order. A server that keeps
-        /// the graph encrypted cannot read it and refuses.
+        /// Exports pages to PDF, PDF/A-2b, Markdown or a website, as the app's Export dialog does. The first
+        /// response is the summary; then each file follows as its name and its bytes, in order. A server that
+        /// keeps the graph encrypted cannot read it and refuses.
         pub async fn export_pages(
             &mut self,
             request: impl tonic::IntoRequest<super::ExportPagesRequest>,
@@ -2823,9 +2823,9 @@ pub mod graph_service_server {
             >
             + std::marker::Send
             + 'static;
-        /// Exports pages to PDF, PDF/A-2b or Markdown, as the app's Export dialog does. The first response
-        /// is the summary; then each file follows as its name and its bytes, in order. A server that keeps
-        /// the graph encrypted cannot read it and refuses.
+        /// Exports pages to PDF, PDF/A-2b, Markdown or a website, as the app's Export dialog does. The first
+        /// response is the summary; then each file follows as its name and its bytes, in order. A server that
+        /// keeps the graph encrypted cannot read it and refuses.
         async fn export_pages(
             &self,
             request: tonic::Request<super::ExportPagesRequest>,
