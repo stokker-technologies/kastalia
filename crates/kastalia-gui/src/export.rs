@@ -34,6 +34,7 @@ use gpui_kit::*;
 use crate::app::{Outliner, Route};
 use crate::components::{h_stack, icon, label, page_name, v_stack};
 use crate::derived::PageRow;
+use crate::page_menu::plural;
 use crate::system;
 use crate::theme::ui;
 use kastalia_domain::namespace::Hierarchy;
@@ -271,10 +272,7 @@ impl Outliner {
             })
         };
         let summary = match ticked.as_slice() {
-            rows if website => {
-                let public = pages.iter().filter(|row| row.public).count();
-                format!("Exports {} of {public} public pages. {} pages are private and never exported.", rows.len(), pages.len() - public)
-            }
+            rows if website => website_summary(rows.len(), pages.iter().filter(|row| row.public).count(), pages.len()),
             [] if chosen_format == Format::Markdown => {
                 "Tick the pages to export. Ticking a page ticks the pages filed under it.".to_owned()
             }
@@ -486,6 +484,16 @@ fn toggle(pages: &mut HashSet<NodeId>, hierarchy: &Hierarchy, page: NodeId) {
     }
 }
 
+/// What a website export of `ticked` pages holds, out of the `public` ones among all `pages`.
+fn website_summary(ticked: usize, public: usize, pages: usize) -> String {
+    let exported = format!("Exports {ticked} of {}.", plural(public, "public page"));
+    match pages - public {
+        0 => exported,
+        1 => format!("{exported} 1 page is private and never exported."),
+        private => format!("{exported} {private} pages are private and never exported."),
+    }
+}
+
 fn blocks(count: usize) -> String {
     if count == 1 { "1 block".to_owned() } else { format!("{count} blocks") }
 }
@@ -582,6 +590,13 @@ mod tests {
         rows.iter_mut().filter(|row| row.id == projects).for_each(|row| row.public = false);
         assert_eq!(shown(&rows), [("Projects/Acme/Q1".to_owned(), 0), ("Projects/Beta".to_owned(), 0)]);
         assert!(listed(&rows, &hierarchy, "acme", true).iter().all(|listed| listed.row.id == q1));
+    }
+
+    #[::core::prelude::v1::test]
+    fn the_website_summary_counts_one_page_as_one() {
+        assert_eq!(website_summary(1, 1, 2), "Exports 1 of 1 public page. 1 page is private and never exported.");
+        assert_eq!(website_summary(2, 3, 28), "Exports 2 of 3 public pages. 25 pages are private and never exported.");
+        assert_eq!(website_summary(3, 3, 3), "Exports 3 of 3 public pages.");
     }
 
     #[::core::prelude::v1::test]
