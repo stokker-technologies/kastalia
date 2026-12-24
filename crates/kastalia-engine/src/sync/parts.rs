@@ -45,15 +45,18 @@ const IDLE: Duration = Duration::from_secs(60 * 60);
 /// for another.
 const MOST: usize = 64;
 
+/* === Type Aliases === */
+
+/// Unfinished files by name and size, so a wrong size never disturbs someone else's upload.
+type Partials = HashMap<(String, u64), Arc<Mutex<Partial>>>;
+
 /* === Structs === */
 
 /// The files on their way into one graph's folder. They last as long as the process: after a restart
 /// a sender starts over, so no file is ever completed from bytes a crash may have damaged.
 pub struct Incoming {
     folder: PathBuf,
-
-    /// By name and size, so a wrong size never disturbs someone else's upload.
-    files: Mutex<HashMap<(String, u64), Arc<Mutex<Partial>>>>,
+    files: Mutex<Partials>,
     bytes: Arc<AtomicU64>,
 }
 

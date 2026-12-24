@@ -303,9 +303,14 @@ pub(crate) fn progress_text(done: u64, total: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    // Named One by One: a Glob Would Bring In `gpui_kit::test` in Place of the Standard `#[test]`.
+    use super::{Anchor, Copying, Ordering};
     use crate::app::tests::{act, open};
-    use kastalia_domain::EditBlock;
+    use crate::app::{Caret, Outliner};
+    use gpui_kit::{AppContext as _, Entity, TestAppContext};
+    use kastalia_domain::{EditBlock, File, NodeId, file_block};
+    use kastalia_runtime::BlobStore;
+    use std::path::PathBuf;
 
     /// Lets the worker of a test go on or fail.
     type Gate = std::sync::mpsc::Sender<()>;
@@ -329,7 +334,7 @@ mod tests {
         })
     }
 
-    #[::core::prelude::v1::test]
+    #[test]
     fn a_place_in_text_follows_what_is_typed_around_it() {
         let find = |text: &str, at: usize, now: &str| Anchor { text: text.into(), at }.find(now);
         assert_eq!(find("one two", 4, "one two"), 4);

@@ -182,6 +182,12 @@ pub struct GetBlobRequest {
     /// The file's content hash, or its locator in an end-to-end encrypted graph.
     #[prost(string, tag = "2")]
     pub hash: ::prost::alloc::string::String,
+    /// Where the part starts.
+    #[prost(uint64, tag = "3")]
+    pub offset: u64,
+    /// At most this many bytes; 0 for the whole file. The host caps it.
+    #[prost(uint64, tag = "4")]
+    pub limit: u64,
 }
 /// A file's bytes.
 #[allow(clippy::all)]
@@ -190,6 +196,10 @@ pub struct GetBlobResponse {
     /// The bytes.
     #[prost(bytes = "vec", tag = "1")]
     pub data: ::prost::alloc::vec::Vec<u8>,
+    /// The size of the whole file, when a part was asked for. 0 from a host that knows no parts, which
+    /// sends the whole file.
+    #[prost(uint64, tag = "2")]
+    pub size: u64,
 }
 /// Uploads a file's bytes.
 #[allow(clippy::all)]
@@ -213,6 +223,59 @@ pub struct PutBlobResponse {
     /// The file's content hash, or the locator it was stored under.
     #[prost(string, tag = "1")]
     pub hash: ::prost::alloc::string::String,
+}
+/// Announces a file to upload in parts.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BeginBlobRequest {
+    /// The graph's id.
+    #[prost(string, tag = "1")]
+    pub graph: ::prost::alloc::string::String,
+    /// The file's content hash, or its locator in an end-to-end encrypted graph.
+    #[prost(string, tag = "2")]
+    pub hash: ::prost::alloc::string::String,
+    /// The size of the whole file as it is sent.
+    #[prost(uint64, tag = "3")]
+    pub size: u64,
+}
+/// What the host has of a file.
+#[allow(clippy::all)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BeginBlobResponse {
+    /// Whether the host holds the whole file, so nothing is to send.
+    #[prost(bool, tag = "1")]
+    pub stored: bool,
+    /// The bytes that arrived so far; send the part that starts there.
+    #[prost(uint64, tag = "2")]
+    pub received: u64,
+}
+/// Uploads one part of a file.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct PutBlobPartRequest {
+    /// The graph's id.
+    #[prost(string, tag = "1")]
+    pub graph: ::prost::alloc::string::String,
+    /// The file's content hash, or its locator in an end-to-end encrypted graph.
+    #[prost(string, tag = "2")]
+    pub hash: ::prost::alloc::string::String,
+    /// The size of the whole file as it is sent, as in BeginBlob.
+    #[prost(uint64, tag = "3")]
+    pub size: u64,
+    /// Where the part starts. A part that starts elsewhere than where the host's copy ends is dropped.
+    #[prost(uint64, tag = "4")]
+    pub offset: u64,
+    /// The part's bytes.
+    #[prost(bytes = "vec", tag = "5")]
+    pub data: ::prost::alloc::vec::Vec<u8>,
+}
+/// How much of a file arrived.
+#[allow(clippy::all)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct PutBlobPartResponse {
+    /// The bytes the host has now. Once it is the whole size, the file is checked and stored.
+    #[prost(uint64, tag = "1")]
+    pub received: u64,
 }
 /// One operation with its identity and history.
 #[allow(clippy::all)]
@@ -596,7 +659,7 @@ pub mod sync_service_client {
                 .insert(GrpcMethod::new("kastalia.sync.v1.SyncService", "Present"));
             self.inner.unary(req, path, codec).await
         }
-        /// Reads the bytes of an attached file by its content hash.
+        /// Reads the bytes of an attached file by its content hash, whole or a part at a time.
         pub async fn get_blob(
             &mut self,
             request: impl tonic::IntoRequest<super::GetBlobRequest>,
@@ -621,7 +684,7 @@ pub mod sync_service_client {
                 .insert(GrpcMethod::new("kastalia.sync.v1.SyncService", "GetBlob"));
             self.inner.unary(req, path, codec).await
         }
-        /// Uploads the bytes of an attached file before the operation that attaches it.
+        /// Uploads the bytes of an attached file before the operation that attaches it, in one message.
         pub async fn put_blob(
             &mut self,
             request: impl tonic::IntoRequest<super::PutBlobRequest>,
@@ -644,6 +707,58 @@ pub mod sync_service_client {
             let mut req = request.into_request();
             req.extensions_mut()
                 .insert(GrpcMethod::new("kastalia.sync.v1.SyncService", "PutBlob"));
+            self.inner.unary(req, path, codec).await
+        }
+        /// Asks whether the host holds a file and, if not, how much of it arrived so far, before sending it
+        /// with PutBlobPart. Refuses a file there is no room for.
+        pub async fn begin_blob(
+            &mut self,
+            request: impl tonic::IntoRequest<super::BeginBlobRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::BeginBlobResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/kastalia.sync.v1.SyncService/BeginBlob",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(GrpcMethod::new("kastalia.sync.v1.SyncService", "BeginBlob"));
+            self.inner.unary(req, path, codec).await
+        }
+        /// Uploads the next part of a file, so a file of any size arrives in small messages and goes on
+        /// where it stopped after a lost connection.
+        pub async fn put_blob_part(
+            &mut self,
+            request: impl tonic::IntoRequest<super::PutBlobPartRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::PutBlobPartResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/kastalia.sync.v1.SyncService/PutBlobPart",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(GrpcMethod::new("kastalia.sync.v1.SyncService", "PutBlobPart"));
             self.inner.unary(req, path, codec).await
         }
     }
@@ -706,16 +821,34 @@ pub mod sync_service_server {
             &self,
             request: tonic::Request<super::PresentRequest>,
         ) -> std::result::Result<tonic::Response<super::PresentResponse>, tonic::Status>;
-        /// Reads the bytes of an attached file by its content hash.
+        /// Reads the bytes of an attached file by its content hash, whole or a part at a time.
         async fn get_blob(
             &self,
             request: tonic::Request<super::GetBlobRequest>,
         ) -> std::result::Result<tonic::Response<super::GetBlobResponse>, tonic::Status>;
-        /// Uploads the bytes of an attached file before the operation that attaches it.
+        /// Uploads the bytes of an attached file before the operation that attaches it, in one message.
         async fn put_blob(
             &self,
             request: tonic::Request<super::PutBlobRequest>,
         ) -> std::result::Result<tonic::Response<super::PutBlobResponse>, tonic::Status>;
+        /// Asks whether the host holds a file and, if not, how much of it arrived so far, before sending it
+        /// with PutBlobPart. Refuses a file there is no room for.
+        async fn begin_blob(
+            &self,
+            request: tonic::Request<super::BeginBlobRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::BeginBlobResponse>,
+            tonic::Status,
+        >;
+        /// Uploads the next part of a file, so a file of any size arrives in small messages and goes on
+        /// where it stopped after a lost connection.
+        async fn put_blob_part(
+            &self,
+            request: tonic::Request<super::PutBlobPartRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::PutBlobPartResponse>,
+            tonic::Status,
+        >;
     }
     /// Exchanges a graph's operations between its host and its replicas.
     #[derive(Debug)]
@@ -1177,6 +1310,96 @@ pub mod sync_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = PutBlobSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/kastalia.sync.v1.SyncService/BeginBlob" => {
+                    #[allow(non_camel_case_types)]
+                    struct BeginBlobSvc<T: SyncService>(pub Arc<T>);
+                    impl<
+                        T: SyncService,
+                    > tonic::server::UnaryService<super::BeginBlobRequest>
+                    for BeginBlobSvc<T> {
+                        type Response = super::BeginBlobResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::BeginBlobRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as SyncService>::begin_blob(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = BeginBlobSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/kastalia.sync.v1.SyncService/PutBlobPart" => {
+                    #[allow(non_camel_case_types)]
+                    struct PutBlobPartSvc<T: SyncService>(pub Arc<T>);
+                    impl<
+                        T: SyncService,
+                    > tonic::server::UnaryService<super::PutBlobPartRequest>
+                    for PutBlobPartSvc<T> {
+                        type Response = super::PutBlobPartResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::PutBlobPartRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as SyncService>::put_blob_part(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = PutBlobPartSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(
