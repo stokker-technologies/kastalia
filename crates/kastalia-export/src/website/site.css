@@ -144,8 +144,9 @@ dd { margin: 0; min-width: 0; }
 .document > ul li.layout li { margin-left: 0; }
 
 li > h2.text, li > h3.text, li > h4.text { margin: 0.6em 0 0.2em; }
-.outline > ul li:has(> h2.text)::before { top: 1.5rem; }
-.outline > ul li:has(> h3.text)::before { top: 1.25rem; }
+.outline > ul li:has(> h2.text)::before { top: 0.76rem; }
+.outline > ul li:has(> h3.text)::before { top: 0.61rem; }
+.outline > ul li:has(> h4.text)::before { top: 0.51rem; }
 
 .number { color: var(--muted); }
 .center { text-align: center; }
