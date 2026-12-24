@@ -85,6 +85,13 @@ jobs:
     - name: Install AppImage Runtime Libraries
       if: runner.os == 'Linux'
       run: sudo apt-get install -yq --no-install-recommends libfuse2 file
+    # GNU ld Needs up to 5 GB per Test Binary, Which Is Too Much for This Runner; on x86_64 Rust Brings lld Itself.
+    - name: Link With lld on arm64
+      if: matrix.slug == 'linux-aarch64'
+      run: |-
+        sudo apt-get install -yq --no-install-recommends lld
+        mkdir -p "$CARGO_HOME"
+        printf '[target.%s]\nrustflags = ["-Clink-arg=-fuse-ld=lld"]\n' '${{ matrix.target }}' >> "$CARGO_HOME/config.toml"
     # v0.1.10 Is Tagged Without This Setting, Which Cargo.toml Has Now; Remove the Step Once It Is Out.
     - name: Compile Half-Precision Math on arm64
       if: matrix.slug == 'linux-aarch64'
