@@ -32,6 +32,7 @@ use sha2::{Digest as _, Sha256};
 use super::*;
 use kastalia_engine::sync::account::NewAccount;
 use kastalia_engine::sync::login::{self, LoggedIn};
+use kastalia_protocol::sync::v1::{self as sync_pb, sync_service_client::SyncServiceClient};
 use kastalia_server::login::Provider;
 use kastalia_server::plans::{Free, Limits, Plan, Plans};
 
@@ -351,6 +352,29 @@ async fn plans_limit_what_an_account_keeps_and_follow_the_login_service() {
     let plan = account::plan(&ana.server, false).await.unwrap();
     assert_eq!((plan.label.as_str(), plan.storage, plan.url.as_str()), ("", Some(256 << 10), PLANS));
     assert!(plan.used < 256 << 10);
+
+    // A File That Does Not Fit Is Refused Before Any of It Is Sent, and So Is a Part That Does Not.
+    let (transport, origin) = server_transport(&ana.server).unwrap();
+    let mut files = SyncServiceClient::with_origin(transport, origin);
+    let (graph, hash) = (first.to_string(), "ab".repeat(32));
+    let begin = |size| sync_pb::BeginBlobRequest {
+        graph: graph.clone(),
+        hash: hash.clone(),
+        size,
+    };
+    assert_eq!(files.begin_blob(begin(1 << 30)).await.unwrap_err().code(), tonic::Code::ResourceExhausted);
+    assert_eq!(files.begin_blob(begin(9)).await.unwrap().into_inner(), sync_pb::BeginBlobResponse::default());
+    let part = |offset, data: Vec<u8>| sync_pb::PutBlobPartRequest {
+        graph: graph.clone(),
+        hash: hash.clone(),
+        size: 1 << 30,
+        offset,
+        data,
+    };
+    assert_eq!(files.put_blob_part(part(0, vec![0; 256 << 10])).await.unwrap_err().code(), tonic::Code::ResourceExhausted);
+    assert_eq!(files.put_blob_part(part(0, vec![0; 9])).await.unwrap().into_inner().received, 9);
+    assert_eq!(files.put_blob_part(part(20, vec![0; 9])).await.unwrap().into_inner().received, 9, "a gap is refused");
+    assert_eq!(account::plan(&ana.server, false).await.unwrap().used, plan.used + 9, "what arrived so far counts");
 
     // With One, Everything Waiting Goes Through, Without Another Login.
     world.set_plan("Ana", "personal");

@@ -154,7 +154,7 @@ impl FileBatch {
     }
 
     pub fn stage(&mut self, parent: NodeId, name: &str, bytes: &[u8]) -> Result<()> {
-        let file = store_file(self.blobs.as_ref(), name, bytes)?;
+        let file = store_bytes(self.blobs.as_ref(), name, bytes)?;
         self.files.entry(parent).or_default().push(file);
         Ok(())
     }
@@ -1116,14 +1116,11 @@ impl Workspace {
 
     /// Attaches `bytes` to `node` like [`Workspace::attach`], on behalf of `principal`.
     pub fn attach_as(&mut self, principal: &str, node: NodeId, name: &str, bytes: &[u8]) -> Result<FileId> {
-        let hash = self.blobs.put(bytes)?;
-        let file = File {
-            id: FileId::generate(),
-            hash,
-            name: name.to_owned(),
-            mime: mime(name).to_owned(),
-            size: bytes.len() as u64,
-        };
+        let file = store_bytes(self.blobs.as_ref(), name, bytes)?;
+        self.attach_stored_as(principal, node, file)
+    }
+
+    fn attach_stored_as(&mut self, principal: &str, node: NodeId, file: File) -> Result<FileId> {
         let id = file.id;
         self.apply_as(principal, AttachFile { node, file })?;
         Ok(id)
@@ -1133,17 +1130,23 @@ impl Workspace {
     /// of a block's text, or as a row of a page or a block whose text takes no files. Returns the id
     /// [`kastalia_domain::file_block::files`] lists it under.
     pub fn add_file_as(&mut self, principal: &str, node: NodeId, name: &str, bytes: &[u8]) -> Result<FileId> {
+        let file = store_bytes(self.blobs.as_ref(), name, bytes)?;
+        self.add_stored_as(principal, node, file)
+    }
+
+    /// Like [`Workspace::add_file_as`], for a file whose bytes are in the store already.
+    pub fn add_stored_as(&mut self, principal: &str, node: NodeId, file: File) -> Result<FileId> {
         use kastalia_domain::file_block;
 
         let writable = self.read(|graph| !graph.is_project(node) && graph.node(node).is_some_and(|node| node.kind == Kind::Block));
         if !writable {
-            return self.attach_as(principal, node, name, bytes);
+            return self.attach_stored_as(principal, node, file);
         }
         self.inline_files(node)?;
-        let file = store_file(self.blobs.as_ref(), name, bytes)?;
         let hash = file.hash.clone();
-        let Some(content) = self.read(|graph| graph.node(node).and_then(|node| file_block::append(&node.content, vec![file]))) else {
-            return self.attach_as(principal, node, name, bytes);
+        let written = self.read(|graph| graph.node(node).and_then(|node| file_block::append(&node.content, vec![file.clone()])));
+        let Some(content) = written else {
+            return self.attach_stored_as(principal, node, file);
         };
         self.apply_as(principal, kastalia_domain::EditBlock { block: node, content })?;
         let written = self.read(|graph| graph.node(node).and_then(|node| file_block::find(node, &hash)));
@@ -1152,10 +1155,8 @@ impl Workspace {
 
     /// Attaches the file at `path` to `node`, under its file name.
     pub fn attach_path(&mut self, node: NodeId, path: impl AsRef<Path>) -> Result<FileId> {
-        let path = path.as_ref();
-        let bytes = std::fs::read(path).map_err(kastalia_blobs::Error::from)?;
-        let name = path.file_name().map_or_else(|| "file".to_owned(), |name| name.to_string_lossy().into_owned());
-        self.attach(node, &name, &bytes)
+        let file = store_path(self.blobs.as_ref(), path.as_ref(), |_| true)?;
+        self.attach_stored_as(&self.actor.clone(), node, file)
     }
 
     /// Adds a file block for each file, given as its name and bytes, under `parent`, after its
@@ -1163,6 +1164,10 @@ impl Workspace {
     /// [`kastalia_domain::file_block`].
     pub fn add_files(&mut self, parent: NodeId, files: &[(String, Vec<u8>)]) -> Result<Vec<NodeId>> {
         let rows = self.store_files(files)?;
+        self.add_stored(parent, rows)
+    }
+
+    fn add_stored(&mut self, parent: NodeId, rows: Vec<File>) -> Result<Vec<NodeId>> {
         let edit = self.read(|graph| kastalia_domain::file_block::insert(graph, parent, rows))?;
         let blocks = edit.blocks.iter().map(|new| new.block).collect();
         self.apply(edit)?;
@@ -1173,9 +1178,15 @@ impl Workspace {
     /// returns the byte after them. A block whose text takes no files, such as code, gets a file
     /// block for each beside it instead (see [`kastalia_domain::file_block::place`]), which is `None`.
     pub fn place_files(&mut self, block: NodeId, at: Option<usize>, files: &[(String, Vec<u8>)]) -> Result<Option<usize>> {
+        let files = self.store_files(files)?;
+        self.place_stored(block, at, files)
+    }
+
+    /// Like [`Workspace::place_files`], for files whose bytes are in the store already, such as ones a
+    /// worker put there with [`store_path`].
+    pub fn place_stored(&mut self, block: NodeId, at: Option<usize>, files: Vec<File>) -> Result<Option<usize>> {
         use kastalia_domain::file_block;
 
-        let files = self.store_files(files)?;
         self.inline_files(block)?;
         let written = self.read(|graph| {
             let node = graph.node(block).filter(|node| node.kind == Kind::Block)?;
@@ -1195,12 +1206,6 @@ impl Workspace {
         }
     }
 
-    /// Like [`Workspace::place_files`], for the files at `paths`, under their file names.
-    pub fn place_file_paths(&mut self, block: NodeId, at: Option<usize>, paths: &[impl AsRef<Path>]) -> Result<Option<usize>> {
-        let files = read_paths(paths)?;
-        self.place_files(block, at, &files)
-    }
-
     pub fn file_batch(&self) -> FileBatch {
         FileBatch {
             session: self.session(),
@@ -1211,14 +1216,14 @@ impl Workspace {
 
     /// Puts the bytes of `files` in the blob store and returns their rows, named as given.
     fn store_files(&self, files: &[(String, Vec<u8>)]) -> Result<Vec<File>> {
-        files.iter().map(|(name, bytes)| store_file(self.blobs.as_ref(), name, bytes)).collect()
+        files.iter().map(|(name, bytes)| store_bytes(self.blobs.as_ref(), name, bytes)).collect()
     }
 
     /// Adds a file block for each file at `paths` under `parent`, under its file name, like
     /// [`Workspace::add_files`].
     pub fn add_file_paths(&mut self, parent: NodeId, paths: &[impl AsRef<Path>]) -> Result<Vec<NodeId>> {
-        let files = read_paths(paths)?;
-        self.add_files(parent, &files)
+        let rows = paths.iter().map(|path| store_path(self.blobs.as_ref(), path.as_ref(), |_| true)).collect::<Result<_>>()?;
+        self.add_stored(parent, rows)
     }
 
     /// Detaches the file from `node`. The blob stays, so an undo brings the file back.
@@ -1273,49 +1278,14 @@ impl Workspace {
         Ok(unused.len())
     }
 
-    /// Writes the file's bytes into `folder` under its own name, never over an existing file: a taken
-    /// name gets ` (1)`, ` (2)` and so on before its extension. Returns the path written.
+    /// Writes the file into `folder`; see [`export_file`].
     pub fn export(&self, file: &File, folder: &Path) -> Result<PathBuf> {
-        let bytes = self.blobs.get(&file.hash)?;
-        std::fs::create_dir_all(folder).map_err(kastalia_blobs::Error::from)?;
-        let name = safe_name(&file.name);
-        let (stem, extension) = match name.rsplit_once('.') {
-            Some((stem, extension)) if !stem.is_empty() => (stem.to_owned(), format!(".{extension}")),
-            _ => (name.clone(), String::new()),
-        };
-        for copy in 0_u32.. {
-            let candidate = match copy {
-                0 => folder.join(&name),
-                copy => folder.join(format!("{stem} ({copy}){extension}")),
-            };
-            // Creating Only a New File Means a Name Taken Meanwhile Is Never Overwritten.
-            match std::fs::OpenOptions::new().write(true).create_new(true).open(&candidate) {
-                Ok(mut target) => {
-                    std::io::Write::write_all(&mut target, &bytes).map_err(kastalia_blobs::Error::from)?;
-                    return Ok(candidate);
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(kastalia_blobs::Error::from(error).into()),
-            }
-        }
-        unreachable!("some numbered name is free")
+        export_file(self.blobs.as_ref(), file, folder)
     }
 
-    /// A copy of the file under its own name and extension, for the system's default app: blobs are
-    /// named by hash, which no app opens. Copies live in the temporary folder, one folder per blob,
-    /// and are reused while they keep the file's size. The copy is not the blob, so an app that
-    /// changes it leaves the graph's bytes alone.
+    /// A copy of the file for the system's default app; see [`open_copy`].
     pub fn open_copy(&self, file: &File) -> Result<PathBuf> {
-        kastalia_blobs::check(&file.hash)?;
-        let folder = std::env::temp_dir().join("kastalia-open").join(&file.hash);
-        let path = folder.join(safe_name(&file.name));
-        if std::fs::metadata(&path).is_ok_and(|meta| meta.len() == file.size) {
-            return Ok(path);
-        }
-        let bytes = self.file_bytes(file)?;
-        std::fs::create_dir_all(&folder).map_err(kastalia_blobs::Error::from)?;
-        std::fs::write(&path, bytes).map_err(kastalia_blobs::Error::from)?;
-        Ok(path)
+        open_copy(self.blobs.as_ref(), file)
     }
 
     /// Reads an attachment through the configured blob store without creating a temporary copy.
@@ -1480,6 +1450,103 @@ pub fn mime(name: &str) -> &'static str {
     kastalia_domain::mime(name)
 }
 
+/// Puts `bytes` in `blobs` and returns their row, named `name`.
+pub fn store_bytes(blobs: &dyn BlobStore, name: &str, bytes: &[u8]) -> Result<File> {
+    Ok(File {
+        id: FileId::generate(),
+        hash: blobs.put(bytes)?,
+        name: name.to_owned(),
+        mime: mime(name).to_owned(),
+        size: bytes.len() as u64,
+    })
+}
+
+/// Copies the file at `path` into `blobs` and returns its row, under its file name. It takes as long as
+/// the disk does, so it runs off the UI thread, and never holds the whole file in memory. `progress`
+/// hears how many bytes were read so far; the copy stops when it returns false.
+pub fn store_path(blobs: &dyn BlobStore, path: &Path, mut progress: impl FnMut(u64) -> bool) -> Result<File> {
+    struct Watched<'a> {
+        file: std::fs::File,
+        read: u64,
+        progress: &'a mut dyn FnMut(u64) -> bool,
+    }
+    impl std::io::Read for Watched<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            let read = self.file.read(buffer)?;
+            self.read += read as u64;
+            match (self.progress)(self.read) {
+                true => Ok(read),
+                false => Err(std::io::Error::other("stopped")),
+            }
+        }
+    }
+    let name = path.file_name().map_or_else(|| "file".to_owned(), |name| name.to_string_lossy().into_owned());
+    let mut watched = Watched {
+        file: std::fs::File::open(path).map_err(kastalia_blobs::Error::from)?,
+        read: 0,
+        progress: &mut progress,
+    };
+    let (hash, size) = blobs.put_from(&mut watched, None)?;
+    Ok(File {
+        id: FileId::generate(),
+        hash,
+        mime: mime(&name).to_owned(),
+        name,
+        size,
+    })
+}
+
+/// Writes the file's bytes into `folder` under its own name, never over an existing file: a taken
+/// name gets ` (1)`, ` (2)` and so on before its extension. Returns the path written.
+pub fn export_file(blobs: &dyn BlobStore, file: &File, folder: &Path) -> Result<PathBuf> {
+    std::fs::create_dir_all(folder).map_err(kastalia_blobs::Error::from)?;
+    let name = safe_name(&file.name);
+    let (stem, extension) = match name.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() => (stem.to_owned(), format!(".{extension}")),
+        _ => (name.clone(), String::new()),
+    };
+    for copy in 0_u32.. {
+        let candidate = match copy {
+            0 => folder.join(&name),
+            copy => folder.join(format!("{stem} ({copy}){extension}")),
+        };
+        // Creating Only a New File Means a Name Taken Meanwhile Is Never Overwritten.
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&candidate) {
+            Ok(mut target) => {
+                if let Err(error) = blobs.copy_to(&file.hash, &mut target) {
+                    // Half a File Under the Right Name Would Pass for the File.
+                    drop(target);
+                    std::fs::remove_file(&candidate).ok();
+                    return Err(error.into());
+                }
+                return Ok(candidate);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(kastalia_blobs::Error::from(error).into()),
+        }
+    }
+    unreachable!("some numbered name is free")
+}
+
+/// A copy of the file under its own name and extension, for the system's default app: blobs are
+/// named by hash, which no app opens. Copies live in the temporary folder, one folder per blob,
+/// and are reused while they keep the file's size. The copy is not the blob, so an app that
+/// changes it leaves the graph's bytes alone.
+pub fn open_copy(blobs: &dyn BlobStore, file: &File) -> Result<PathBuf> {
+    kastalia_blobs::check(&file.hash)?;
+    let folder = std::env::temp_dir().join("kastalia-open").join(&file.hash);
+    let path = folder.join(safe_name(&file.name));
+    if std::fs::metadata(&path).is_ok_and(|meta| meta.len() == file.size) {
+        return Ok(path);
+    }
+    std::fs::create_dir_all(&folder).map_err(kastalia_blobs::Error::from)?;
+    // Written Aside and Moved In Whole, So Opening It Twice Never Shows Half a File.
+    let mut copy = tempfile::NamedTempFile::new_in(&folder).map_err(kastalia_blobs::Error::from)?;
+    blobs.copy_to(&file.hash, &mut copy)?;
+    copy.persist(&path).map_err(|error| kastalia_blobs::Error::from(error.error))?;
+    Ok(path)
+}
+
 /* === Private Functions === */
 
 /// The edit [`Workspace::arrange_namespaces`] commits: each page's intended title is its whole name
@@ -1637,28 +1704,6 @@ fn snake(name: &str) -> String {
         out.extend(c.to_lowercase());
     }
     out
-}
-
-fn store_file(blobs: &dyn BlobStore, name: &str, bytes: &[u8]) -> Result<File> {
-    Ok(File {
-        id: FileId::generate(),
-        hash: blobs.put(bytes)?,
-        name: name.to_owned(),
-        mime: mime(name).to_owned(),
-        size: bytes.len() as u64,
-    })
-}
-
-/// The names and bytes of the files at `paths`.
-fn read_paths(paths: &[impl AsRef<Path>]) -> Result<Vec<(String, Vec<u8>)>> {
-    let mut files = Vec::with_capacity(paths.len());
-    for path in paths {
-        let path = path.as_ref();
-        let bytes = std::fs::read(path).map_err(kastalia_blobs::Error::from)?;
-        let name = path.file_name().map_or_else(|| "file".to_owned(), |name| name.to_string_lossy().into_owned());
-        files.push((name, bytes));
-    }
-    Ok(files)
 }
 
 /* === Tests === */

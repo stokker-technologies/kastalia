@@ -17,6 +17,7 @@ use std::path::PathBuf;
 // Local Imports
 use super::*;
 use kastalia_engine::sync::Sealer;
+use kastalia_engine::sync::parts::PART;
 use kastalia_protocol::sync::v1::{self as sync_pb, PushRequest, sync_service_client::SyncServiceClient};
 use kastalia_storage::relay::Relay;
 use kastalia_storage::{Log, Store};
@@ -444,6 +445,114 @@ async fn viewer_and_refusal() {
     b.running.stop().await;
 }
 
+/// Starts the stopped server at `path` again on `url`, with `wrap` around its routes.
+async fn wrapped(path: PathBuf, url: String, wrap: impl FnOnce(axum::Router) -> axum::Router) -> Running {
+    let listener = TcpListener::bind(url.strip_prefix("http://").unwrap()).await.unwrap();
+    let server = tokio::task::spawn_blocking(move || Server::open(Config::local(path)).unwrap()).await.unwrap();
+    let router = wrap(server.router());
+    let (stop, stopped) = oneshot::channel();
+    let task = tokio::spawn(async move {
+        axum::serve(listener, router)
+            .with_graceful_shutdown(async move {
+                let _ = stopped.await;
+            })
+            .await
+            .unwrap();
+        tokio::task::spawn_blocking(move || server.close(Duration::from_secs(10))).await.unwrap();
+    });
+    Running { url, stop: Some(stop), task: Some(task) }
+}
+
+/// A file of `parts` full parts and a bit.
+fn large(parts: usize) -> Vec<u8> {
+    (0..parts * PART + 5).map(|at| (at % 249) as u8).collect()
+}
+
+async fn holds(device: &Bridge, bytes: Vec<u8>) -> bool {
+    on(&device.host, move |g| {
+        let blobs = g.workspace_mut().unwrap().blobs();
+        blobs.list().unwrap().iter().any(|hash| blobs.get(hash).is_ok_and(|found| found == bytes))
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_large_file_goes_on_where_it_stopped() {
+    use axum::response::IntoResponse;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let root = tempfile::tempdir().unwrap();
+    let id = NodeId::generate();
+    let path = root.path().join("server");
+    let mut site = Site::new(&path, id).await;
+    let url = site.url().to_owned();
+    site.running.stop().await;
+    let sent = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&sent);
+    // The Third Part Is Lost on the Way.
+    site.running = wrapped(path, url, |router| {
+        router.layer(axum::middleware::from_fn(move |request: axum::extract::Request, next: axum::middleware::Next| {
+            let part = request.uri().path().ends_with("/PutBlobPart").then(|| counted.fetch_add(1, Ordering::SeqCst));
+            async move {
+                match part {
+                    Some(2) => http::StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                    _ => next.run(request).await,
+                }
+            }
+        }))
+    })
+    .await;
+    let mut left = Bridge::open(&root.path().join("left"), id).await;
+    let page = left.page("Film").await;
+    let bytes = large(3);
+    let film = bytes.clone();
+    on(&left.host, move |g| g.attach(page, "film.mp4", &film).unwrap()).await;
+    left.connect(&[&site]).await;
+    let mut right = Bridge::open(&root.path().join("right"), id).await;
+    right.connect(&[&site]).await;
+    settled(&[&site], &[&left, &right], count(&left.db)).await;
+    assert!(holds(&right, bytes).await);
+    assert_eq!(sent.load(Ordering::SeqCst), 5, "four parts, one of them twice");
+    left.close().await;
+    right.close().await;
+    site.running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_that_knows_no_parts_still_gets_files() {
+    use axum::response::IntoResponse;
+
+    let root = tempfile::tempdir().unwrap();
+    let id = NodeId::generate();
+    let path = root.path().join("server");
+    let mut site = Site::new(&path, id).await;
+    let url = site.url().to_owned();
+    site.running.stop().await;
+    site.running = wrapped(path, url, |router| {
+        router.layer(axum::middleware::from_fn(|request: axum::extract::Request, next: axum::middleware::Next| async move {
+            let path = request.uri().path();
+            if path.ends_with("/BeginBlob") || path.ends_with("/PutBlobPart") {
+                return [("content-type", "application/grpc-web+proto"), ("grpc-status", "12")].into_response();
+            }
+            next.run(request).await
+        }))
+    })
+    .await;
+    let mut left = Bridge::open(&root.path().join("left"), id).await;
+    let page = left.page("Film").await;
+    let bytes = large(1);
+    let film = bytes.clone();
+    on(&left.host, move |g| g.attach(page, "film.mp4", &film).unwrap()).await;
+    left.connect(&[&site]).await;
+    let mut right = Bridge::open(&root.path().join("right"), id).await;
+    right.connect(&[&site]).await;
+    settled(&[&site], &[&left, &right], count(&left.db)).await;
+    assert!(holds(&right, bytes).await);
+    left.close().await;
+    right.close().await;
+    site.running.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn slow_files_leave_the_same_link_writable_in_both_directions() {
     let root = tempfile::tempdir().unwrap();
@@ -460,32 +569,21 @@ async fn slow_files_leave_the_same_link_writable_in_both_directions() {
     site.running.stop().await;
 
     // Stall the real server's blob requests while allowing control and log traffic.
-    let listener = TcpListener::bind(url.strip_prefix("http://").unwrap()).await.unwrap();
-    let server = tokio::task::spawn_blocking(move || Server::open(Config::local(path)).unwrap()).await.unwrap();
     let (release, gate) = tokio::sync::watch::channel(false);
     let (arrivals, mut waiting) = tokio::sync::mpsc::unbounded_channel();
-    let router = server.router().layer(axum::middleware::from_fn(move |request: axum::extract::Request, next: axum::middleware::Next| {
+    let stall = axum::middleware::from_fn(move |request: axum::extract::Request, next: axum::middleware::Next| {
         let mut gate = gate.clone();
         let arrivals = arrivals.clone();
         async move {
-            if request.uri().path().ends_with("/GetBlob") && !*gate.borrow() {
+            let path = request.uri().path();
+            if (path.ends_with("/GetBlob") || path.ends_with("/BeginBlob")) && !*gate.borrow() {
                 arrivals.send(()).unwrap();
                 gate.wait_for(|open| *open).await.unwrap();
             }
             next.run(request).await
         }
-    }));
-    let (stop, stopped) = oneshot::channel();
-    let task = tokio::spawn(async move {
-        axum::serve(listener, router)
-            .with_graceful_shutdown(async move {
-                let _ = stopped.await;
-            })
-            .await
-            .unwrap();
-        tokio::task::spawn_blocking(move || server.close(Duration::from_secs(10))).await.unwrap();
     });
-    site.running = Running { url, stop: Some(stop), task: Some(task) };
+    site.running = wrapped(path, url, |router| router.layer(stall)).await;
     writer.connect(&[&site]).await;
     let mut bridge = Bridge::open(&root.path().join("bridge"), id).await;
     let page = bridge.page("Outgoing").await;

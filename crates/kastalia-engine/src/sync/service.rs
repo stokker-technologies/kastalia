@@ -32,6 +32,7 @@ use tonic::{Request, Response, Status};
 // Local Imports
 use crate::host::{Access, Host, Outcome};
 use crate::sync::convert::{envelope_from_pb, envelope_to_pb, role_to_pb, snapshot_ops};
+use crate::sync::parts::{Arrived, Incoming, read_part};
 use crate::sync::{PRINCIPAL, Role};
 use kastalia_blobs::{BlobStore, Folder};
 use kastalia_domain::NodeId;
@@ -118,6 +119,9 @@ struct Graph {
     log: Mutex<Log>,
     blobs: Folder,
 
+    /// Files whose parts are still arriving.
+    incoming: Incoming,
+
     /// Set once the graph is unshared, which ends its live streams.
     unshared: watch::Sender<bool>,
 
@@ -167,8 +171,10 @@ impl HostService {
     pub fn share(&self, hosted: Hosted) -> crate::Result<()> {
         let log = Log::open(&hosted.database)?;
         hosted.host.follow(&hosted.database)?;
+        let blobs = Folder::open(&hosted.files)?;
         let graph = Arc::new(Graph {
-            blobs: Folder::open(&hosted.files)?,
+            incoming: Incoming::new(blobs.root()),
+            blobs,
             log: Mutex::new(log),
             unshared: watch::channel(false).0,
             access: watch::channel(0).0,
@@ -343,7 +349,7 @@ impl SyncService for HostService {
             hashes
         } else {
             let files = found.blobs.clone();
-            tokio::task::spawn_blocking(move || hashes.into_iter().filter(|hash| files.get(hash).is_err()).collect())
+            tokio::task::spawn_blocking(move || hashes.into_iter().filter(|hash| files.verify(hash).is_err()).collect())
                 .await
                 .map_err(internal)?
         };
@@ -477,21 +483,15 @@ impl SyncService for HostService {
     async fn get_blob(&self, request: Request<pb::GetBlobRequest>) -> Result<Response<pb::GetBlobResponse>, Status> {
         let graph = request.get_ref().graph.clone();
         let (found, _) = self.admit(&request, &graph, Role::Viewer)?;
-        let hash = request.into_inner().hash;
-        if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return Err(Status::invalid_argument("not a content hash"));
-        }
-        let data = tokio::task::spawn_blocking(move || found.blobs.get(&hash))
-            .await
-            .map_err(|error| Status::internal(error.to_string()))?
-            .map_err(|error| match error {
-                kastalia_blobs::Error::Missing(_) => Status::not_found("the host does not have that file"),
-                kastalia_blobs::Error::Io(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    Status::not_found("the host does not have that file")
-                }
-                error => internal(error),
-            })?;
-        Ok(Response::new(pb::GetBlobResponse { data }))
+        let request = request.into_inner();
+        check_hash(&request.hash)?;
+        // Whoever Asked Checks the Hash, Once the Last Part Is There.
+        let read = move || match found.blobs.local_path(&request.hash) {
+            Ok(path) => read_part(&path, request.offset, request.limit),
+            Err(kastalia_blobs::Error::Missing(_)) => Err(Status::not_found("the host does not have that file")),
+            Err(error) => Err(internal(error)),
+        };
+        Ok(Response::new(tokio::task::spawn_blocking(read).await.map_err(internal)??))
     }
 
     async fn put_blob(&self, request: Request<pb::PutBlobRequest>) -> Result<Response<pb::PutBlobResponse>, Status> {
@@ -503,6 +503,42 @@ impl SyncService for HostService {
             .map_err(|error| Status::internal(error.to_string()))?
             .map_err(internal)?;
         Ok(Response::new(pb::PutBlobResponse { hash }))
+    }
+
+    async fn begin_blob(&self, request: Request<pb::BeginBlobRequest>) -> Result<Response<pb::BeginBlobResponse>, Status> {
+        let graph = request.get_ref().graph.clone();
+        let (found, _) = self.admit(&request, &graph, Role::Editor)?;
+        let pb::BeginBlobRequest { hash, size, .. } = request.into_inner();
+        check_hash(&hash)?;
+        let begun = move || -> Result<_, Status> {
+            Ok(pb::BeginBlobResponse {
+                stored: found.blobs.has(&hash).map_err(internal)?,
+                received: found.incoming.received(&hash, size),
+            })
+        };
+        Ok(Response::new(tokio::task::spawn_blocking(begun).await.map_err(internal)??))
+    }
+
+    async fn put_blob_part(&self, request: Request<pb::PutBlobPartRequest>) -> Result<Response<pb::PutBlobPartResponse>, Status> {
+        let graph = request.get_ref().graph.clone();
+        let (found, _) = self.admit(&request, &graph, Role::Editor)?;
+        let part = request.into_inner();
+        check_hash(&part.hash)?;
+        let write = move || -> Result<_, Status> {
+            if found.blobs.has(&part.hash).map_err(internal)? {
+                return Ok(part.size);
+            }
+            match found.incoming.write(&part.hash, part.size, part.offset, &part.data).map_err(internal)? {
+                Arrived::Part(received) => Ok(received),
+                Arrived::Whole(file) => match found.blobs.adopt(file, &part.hash) {
+                    Ok(()) => Ok(part.size),
+                    Err(kastalia_blobs::Error::Corrupt(_)) => Err(Status::invalid_argument("the file does not match its content hash")),
+                    Err(error) => Err(internal(error)),
+                },
+            }
+        };
+        let received = tokio::task::spawn_blocking(write).await.map_err(internal)??;
+        Ok(Response::new(pb::PutBlobPartResponse { received }))
     }
 }
 
@@ -524,6 +560,13 @@ pub(crate) fn presence_from_pb(presence: pb::Presence) -> Presence {
 }
 
 /* === Private Functions === */
+
+fn check_hash(hash: &str) -> Result<(), Status> {
+    match hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        true => Ok(()),
+        false => Err(Status::invalid_argument("not a content hash")),
+    }
+}
 
 fn presence_event(presence: Presence) -> pb::SubscribeResponse {
     pb::SubscribeResponse {

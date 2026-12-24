@@ -21,7 +21,7 @@ pub mod s3;
 /* === Re-Exports === */
 
 pub use error::{Error, Result};
-pub use folder::Folder;
+pub use folder::{BlobWriter, Folder};
 pub use layout::{OpenOutcome, StorageLayout};
 pub use memory::Memory;
 #[cfg(feature = "s3")]
@@ -30,6 +30,7 @@ pub use s3::S3;
 /* === Imports === */
 
 // Standard Library Imports
+use std::io::{Read, Write};
 use std::path::PathBuf;
 
 // Third Party Imports
@@ -53,13 +54,36 @@ const HEX: &[u8; 16] = b"0123456789abcdef";
 
 /// Bytes stored under their SHA-256, so equal files share one blob and a blob never changes.
 ///
-/// The calls block: the workspace calls them from the UI thread, as it does Harmos.
+/// The calls block for as long as the disk or the bucket takes. A file can be of any size, so its bytes
+/// are stored and read off the UI thread, with [`BlobStore::put_from`] and [`BlobStore::copy_to`], which
+/// never hold a whole file in memory. The UI thread asks only where a blob is.
 ///
 /// Every store is a Harmos [`StorageLayout`]: it declares the format of its root and how opening it
 /// went, so callers report an upgrade and refuse a root a newer build wrote.
 pub trait BlobStore: StorageLayout {
     /// Stores `bytes` and returns their hash. Storing bytes the store already has does nothing.
     fn put(&self, bytes: &[u8]) -> Result<String>;
+
+    /// Stores what `reader` yields, a piece at a time, and returns its hash and size. With `expected`,
+    /// bytes that hash to anything else are not stored.
+    fn put_from(&self, reader: &mut dyn Read, expected: Option<&str>) -> Result<(String, u64)> {
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes)?;
+        if let Some(expected) = expected
+            && hash(&bytes) != expected
+        {
+            return Err(Error::Corrupt(expected.to_owned()));
+        }
+        Ok((self.put(&bytes)?, bytes.len() as u64))
+    }
+
+    /// Writes the bytes stored under `hash` to `writer`, a piece at a time, and returns how many there
+    /// are. A damaged blob fails once all of it is written, so the caller drops what it wrote.
+    fn copy_to(&self, hash: &str, writer: &mut dyn Write) -> Result<u64> {
+        let bytes = self.get(hash)?;
+        writer.write_all(&bytes)?;
+        Ok(bytes.len() as u64)
+    }
 
     /// Replace a damaged copy with verified bytes under their own content hash.
     fn repair(&self, bytes: &[u8]) -> Result<String> {
@@ -110,13 +134,7 @@ pub trait BlobStore: StorageLayout {
 
 /// The lowercase hexadecimal SHA-256 of `bytes`: a blob's address.
 pub fn hash(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(64);
-    for byte in digest {
-        out.push(char::from(HEX[usize::from(byte >> 4)]));
-        out.push(char::from(HEX[usize::from(byte & 0xf)]));
-    }
-    out
+    hex(&Sha256::digest(bytes))
 }
 
 /// Refuses anything but a lowercase hexadecimal SHA-256, so a hash can name a path safely.
@@ -134,6 +152,16 @@ pub fn relative(hash: &str) -> Result<PathBuf> {
 }
 
 /* === Private Functions === */
+
+/// `digest` in lowercase hexadecimal.
+fn hex(digest: &[u8]) -> String {
+    let mut out = String::with_capacity(2 * digest.len());
+    for byte in digest {
+        out.push(char::from(HEX[usize::from(byte >> 4)]));
+        out.push(char::from(HEX[usize::from(byte & 0xf)]));
+    }
+    out
+}
 
 /* === Tests === */
 

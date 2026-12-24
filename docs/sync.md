@@ -368,6 +368,16 @@ what that server recorded, never the completeness of global history.
 
 ## Blobs and Files
 
+Files of any size move in parts of 8 MiB, so neither side holds more than a few parts in memory and no
+proxy has to pass a large message. `BeginBlob` answers whether the host has the file and how much of it
+arrived before; `PutBlobPart` sends the next part, and only one that starts where the host's copy ends
+counts. `GetBlob` reads a part from `offset`, up to `limit`. Both ends stream: the sender seals while it
+reads, the receiver opens and hashes while it writes, and a file joins the store only once it is whole
+and right. The host keeps an unfinished file in its files folder as `.upload-*` for an hour, or until it
+restarts. A host that lacks `BeginBlob` answers `Unimplemented`, and one that ignores `offset` leaves
+`size` at 0; the client then moves the file in one message, up to 256 MB. Joining a graph waits for
+files up to 64 MB and leaves larger ones to the live session.
+
 Store bytes by hash outside SQLite. Today the replica fetches referenced blobs during join and
 before applying streamed attachments. For each destination check for the hash, fetch missing
 bytes from an authorized source, verify them and upload before pushing the put. Require the

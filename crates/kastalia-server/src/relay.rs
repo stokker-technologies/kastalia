@@ -27,11 +27,13 @@ use std::sync::{Arc, Mutex, RwLock, Weak};
 use kastalia_crypto::envelope::{Header, signing_message};
 use kastalia_crypto::{DevicePublic, Signature};
 use kastalia_engine::service::MESSAGE_LIMIT as MAX_MESSAGE;
+use kastalia_engine::sync::parts::{Arrived, Incoming, read_part};
 use kastalia_engine::sync::sealed::{ENCRYPTION_HEADER, MEMBERS_HEADER, SEALED};
 use kastalia_engine::sync::{Caller, Gate, HostService, Presence, Role};
 use kastalia_protocol::sync::v1::{self as pb, sync_service_server::SyncService, sync_service_server::SyncServiceServer};
 use kastalia_storage::control::Control;
 use kastalia_storage::relay::{self, Relay, Sealed};
+use tempfile::NamedTempFile;
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio_stream::Stream;
 use tonic::service::Routes;
@@ -94,6 +96,9 @@ struct Graph {
     log: Mutex<Relay>,
     files: PathBuf,
 
+    /// Files whose parts are still arriving.
+    incoming: Incoming,
+
     /// The bytes the log and the sealed files take up.
     log_size: AtomicU64,
     files_size: AtomicU64,
@@ -130,6 +135,7 @@ impl Relays {
         let log = Relay::open(folder.join(relay::FILE), id)?;
         let files = folder.join(FILES);
         std::fs::create_dir_all(&files)?;
+        let incoming = Incoming::open(&files)?;
         let head = log.head()?;
         let stored = std::fs::read_dir(&files)?.map(|file| Ok(file?.metadata()?.len())).sum::<std::io::Result<u64>>()?;
         let graph = Arc::new(Graph {
@@ -137,6 +143,7 @@ impl Relays {
             files_size: AtomicU64::new(stored),
             log: Mutex::new(log),
             files,
+            incoming,
             head: watch::channel(head).0,
             closed: watch::channel(false).0,
             access: watch::channel(0).0,
@@ -175,7 +182,9 @@ impl Relays {
     /// The bytes a relayed graph takes up; 0 for one the server does not relay.
     pub(crate) fn size(&self, id: &str) -> u64 {
         let graphs = self.shared.graphs.read().expect("graphs lock");
-        graphs.get(id).map_or(0, |graph| graph.log_size.load(Ordering::Relaxed) + graph.files_size.load(Ordering::Relaxed))
+        graphs
+            .get(id)
+            .map_or(0, |graph| graph.log_size.load(Ordering::Relaxed) + graph.files_size.load(Ordering::Relaxed) + graph.incoming.bytes())
     }
 
     fn graph(&self, id: &str) -> Option<Arc<Graph>> {
@@ -234,6 +243,20 @@ impl Graph {
             return Err(Status::invalid_argument("not a file locator"));
         }
         Ok(self.files.join(locator))
+    }
+
+    /// Moves a whole sealed file of `size` bytes to `path`, once the disk holds it, unless one is there
+    /// already.
+    fn store(&self, file: NamedTempFile, path: &Path, size: u64) -> std::io::Result<()> {
+        file.as_file().sync_all()?;
+        match file.persist_noclobber(path) {
+            Ok(_) => {
+                self.files_size.fetch_add(size, Ordering::Relaxed);
+                Ok(())
+            }
+            Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+            Err(error) => Err(error.error),
+        }
     }
 }
 
@@ -423,13 +446,9 @@ impl SyncService for Relays {
     async fn get_blob(&self, request: Request<pb::GetBlobRequest>) -> Result<Response<pb::GetBlobResponse>, Status> {
         let graph = request.get_ref().graph.clone();
         let (found, _) = self.admit(&request, &graph, Role::Viewer)?;
-        let path = found.file(&request.into_inner().hash)?;
-        let data =
-            tokio::task::spawn_blocking(move || std::fs::read(path)).await.map_err(internal)?.map_err(|error| match error.kind() {
-                std::io::ErrorKind::NotFound => Status::not_found("the server does not have that file"),
-                _ => internal(error),
-            })?;
-        Ok(Response::new(pb::GetBlobResponse { data }))
+        let pb::GetBlobRequest { hash, offset, limit, .. } = request.into_inner();
+        let path = found.file(&hash)?;
+        Ok(Response::new(tokio::task::spawn_blocking(move || read_part(&path, offset, limit)).await.map_err(internal)??))
     }
 
     async fn put_blob(&self, request: Request<pb::PutBlobRequest>) -> Result<Response<pb::PutBlobResponse>, Status> {
@@ -444,11 +463,43 @@ impl SyncService for Relays {
         if !path.exists() {
             self.shared.quota.room(self, &graph, size)?;
         }
-        let folder = found.files.clone();
-        if tokio::task::spawn_blocking(move || store(&folder, &path, &put.data)).await.map_err(internal)?.map_err(internal)? {
-            found.files_size.fetch_add(size, Ordering::Relaxed);
-        }
+        let written = move || {
+            let mut file = found.incoming.file()?;
+            file.write_all(&put.data)?;
+            found.store(file, &path, size)
+        };
+        tokio::task::spawn_blocking(written).await.map_err(internal)?.map_err(internal)?;
         Ok(Response::new(pb::PutBlobResponse { hash: put.locator }))
+    }
+
+    async fn begin_blob(&self, request: Request<pb::BeginBlobRequest>) -> Result<Response<pb::BeginBlobResponse>, Status> {
+        let graph = request.get_ref().graph.clone();
+        let (found, _) = self.admit(&request, &graph, Role::Editor)?;
+        let pb::BeginBlobRequest { hash, size, .. } = request.into_inner();
+        if found.file(&hash)?.exists() {
+            return Ok(Response::new(pb::BeginBlobResponse { stored: true, received: 0 }));
+        }
+        let received = found.incoming.received(&hash, size);
+        // A File That Will Not Fit Is Refused Before Any of It Is Sent.
+        self.shared.quota.room(self, &graph, size.saturating_sub(received))?;
+        Ok(Response::new(pb::BeginBlobResponse { stored: false, received }))
+    }
+
+    async fn put_blob_part(&self, request: Request<pb::PutBlobPartRequest>) -> Result<Response<pb::PutBlobPartResponse>, Status> {
+        let graph = request.get_ref().graph.clone();
+        let (found, _) = self.admit(&request, &graph, Role::Editor)?;
+        let part = request.into_inner();
+        let path = found.file(&part.hash)?;
+        if path.exists() {
+            return Ok(Response::new(pb::PutBlobPartResponse { received: part.size }));
+        }
+        self.shared.quota.room(self, &graph, part.data.len() as u64)?;
+        let write = move || match found.incoming.write(&part.hash, part.size, part.offset, &part.data)? {
+            Arrived::Part(received) => Ok(received),
+            Arrived::Whole(file) => found.store(file, &path, part.size).map(|()| part.size),
+        };
+        let received = tokio::task::spawn_blocking(write).await.map_err(internal)?.map_err(internal)?;
+        Ok(Response::new(pb::PutBlobPartResponse { received }))
     }
 }
 
@@ -518,6 +569,20 @@ impl SyncService for SyncRouter {
             false => self.relays.put_blob(request).await,
         }
     }
+
+    async fn begin_blob(&self, request: Request<pb::BeginBlobRequest>) -> Result<Response<pb::BeginBlobResponse>, Status> {
+        match self.hosts(&request.get_ref().graph) {
+            true => self.host.begin_blob(request).await,
+            false => self.relays.begin_blob(request).await,
+        }
+    }
+
+    async fn put_blob_part(&self, request: Request<pb::PutBlobPartRequest>) -> Result<Response<pb::PutBlobPartResponse>, Status> {
+        match self.hosts(&request.get_ref().graph) {
+            true => self.host.put_blob_part(request).await,
+            false => self.relays.put_blob_part(request).await,
+        }
+    }
 }
 
 impl SyncRouter {
@@ -579,30 +644,6 @@ fn to_pb(op: Sealed) -> pb::Envelope {
         seq: op.seq,
         ..pb::Envelope::default()
     }
-}
-
-/// Stores a sealed file under `path`, written aside, then renamed in. `false` when one is there already.
-fn store(folder: &Path, path: &Path, data: &[u8]) -> std::io::Result<bool> {
-    if path.exists() {
-        return Ok(false);
-    }
-    let mut staged = tempfile_in(folder)?;
-    staged.1.write_all(data)?;
-    staged.1.sync_all()?;
-    drop(staged.1);
-    let linked = std::fs::hard_link(&staged.0, path);
-    std::fs::remove_file(&staged.0)?;
-    match linked {
-        Ok(()) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
-        Err(error) => Err(error),
-    }
-}
-
-fn tempfile_in(folder: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
-    let path = folder.join(format!(".upload-{}", uuid::Uuid::new_v4().simple()));
-    let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
-    Ok((path, file))
 }
 
 fn presence_event(presence: Presence) -> pb::SubscribeResponse {

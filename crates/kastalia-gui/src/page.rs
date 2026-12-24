@@ -803,6 +803,7 @@ impl Outliner {
             .when_some(badge, |body, badge| body.child(badge))
             .when_some(logbook, |body, logbook| body.child(div().pl(px(22.)).child(logbook)))
             .children(figures)
+            .children(self.render_adding(id, cx))
             .when(!files.is_empty(), |body| body.child(self.render_files(id, host, files, cx)))
             .when(!problems.is_empty(), |body| body.child(self.render_problems(id, problems, cx)))
             .when_some(referrers, |body, referrers| body.child(referrers));

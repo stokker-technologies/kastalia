@@ -27,6 +27,7 @@ pub(crate) use product;
 
 mod account;
 mod add_graph;
+mod adding;
 mod agents;
 mod annotate;
 mod app;

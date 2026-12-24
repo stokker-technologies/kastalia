@@ -38,10 +38,16 @@ service SyncService {
   rpc Subscribe(SubscribeRequest) returns (stream SubscribeResponse);
   // Tells the other replicas where the caller is: the page and block it is on.
   rpc Present(PresentRequest) returns (PresentResponse);
-  // Reads the bytes of an attached file by its content hash.
+  // Reads the bytes of an attached file by its content hash, whole or a part at a time.
   rpc GetBlob(GetBlobRequest) returns (GetBlobResponse);
-  // Uploads the bytes of an attached file before the operation that attaches it.
+  // Uploads the bytes of an attached file before the operation that attaches it, in one message.
   rpc PutBlob(PutBlobRequest) returns (PutBlobResponse);
+  // Asks whether the host holds a file and, if not, how much of it arrived so far, before sending it
+  // with PutBlobPart. Refuses a file there is no room for.
+  rpc BeginBlob(BeginBlobRequest) returns (BeginBlobResponse);
+  // Uploads the next part of a file, so a file of any size arrives in small messages and goes on
+  // where it stopped after a lost connection.
+  rpc PutBlobPart(PutBlobPartRequest) returns (PutBlobPartResponse);
 }
 
 // === Requests and Responses === //
@@ -172,12 +178,19 @@ message GetBlobRequest {
   string graph = 1;
   // The file's content hash, or its locator in an end-to-end encrypted graph.
   string hash = 2;
+  // Where the part starts.
+  uint64 offset = 3;
+  // At most this many bytes; 0 for the whole file. The host caps it.
+  uint64 limit = 4;
 }
 
 // A file's bytes.
 message GetBlobResponse {
   // The bytes.
   bytes data = 1;
+  // The size of the whole file, when a part was asked for. 0 from a host that knows no parts, which
+  // sends the whole file.
+  uint64 size = 2;
 }
 
 // Uploads a file's bytes.
@@ -195,6 +208,44 @@ message PutBlobRequest {
 message PutBlobResponse {
   // The file's content hash, or the locator it was stored under.
   string hash = 1;
+}
+
+// Announces a file to upload in parts.
+message BeginBlobRequest {
+  // The graph's id.
+  string graph = 1;
+  // The file's content hash, or its locator in an end-to-end encrypted graph.
+  string hash = 2;
+  // The size of the whole file as it is sent.
+  uint64 size = 3;
+}
+
+// What the host has of a file.
+message BeginBlobResponse {
+  // Whether the host holds the whole file, so nothing is to send.
+  bool stored = 1;
+  // The bytes that arrived so far; send the part that starts there.
+  uint64 received = 2;
+}
+
+// Uploads one part of a file.
+message PutBlobPartRequest {
+  // The graph's id.
+  string graph = 1;
+  // The file's content hash, or its locator in an end-to-end encrypted graph.
+  string hash = 2;
+  // The size of the whole file as it is sent, as in BeginBlob.
+  uint64 size = 3;
+  // Where the part starts. A part that starts elsewhere than where the host's copy ends is dropped.
+  uint64 offset = 4;
+  // The part's bytes.
+  bytes data = 5;
+}
+
+// How much of a file arrived.
+message PutBlobPartResponse {
+  // The bytes the host has now. Once it is the whole size, the file is checked and stored.
+  uint64 received = 1;
 }
 
 // === Resources === //
