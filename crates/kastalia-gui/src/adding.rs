@@ -314,8 +314,9 @@ mod tests {
 
     /// Lets the worker of a test go on or fail.
     type Gate = std::sync::mpsc::Sender<()>;
+    type Stored = Result<Vec<File>, String>;
 
-    fn held(label: &str) -> (Gate, impl FnOnce(&dyn BlobStore, &Copying) -> Result<Vec<File>, String> + Send + 'static) {
+    fn held(label: &str) -> (Gate, impl FnOnce(&dyn BlobStore, &Copying) -> Stored + Send + 'static) {
         let (gate, opened) = std::sync::mpsc::channel();
         let name = label.to_owned();
         let store = move |blobs: &dyn BlobStore, copying: &Copying| {
