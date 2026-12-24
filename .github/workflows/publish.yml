@@ -92,12 +92,6 @@ jobs:
         sudo apt-get install -yq --no-install-recommends lld
         mkdir -p "$CARGO_HOME"
         printf '[target.%s]\nrustflags = ["-Clink-arg=-fuse-ld=lld"]\n' '${{ matrix.target }}' >> "$CARGO_HOME/config.toml"
-    # v0.1.10 Is Tagged Without This Setting, Which Cargo.toml Has Now; Remove the Step Once It Is Out.
-    - name: Compile Half-Precision Math on arm64
-      if: matrix.slug == 'linux-aarch64'
-      run: |-
-        mkdir -p "$CARGO_HOME"
-        printf '[profile.dev.package.gemm-f16]\nopt-level = 3\n' >> "$CARGO_HOME/config.toml"
     - name: Test Every Crate
       run: mise run test
     - name: Build the Release Binary
@@ -255,8 +249,13 @@ jobs:
         pattern: installers-*
         path: target/package
         merge-multiple: true
+    # From the Last Published Release On, So a Tag That Never Got Published Is Covered Too.
     - name: Write the Release Notes
-      run: mise run release:notes -- --output target/NOTES.md
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |-
+        since=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq 'map(select(.draft or .prerelease | not))[0].tag_name // empty')
+        mise run release:notes -- --output target/NOTES.md ${since:+--since "$since"}
     # Update Signing Runs Only When the Minisign Key Exists (docs/updates.md). Without It the Release
     # Has No Feed, and Running Apps Keep Offering the Release They Last Saw.
     - id: update-signing
