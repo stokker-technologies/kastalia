@@ -1257,8 +1257,8 @@ impl Outliner {
             .children(aligns)
             .child(board::separator(palette))
             .children(places);
-        // Over the Blocks Below a Drawing in the Page.
-        Some(deferred(bar).with_priority(1))
+        // Over the Blocks Below a Drawing in the Page. The Board Is Itself Deferred and Would Cover It.
+        Some(if sketch.board.is_some() { bar.into_any_element() } else { deferred(bar).with_priority(1).into_any_element() })
     }
 
     /// Follows the text box's field: leaving it stores the text, and tabs become the spaces a text box
