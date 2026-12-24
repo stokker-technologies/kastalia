@@ -1188,7 +1188,8 @@ impl Outliner {
     }
 
     fn on_stop(&mut self, _: &StopEditing, window: &mut Window, cx: &mut Context<Self>) {
-        if self.stop_typing(window, cx)
+        if self.drop_points(cx)
+            || self.stop_typing(window, cx)
             || self.dismiss_completion(cx)
             || self.dismiss_slash(cx)
             || self.close_diagram(cx)
@@ -2127,6 +2128,13 @@ impl Outliner {
     }
 
     pub(crate) fn history(&mut self, undo: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // A Line or Arrow Drawn Point by Point Is No Edit Yet: Undo Takes Back Its Last Point.
+        if self.placing() {
+            if undo {
+                self.remove_point(cx);
+            }
+            return;
+        }
         self.stop_typing(window, cx);
         self.commit_text(window, cx);
         let result = if undo { self.workspace.undo() } else { self.workspace.redo() };
@@ -4005,7 +4013,7 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
-    fn slash_commands_write_fences_that_enter_leaves(cx: &mut TestAppContext) {
+    fn slash_commands_write_fences_and_enter_stays_in_a_diagram(cx: &mut TestAppContext) {
         let (window, outliner) = open(cx);
         let first = outliner.update(cx, |this, _| {
             let today = this.workspace.today().unwrap();
@@ -4057,7 +4065,7 @@ pub(crate) mod tests {
         // The Diagram Block Draws Without Waiting: a Placeholder or Its Error Shows First.
         cx.run_until_parked();
 
-        // Enter Anywhere in the Fence Leaves It Whole for a New Block Below
+        // Enter at the End of a Diagram Writes a New Line; Done Ends Editing
         let next_block = |outliner: &Entity<Outliner>, cx: &mut TestAppContext| {
             outliner.read_with(cx, |this, _| {
                 this.workspace
@@ -4071,11 +4079,16 @@ pub(crate) mod tests {
         });
         outliner.read_with(cx, |this, _| assert!(this.coding.is_some(), "fences are edited in the code box"));
         act(window, cx, |window, cx| window.press("enter", cx));
-        let created = next_block(&outliner, cx);
-        assert_ne!(created, blocks_before, "a new block follows the fence");
+        act(window, cx, |window, cx| window.input("c -> d", cx));
+        assert_eq!(next_block(&outliner, cx), blocks_before, "no block is added below the diagram");
+        outliner.read_with(cx, |this, cx| {
+            assert_eq!(this.editing, Some(first), "enter at the end stays in the diagram");
+            assert_eq!(this.editor.read(cx).value().as_ref(), "```d2\na -> b\nb -> c\nc -> d\n```");
+        });
+        act(window, cx, |window, cx| window.click("done", cx));
         outliner.read_with(cx, |this, _| {
-            assert_eq!(this.editing, created, "the new block is edited");
-            assert_eq!(this.workspace.read(|graph| graph.node(first).unwrap().content.clone()), "```d2\na -> b\nb -> c\n```");
+            assert_eq!(this.editing, None, "Done ends editing");
+            assert_eq!(this.workspace.read(|graph| graph.node(first).unwrap().content.clone()), "```d2\na -> b\nb -> c\nc -> d\n```");
         });
         act(window, cx, {
             let outliner = outliner.clone();
@@ -4084,7 +4097,6 @@ pub(crate) mod tests {
         act(window, cx, |window, cx| window.press("enter", cx));
         outliner.read_with(cx, |this, _| {
             assert_eq!(this.editing, Some(first), "enter in the middle of the fence stays in the code box");
-            assert_eq!(this.workspace.read(|graph| graph.node(first).unwrap().content.clone()), "```d2\na -> b\nb -> c\n```");
         });
         act(window, cx, |window, cx| window.press("escape", cx));
 
@@ -4434,6 +4446,99 @@ pub(crate) mod tests {
             assert!(this.diagram_board.is_none());
             assert_eq!(this.workspace.read(|graph| graph.node(first).unwrap().content.clone()), "```d2\na -> b\n```");
         });
+    }
+
+    #[gpui_kit::test]
+    fn toolbars_sit_centred_over_their_figure(cx: &mut TestAppContext) {
+        use kastalia_domain::layout::Align;
+        let (window, outliner) = open(cx);
+        let first = outliner.update(cx, |this, _| {
+            let today = this.workspace.today().unwrap();
+            this.workspace.read(|graph| graph.node(today).unwrap().children[0])
+        });
+        let write = |content: &'static str, outliner: &Entity<Outliner>, cx: &mut TestAppContext| {
+            outliner.update(cx, |this, cx| {
+                let result = this.workspace.apply(kastalia_domain::edits::EditBlock { block: first, content: content.into() });
+                this.report(result);
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        let middle = |id: &'static str, cx: &mut TestAppContext| {
+            let mut middle = 0.;
+            act(window, cx, |window, _| middle = f32::from(window.find(id).bounds().center().x));
+            middle
+        };
+        let near = |a: f32, b: f32| (a - b).abs() < 1.;
+
+        // The Hover Tools Follow a Small Diagram Across Its Column, and Never Leave the Column
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="300" height="100"><rect width="300" height="100" fill="red"/></svg>"#;
+        outliner.update(cx, |this, _| this.diagrams.show("a -> b", svg));
+        write("```d2\na -> b\n```", &outliner, cx);
+        let centred = middle("hover-tools", cx);
+        let mut column = gpui_kit::Bounds::default();
+        act(window, cx, |window, _| column = window.find(("diagram", key(first))).bounds());
+        assert!(near(centred, column.center().x.into()), "{centred} {column:?}");
+        for (align, expected) in [(Align::Left, f32::from(column.left()) + 150.), (Align::Right, f32::from(column.right()) - 150.)] {
+            outliner.update(cx, |this, cx| this.set_figure_align(first, align, cx));
+            cx.run_until_parked();
+            let found = middle("hover-tools", cx);
+            assert!(near(found, expected), "{align:?}: {found} is not {expected}");
+        }
+        outliner.update(cx, |this, cx| this.set_figure_align(first, Align::Center, cx));
+
+        // The Code Box Is as Wide as the Column, and Its Toolbar Sits in the Middle of It
+        act(window, cx, {
+            let outliner = outliner.clone();
+            move |window, cx| outliner.update(cx, |this, cx| this.edit(first, super::Caret::End, window, cx))
+        });
+        let bar = middle("code-bar", cx);
+        assert!(near(bar, column.center().x.into()), "{bar} {column:?}");
+        act(window, cx, |window, cx| window.press("escape", cx));
+
+        // An Open Drawing's Toolbar Is Over the Middle of Its Canvas
+        write("```drawing\nsize 720 200\n```", &outliner, cx);
+        act(window, cx, {
+            let outliner = outliner.clone();
+            move |window, cx| outliner.update(cx, |this, cx| this.start_sketch(first, window, cx))
+        });
+        cx.run_until_parked();
+        let bar = middle("sketch-bar", cx);
+        assert!(near(bar, column.center().x.into()), "{bar} {column:?}");
+        act(window, cx, |window, cx| window.press("escape", cx));
+
+        // Over a Drawing Narrower Than Its Tools They Take the Room of the Column, Not a Second Row
+        write("```drawing\nsize 200 200\n```", &outliner, cx);
+        for align in Align::ALL {
+            outliner.update(cx, |this, cx| this.set_figure_align(first, align, cx));
+            act(window, cx, {
+                let outliner = outliner.clone();
+                move |window, cx| outliner.update(cx, |this, cx| this.start_sketch(first, window, cx))
+            });
+            let mut bar = gpui_kit::Bounds::default();
+            act(window, cx, |window, _| bar = window.find("sketch-bar").bounds());
+            assert!(f32::from(bar.size.height) < 40., "{align:?}: the tools wrap in {bar:?}");
+            assert!(bar.left() >= column.left() - px(1.) && bar.right() <= column.right() + px(1.), "{align:?}: {bar:?} {column:?}");
+            act(window, cx, |window, cx| window.press("escape", cx));
+        }
+        outliner.update(cx, |this, cx| this.set_figure_align(first, Align::Center, cx));
+
+        // In a Narrow Window With Large Text the Code Box Still Holds Its Toolbar, in Its Middle
+        write("```d2\na -> b\n```", &outliner, cx);
+        act(window, cx, |window, _| window.resize(size(px(900.), px(800.))));
+        act(window, cx, {
+            let outliner = outliner.clone();
+            move |window, cx| outliner.update(cx, |this, cx| this.set_zoom(1.5, window, cx))
+        });
+        act(window, cx, |window, _| column = window.find(("diagram", key(first))).bounds());
+        act(window, cx, {
+            let outliner = outliner.clone();
+            move |window, cx| outliner.update(cx, |this, cx| this.edit(first, super::Caret::End, window, cx))
+        });
+        let mut bar = gpui_kit::Bounds::default();
+        act(window, cx, |window, _| bar = window.find("code-bar").bounds());
+        assert!(near(bar.center().x.into(), column.center().x.into()), "{bar:?} {column:?}");
+        assert!(bar.left() >= column.left() && bar.right() <= column.right(), "{bar:?} {column:?}");
     }
 
     #[gpui_kit::test]
@@ -5196,7 +5301,7 @@ pub(crate) mod tests {
             drag(Brush::Shape(kind), (left, 20.), (left + 100., 80.), false, cx);
         }
         let shape = |item: &Item| match item {
-            Item::Shape(shape) => *shape,
+            Item::Shape(shape) => shape.clone(),
             other => panic!("not a shape: {other:?}"),
         };
         let corners = |item: &Item| {
@@ -5225,6 +5330,84 @@ pub(crate) mod tests {
         outliner.update(cx, |this, cx| this.choose_colour(Colour::Blue, cx));
         assert_eq!(shape(&items(cx)[0]).colour, Colour::Blue);
         outliner.read_with(cx, |this, _| assert_eq!(this.sketch.as_ref().unwrap().brush, Brush::Select));
+    }
+
+    #[gpui_kit::test]
+    fn arrows_are_drawn_point_by_point_until_enter(cx: &mut TestAppContext) {
+        use crate::drawing::Brush;
+        use kastalia_ink::{Colour, Drawing, Item, Point, Shape, ShapeKind};
+        let (window, outliner) = open(cx);
+        let (page, blocks) = outline_page(&outliner, "Curves", &["here", "after"], "", cx);
+        let block = blocks[0];
+        outliner.update(cx, |this, _| {
+            this.workspace.apply(kastalia_domain::edits::EditBlock { block, content: Drawing::new().fence() }).unwrap()
+        });
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.open(page, window, cx)));
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.start_sketch(block, window, cx)));
+        outliner.update(cx, |this, _| this.sketch.as_mut().unwrap().brush = Brush::Shape(ShapeKind::Arrow));
+        let shapes = |cx: &mut TestAppContext| -> Vec<Shape> {
+            let content = outliner.read_with(cx, |this, _| this.workspace.read(|graph| graph.node(block).unwrap().content.clone()));
+            let drawing = Drawing::parse(kastalia_domain::markup::fence(&content).unwrap().body);
+            drawing.items.into_iter().map(|item| if let Item::Shape(shape) = item { shape } else { panic!("a shape") }).collect()
+        };
+        let at = |x: f32, y: f32| Point { x, y, pressure: 0.5 };
+        let click = |x: f32, y: f32, clicks: usize, cx: &mut TestAppContext| {
+            act(window, cx, |window, cx| {
+                outliner.update(cx, |this, cx| {
+                    this.canvas_press(at(x, y), clicks, false, window, cx);
+                    this.sketch_release(cx);
+                })
+            });
+        };
+        let hover = |x: f32, y: f32, cx: &mut TestAppContext| {
+            outliner.update(cx, |this, cx| this.sketch_drag(at(x, y), px(0.), false, cx));
+        };
+        let press = |key: &str, cx: &mut TestAppContext| act(window, cx, |window, cx| window.press(key, cx));
+        let placing = |cx: &mut TestAppContext| outliner.read_with(cx, |this, _| this.placing());
+
+        // Each Click Adds a Point, the End Follows the Pointer, and Enter Stores What Is Shown.
+        click(20., 200., 1, cx);
+        click(120., 40., 1, cx);
+        click(220., 200., 1, cx);
+        hover(380., 60., cx);
+        assert!(shapes(cx).is_empty(), "nothing is stored before Enter");
+        press("enter", cx);
+        let stored = shapes(cx);
+        assert_eq!(stored.len(), 1);
+        assert_eq!((stored[0].from, stored[0].to), ((20., 200.), (380., 60.)));
+        assert_eq!(stored[0].through, [(120., 40.), (220., 200.)]);
+        assert!(!placing(cx));
+        outliner.read_with(cx, |this, _| assert!(this.sketch.is_some(), "Enter ends the arrow, not the drawing"));
+        act(window, cx, |window, cx| window.dispatch_action(Box::new(super::UndoEdit), cx));
+        assert!(shapes(cx).is_empty(), "the arrow is one undo step");
+
+        // Backspace and Undo Take Back a Point, a Colour Colours It, and a Double Click Ends It There.
+        for (x, y) in [(20., 200.), (120., 40.), (220., 200.), (300., 20.)] {
+            click(x, y, 1, cx);
+        }
+        press("backspace", cx);
+        act(window, cx, |window, cx| window.dispatch_action(Box::new(super::UndoEdit), cx));
+        outliner.update(cx, |this, cx| this.choose_colour(Colour::Green, cx));
+        click(200., 100., 1, cx);
+        click(200., 100., 2, cx);
+        let stored = shapes(cx).remove(0);
+        assert_eq!((stored.through, stored.to, stored.colour), (vec![(120., 40.)], (200., 100.), Colour::Green));
+
+        // Escape Drops It and Leaves the Drawing Open; Leaving the Drawing Keeps the Points Clicked.
+        click(20., 20., 1, cx);
+        click(60., 60., 1, cx);
+        press("escape", cx);
+        assert_eq!((shapes(cx).len(), placing(cx)), (1, false));
+        outliner.read_with(cx, |this, _| assert!(this.sketch.is_some()));
+        click(20., 20., 1, cx);
+        press("backspace", cx);
+        assert!(!placing(cx), "without its first point there is no arrow");
+        click(20., 20., 1, cx);
+        click(60., 60., 1, cx);
+        hover(500., 10., cx);
+        outliner.update(cx, |this, cx| this.stop_sketch(cx));
+        let stored = shapes(cx).remove(1);
+        assert_eq!((stored.from, stored.through, stored.to), ((20., 20.), Vec::new(), (60., 60.)));
     }
 
     #[gpui_kit::test]
