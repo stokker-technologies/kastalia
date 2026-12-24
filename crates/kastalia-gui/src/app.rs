@@ -4012,7 +4012,7 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
-    fn slash_commands_write_fences_that_enter_leaves(cx: &mut TestAppContext) {
+    fn slash_commands_write_fences_and_enter_stays_in_a_diagram(cx: &mut TestAppContext) {
         let (window, outliner) = open(cx);
         let first = outliner.update(cx, |this, _| {
             let today = this.workspace.today().unwrap();
@@ -4064,7 +4064,7 @@ pub(crate) mod tests {
         // The Diagram Block Draws Without Waiting: a Placeholder or Its Error Shows First.
         cx.run_until_parked();
 
-        // Enter Anywhere in the Fence Leaves It Whole for a New Block Below
+        // Enter at the End of a Diagram Writes a New Line; Done Ends Editing
         let next_block = |outliner: &Entity<Outliner>, cx: &mut TestAppContext| {
             outliner.read_with(cx, |this, _| {
                 this.workspace
@@ -4078,11 +4078,16 @@ pub(crate) mod tests {
         });
         outliner.read_with(cx, |this, _| assert!(this.coding.is_some(), "fences are edited in the code box"));
         act(window, cx, |window, cx| window.press("enter", cx));
-        let created = next_block(&outliner, cx);
-        assert_ne!(created, blocks_before, "a new block follows the fence");
+        act(window, cx, |window, cx| window.input("c -> d", cx));
+        assert_eq!(next_block(&outliner, cx), blocks_before, "no block is added below the diagram");
+        outliner.read_with(cx, |this, cx| {
+            assert_eq!(this.editing, Some(first), "enter at the end stays in the diagram");
+            assert_eq!(this.editor.read(cx).value().as_ref(), "```d2\na -> b\nb -> c\nc -> d\n```");
+        });
+        act(window, cx, |window, cx| window.click("done", cx));
         outliner.read_with(cx, |this, _| {
-            assert_eq!(this.editing, created, "the new block is edited");
-            assert_eq!(this.workspace.read(|graph| graph.node(first).unwrap().content.clone()), "```d2\na -> b\nb -> c\n```");
+            assert_eq!(this.editing, None, "Done ends editing");
+            assert_eq!(this.workspace.read(|graph| graph.node(first).unwrap().content.clone()), "```d2\na -> b\nb -> c\nc -> d\n```");
         });
         act(window, cx, {
             let outliner = outliner.clone();
@@ -4091,7 +4096,6 @@ pub(crate) mod tests {
         act(window, cx, |window, cx| window.press("enter", cx));
         outliner.read_with(cx, |this, _| {
             assert_eq!(this.editing, Some(first), "enter in the middle of the fence stays in the code box");
-            assert_eq!(this.workspace.read(|graph| graph.node(first).unwrap().content.clone()), "```d2\na -> b\nb -> c\n```");
         });
         act(window, cx, |window, cx| window.press("escape", cx));
 
@@ -4441,6 +4445,99 @@ pub(crate) mod tests {
             assert!(this.diagram_board.is_none());
             assert_eq!(this.workspace.read(|graph| graph.node(first).unwrap().content.clone()), "```d2\na -> b\n```");
         });
+    }
+
+    #[gpui_kit::test]
+    fn toolbars_sit_centred_over_their_figure(cx: &mut TestAppContext) {
+        use kastalia_domain::layout::Align;
+        let (window, outliner) = open(cx);
+        let first = outliner.update(cx, |this, _| {
+            let today = this.workspace.today().unwrap();
+            this.workspace.read(|graph| graph.node(today).unwrap().children[0])
+        });
+        let write = |content: &'static str, outliner: &Entity<Outliner>, cx: &mut TestAppContext| {
+            outliner.update(cx, |this, cx| {
+                let result = this.workspace.apply(kastalia_domain::edits::EditBlock { block: first, content: content.into() });
+                this.report(result);
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        let middle = |id: &'static str, cx: &mut TestAppContext| {
+            let mut middle = 0.;
+            act(window, cx, |window, _| middle = f32::from(window.find(id).bounds().center().x));
+            middle
+        };
+        let near = |a: f32, b: f32| (a - b).abs() < 1.;
+
+        // The Hover Tools Follow a Small Diagram Across Its Column, and Never Leave the Column
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="300" height="100"><rect width="300" height="100" fill="red"/></svg>"#;
+        outliner.update(cx, |this, _| this.diagrams.show("a -> b", svg));
+        write("```d2\na -> b\n```", &outliner, cx);
+        let centred = middle("hover-tools", cx);
+        let mut column = gpui_kit::Bounds::default();
+        act(window, cx, |window, _| column = window.find(("diagram", key(first))).bounds());
+        assert!(near(centred, column.center().x.into()), "{centred} {column:?}");
+        for (align, expected) in [(Align::Left, f32::from(column.left()) + 150.), (Align::Right, f32::from(column.right()) - 150.)] {
+            outliner.update(cx, |this, cx| this.set_figure_align(first, align, cx));
+            cx.run_until_parked();
+            let found = middle("hover-tools", cx);
+            assert!(near(found, expected), "{align:?}: {found} is not {expected}");
+        }
+        outliner.update(cx, |this, cx| this.set_figure_align(first, Align::Center, cx));
+
+        // The Code Box Is as Wide as the Column, and Its Toolbar Sits in the Middle of It
+        act(window, cx, {
+            let outliner = outliner.clone();
+            move |window, cx| outliner.update(cx, |this, cx| this.edit(first, super::Caret::End, window, cx))
+        });
+        let bar = middle("code-bar", cx);
+        assert!(near(bar, column.center().x.into()), "{bar} {column:?}");
+        act(window, cx, |window, cx| window.press("escape", cx));
+
+        // An Open Drawing's Toolbar Is Over the Middle of Its Canvas
+        write("```drawing\nsize 720 200\n```", &outliner, cx);
+        act(window, cx, {
+            let outliner = outliner.clone();
+            move |window, cx| outliner.update(cx, |this, cx| this.start_sketch(first, window, cx))
+        });
+        cx.run_until_parked();
+        let bar = middle("sketch-bar", cx);
+        assert!(near(bar, column.center().x.into()), "{bar} {column:?}");
+        act(window, cx, |window, cx| window.press("escape", cx));
+
+        // Over a Drawing Narrower Than Its Tools They Take the Room of the Column, Not a Second Row
+        write("```drawing\nsize 200 200\n```", &outliner, cx);
+        for align in Align::ALL {
+            outliner.update(cx, |this, cx| this.set_figure_align(first, align, cx));
+            act(window, cx, {
+                let outliner = outliner.clone();
+                move |window, cx| outliner.update(cx, |this, cx| this.start_sketch(first, window, cx))
+            });
+            let mut bar = gpui_kit::Bounds::default();
+            act(window, cx, |window, _| bar = window.find("sketch-bar").bounds());
+            assert!(f32::from(bar.size.height) < 40., "{align:?}: the tools wrap in {bar:?}");
+            assert!(bar.left() >= column.left() - px(1.) && bar.right() <= column.right() + px(1.), "{align:?}: {bar:?} {column:?}");
+            act(window, cx, |window, cx| window.press("escape", cx));
+        }
+        outliner.update(cx, |this, cx| this.set_figure_align(first, Align::Center, cx));
+
+        // In a Narrow Window With Large Text the Code Box Still Holds Its Toolbar, in Its Middle
+        write("```d2\na -> b\n```", &outliner, cx);
+        act(window, cx, |window, _| window.resize(size(px(900.), px(800.))));
+        act(window, cx, {
+            let outliner = outliner.clone();
+            move |window, cx| outliner.update(cx, |this, cx| this.set_zoom(1.5, window, cx))
+        });
+        act(window, cx, |window, _| column = window.find(("diagram", key(first))).bounds());
+        act(window, cx, {
+            let outliner = outliner.clone();
+            move |window, cx| outliner.update(cx, |this, cx| this.edit(first, super::Caret::End, window, cx))
+        });
+        let mut bar = gpui_kit::Bounds::default();
+        act(window, cx, |window, _| bar = window.find("code-bar").bounds());
+        assert!(near(bar.center().x.into(), column.center().x.into()), "{bar:?} {column:?}");
+        assert!(bar.left() >= column.left() && bar.right() <= column.right(), "{bar:?} {column:?}");
     }
 
     #[gpui_kit::test]

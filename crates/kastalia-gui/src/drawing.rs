@@ -57,7 +57,7 @@ use crate::app::{Caret, Outliner, key};
 use crate::board::{self, View};
 use crate::clipboard::{self, Copy};
 use crate::components::{HoverTools, ToolButton, h_stack, icon, v_stack};
-use crate::figure::{align_menu, figure_menu, justify};
+use crate::figure::{align_menu, figure_menu, justify, over};
 use crate::page::{EDITOR_INSET_X, EDITOR_INSET_Y};
 use crate::theme::{Palette, SANS, ui, zoom};
 use kastalia_domain::NodeId;
@@ -1221,6 +1221,7 @@ impl Outliner {
         let empty = inked.drawing.items.is_empty();
         let (copied, menu_body, outliner) = (body.clone(), body, cx.entity().downgrade());
         let align = self.figure_align(id);
+        let width = inked.drawing.width * zoom(cx);
         let content = justify(div().id(("drawing", key(id))).flex().w_full().py_1().cursor_pointer(), align)
             .child(
                 frame(&inked.drawing, cx)
@@ -1267,6 +1268,7 @@ impl Outliner {
                 ))
             });
         HoverTools::new(("drawing-tools", key(id)), content)
+            .over(width, align)
             .copy(
                 "Copy Image",
                 cx.listener(move |this, _, _, cx| {
@@ -1314,7 +1316,7 @@ impl Outliner {
     }
 
     /// The tools of the open drawing: brushes, colours, undo and the view, then Done.
-    fn sketch_toolbar(&self, sketch: &Sketch, cx: &mut Context<Self>) -> Div {
+    fn sketch_toolbar(&self, sketch: &Sketch, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let palette = self.palette;
         let on_board = sketch.board.as_ref().map(|board| board.get());
         let annotates = sketch.image.is_some();
@@ -1387,6 +1389,8 @@ impl Outliner {
             }),
         };
         board::toolbar(palette)
+            .id("sketch-bar")
+            .test_support()
             // A Narrow Column Takes the Tools in Two Rows.
             .flex_wrap()
             .max_w_full()
@@ -1436,7 +1440,8 @@ impl Outliner {
 
     fn render_sketch(&self, id: NodeId, sketch: &Sketch, cx: &mut Context<Self>) -> AnyElement {
         let palette = self.palette;
-        let toolbar = self.sketch_toolbar(sketch, cx);
+        let align = self.figure_align(id);
+        let toolbar = over(sketch.inked.drawing.width * zoom(cx), align, self.sketch_toolbar(sketch, cx));
         let current = sketch.pending.iter().filter_map(Item::contours).collect();
         let grip = div()
             .id(("drawing-grip", key(id)))
@@ -1457,10 +1462,10 @@ impl Outliner {
             .w_full()
             .py_1()
             .gap_1()
-            // At the Top Right, Where the Hover Tools Were, as the Code Box Has Its Tools.
-            .child(toolbar.self_end())
+            // Centred Over the Drawing, Where the Hover Tools Were, as the Code Box Has Its Tools.
+            .child(toolbar.w_full())
             .child(arrange_menu(
-                justify(div().id(("drawing-canvas", key(id))).flex().w_full(), self.figure_align(id)).child(
+                justify(div().id(("drawing-canvas", key(id))).flex().w_full(), align).child(
                     frame(&sketch.inked.drawing, cx)
                         .rounded_md()
                         .border_1()

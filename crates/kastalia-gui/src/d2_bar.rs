@@ -68,7 +68,7 @@ impl Outliner {
     }
 
     /// The toolbar of the code box: the figure tools for a diagram, then Done.
-    pub(crate) fn render_code_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(crate) fn render_code_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + Styled + use<> {
         let palette = self.palette;
         let d2 = self.coding.as_ref().filter(|coding| coding.language == crate::fenced::D2);
         let help = d2.is_some_and(|coding| coding.help);
@@ -92,6 +92,7 @@ impl Outliner {
         });
         board::toolbar(palette)
             .id("code-bar")
+            .test_support()
             .when_some(tools, |bar, tools| bar.child(tools))
             .child(board::done(palette, cx.listener(|this, _, window, cx| this.done_coding(window, cx))))
     }

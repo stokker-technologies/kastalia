@@ -14,10 +14,11 @@
 // change is mirrored into the block editor as the whole fence text, so committing, undo, the D2
 // preview and leaving the block work exactly as for any other block. Tab indents inside the box, and
 // at the very start of the code it indents the block, as Shift+Tab outdents it; Escape selects the
-// block; Up on the first line and Down on the last line move to the neighbouring blocks. Enter at the
-// very end of the code ends the block and starts a new one below; anywhere else it writes a new line,
-// as Ctrl+Enter and Shift+Enter always do. The box is as tall as its code, with no empty room under
-// the last line, so it never scrolls up and down.
+// block; Up on the first line and Down on the last line move to the neighbouring blocks. In a D2 diagram
+// Enter always writes a new line, and Done or Escape ends editing. In any other fence Enter at the very
+// end of the code ends the block and starts a new one below; anywhere else it writes a new line, as
+// Ctrl+Enter and Shift+Enter always do. The box is as tall as its code, with no empty room under the
+// last line, so it never scrolls up and down.
 
 /* === Modules === */
 
@@ -158,9 +159,9 @@ impl Outliner {
         switched
     }
 
-    /// Enter in the code box, before the code editor sees it: Enter at the very end of the code ends
-    /// the block and starts a new one below; anywhere else it writes a new line, as Ctrl+Enter and
-    /// Shift+Enter always do.
+    /// Enter in the code box, before the code editor sees it: a new line anywhere in a diagram. In any
+    /// other fence Enter at the very end of the code ends the block and starts a new one below; anywhere
+    /// else it writes a new line, as Ctrl+Enter and Shift+Enter always do.
     fn code_enter(&mut self, action: &Enter, window: &mut Window, cx: &mut Context<Self>) {
         if self.coding.is_none() || action.shift || !self.code.focus_handle(cx).is_focused(window) {
             return;
@@ -169,12 +170,13 @@ impl Outliner {
         if !action.secondary && self.query_suggest_key("enter", window, cx) {
             return;
         }
+        let diagram = self.coding.as_ref().is_some_and(|coding| coding.language == crate::fenced::D2);
         let at_end = {
             let code = self.code.read(cx);
             let selected = code.selected_range();
             selected.is_empty() && code.cursor() >= code.value().len()
         };
-        if action.secondary || !at_end {
+        if action.secondary || diagram || !at_end {
             new_line(window, cx);
         } else {
             self.leave_code(window, cx);
@@ -338,28 +340,32 @@ impl Outliner {
             .capture_key_down(cx.listener(Self::code_key))
             .capture_action(cx.listener(Self::code_enter))
             .child(
+                // The Sides Share the Room the Toolbar Leaves, So It Sits in the Middle of the Box.
                 h_stack()
                     .gap_1()
                     .child(
-                        div()
-                            .id("code-language")
-                            .w(px(120.))
-                            .flex_none()
-                            .cursor_text()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.code_language.update(cx, |field, cx| field.focus(window, cx));
-                                }),
-                            )
-                            .font_family(mono_family())
-                            .text_size(ui(11.))
-                            .text_color(palette.faint)
-                            .child(Input::new(&self.code_language).appearance(false).small().px_2().py_0()),
+                        // In a Narrow Column the Language Gives Way, So the Toolbar Stays in the Box.
+                        div().flex_1().min_w_0().child(
+                            div()
+                                .id("code-language")
+                                .w_full()
+                                .max_w(px(120.))
+                                .cursor_text()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.code_language.update(cx, |field, cx| field.focus(window, cx));
+                                    }),
+                                )
+                                .font_family(mono_family())
+                                .text_size(ui(11.))
+                                .text_color(palette.faint)
+                                .child(Input::new(&self.code_language).appearance(false).small().px_2().py_0()),
+                        ),
                     )
-                    .child(div().flex_1())
-                    .child(bar),
+                    .child(bar.flex_none())
+                    .child(div().flex_1()),
             )
             .when(help, |code| code.child(self.render_d2_help()))
             .child(
