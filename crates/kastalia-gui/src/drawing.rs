@@ -570,7 +570,7 @@ impl Outliner {
 
     /// Takes back the last point of the line or arrow being drawn point by point, and drops it with
     /// its first point.
-    fn remove_point(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn remove_point(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(shape) = self.sketch.as_mut().and_then(Sketch::placed) else { return false };
         if shape.through.pop().is_none() {
             return self.drop_points(cx);

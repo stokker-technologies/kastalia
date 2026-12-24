@@ -689,7 +689,7 @@ impl Shape {
             (_, 0) => shape.from = to,
             (ShapeKind::Line | ShapeKind::Arrow, _) => match shape.through.get_mut(index - 1) {
                 Some(point) => *point = to,
-                None if index == shape.through.len() + 1 => shape.to = to,
+                None if index == self.through.len() + 1 => shape.to = to,
                 None => {}
             },
             (ShapeKind::Rectangle | ShapeKind::Ellipse, 1) => (shape.to.0, shape.from.1) = to,
@@ -1428,8 +1428,7 @@ mod tests {
         let body = "size 400 300\nline red 2 20,200 120,40 220,200 380,60\narrow blue 2 20,200 120,40 220,200 380,60";
         let mut drawing = Drawing::parse(body);
         assert_eq!(drawing.body(), body);
-        for index in 0..2 {
-            let item = &drawing.items[index];
+        for (index, item) in drawing.items.iter().enumerate() {
             for (x, y) in [(20., 200.), (120., 40.), (220., 200.), (380., 60.)] {
                 assert!(item.ink_touches(point(x, y), 0.1), "{x},{y} lies on item {index}");
             }
