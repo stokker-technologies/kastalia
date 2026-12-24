@@ -385,7 +385,8 @@ pub struct ReadFileResponse {
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ExportPagesRequest {
-    /// The pages' ids; none exports every page, journals included.
+    /// The pages' ids; none exports every page, journals included. A website leaves out the pages that
+    /// are not public.
     #[prost(string, repeated, tag = "1")]
     pub pages: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
     /// Also export the pages filed under each of them.
@@ -394,6 +395,9 @@ pub struct ExportPagesRequest {
     /// The kind of files to write; PDF when unspecified.
     #[prost(enumeration = "ExportFormat", tag = "3")]
     pub format: i32,
+    /// What a website is called; the name of the graph's folder when empty.
+    #[prost(string, tag = "4")]
+    pub title: ::prost::alloc::string::String,
 }
 /// One part of an export.
 #[allow(clippy::all)]
@@ -1332,6 +1336,8 @@ pub enum ExportFormat {
     /// Markdown for Logseq, Obsidian and other apps, with attached files: one page as a document,
     /// several as a folder.
     Markdown = 3,
+    /// A website: a folder of HTML files with the pages the graph makes public, for any web host.
+    Website = 4,
 }
 impl ExportFormat {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -1344,6 +1350,7 @@ impl ExportFormat {
             Self::Pdf => "EXPORT_FORMAT_PDF",
             Self::PdfA => "EXPORT_FORMAT_PDF_A",
             Self::Markdown => "EXPORT_FORMAT_MARKDOWN",
+            Self::Website => "EXPORT_FORMAT_WEBSITE",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -1353,6 +1360,7 @@ impl ExportFormat {
             "EXPORT_FORMAT_PDF" => Some(Self::Pdf),
             "EXPORT_FORMAT_PDF_A" => Some(Self::PdfA),
             "EXPORT_FORMAT_MARKDOWN" => Some(Self::Markdown),
+            "EXPORT_FORMAT_WEBSITE" => Some(Self::Website),
             _ => None,
         }
     }

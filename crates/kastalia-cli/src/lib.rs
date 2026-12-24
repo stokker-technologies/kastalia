@@ -92,7 +92,7 @@ enum Command {
     #[command(long_about = mcp::ABOUT)]
     Mcp(mcp::Arguments),
 
-    /// Export pages as PDF, PDF/A or Markdown
+    /// Export pages as PDF, PDF/A, Markdown or a website
     #[command(long_about = export::ABOUT)]
     Export(export::Arguments),
 

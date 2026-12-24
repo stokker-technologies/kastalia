@@ -406,9 +406,9 @@ class GraphServiceServicer:
         raise NotImplementedError('Method not implemented!')
 
     def ExportPages(self, request, context):
-        """Exports pages to PDF, PDF/A-2b or Markdown, as the app's Export dialog does. The first response
-        is the summary; then each file follows as its name and its bytes, in order. A server that keeps
-        the graph encrypted cannot read it and refuses.
+        """Exports pages to PDF, PDF/A-2b, Markdown or a website, as the app's Export dialog does. The first
+        response is the summary; then each file follows as its name and its bytes, in order. A server that
+        keeps the graph encrypted cannot read it and refuses.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')

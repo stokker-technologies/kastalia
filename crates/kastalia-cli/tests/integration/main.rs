@@ -160,7 +160,7 @@ fn a_graph_exports_the_same_whether_or_not_it_is_served() {
     let notes = config.path().join("vault");
     std::fs::create_dir(&notes).unwrap();
     std::fs::write(notes.join("Plans.md"), "- Sail to [[Ithaca]]\n- $x^2$\n- ```d2\n  a -> b\n  ```\n").unwrap();
-    std::fs::write(notes.join("Ithaca.md"), "- An island\n").unwrap();
+    std::fs::write(notes.join("Ithaca.md"), "public:: true\n\n- An island in [[Plans]]\n").unwrap();
     let graph = config.path().join("graph");
     let imported = run(config.path(), &["import", notes.to_str().unwrap(), graph.to_str().unwrap(), "--create"]);
     assert!(imported.status.success(), "{}", text(&imported.stderr));
@@ -177,6 +177,10 @@ fn a_graph_exports_the_same_whether_or_not_it_is_served() {
             let said = export(config.path(), &graph, &out.join(file), more);
             assert!(std::fs::read(out.join(file)).unwrap().starts_with(b"%PDF-"), "{said}");
         }
+        export(config.path(), &graph, &out.join("site"), &["--format", "website", "--title", "Voyage"]);
+        let page = std::fs::read_to_string(out.join("site/ithaca.html")).unwrap();
+        assert!(page.contains("An island in Plans") && page.contains("<title>Ithaca · Voyage</title>"), "{page}");
+        assert!(!out.join("site/plans.html").exists(), "a page not marked public stays out");
         let missing = run(config.path(), &["export", graph.to_str().unwrap(), out.join("x.pdf").to_str().unwrap(), "--page", "Troy"]);
         assert_eq!(missing.status.code(), Some(1));
         assert!(!out.join("x.pdf").exists());

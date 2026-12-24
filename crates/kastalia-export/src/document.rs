@@ -40,7 +40,7 @@ use kastalia_domain::highlight::BOOKKEEPING;
 use kastalia_domain::markup::{self, Embed, Inline, InlineKind, Layout, LayoutKind, PrefixKind, ReferenceKind, fence, prefix};
 use kastalia_domain::metadata::{self, DESCRIPTION};
 use kastalia_domain::task::{Task, Workflow};
-use kastalia_domain::{Graph, NodeId, PropertyKind, layout};
+use kastalia_domain::{Graph, NodeId, Property, PropertyKind, layout};
 
 /* === Constants === */
 
@@ -351,35 +351,39 @@ pub fn write_pages(graph: &Graph, pages: &[(NodeId, usize)], diagrams: &Diagrams
 /// checkboxes as Yes or No, a page by its title and the members of a multi-valued property together
 /// under its name. Tags are written apart, by [`tags`].
 fn properties(graph: &Graph, node: &kastalia_domain::Node) -> String {
-    let mut rows: Vec<(&str, String)> = Vec::new();
+    let value = |property: &Property| match property.kind {
+        PropertyKind::Checkbox if property.value == "true" => "Yes".to_owned(),
+        PropertyKind::Checkbox => "No".to_owned(),
+        PropertyKind::Node => NodeId::parse(property.value.trim())
+            .filter(|id| graph.node(*id).is_some())
+            .map_or_else(|| property.value.clone(), |id| graph.display_title(id)),
+        _ => property.value.clone(),
+    };
+    let mut out = String::from("(");
+    for (name, properties) in shown_properties(node) {
+        let values: Vec<String> = properties.into_iter().map(value).collect();
+        let _ = write!(out, "({}, {}), ", string(name), string(&values.join(", ")));
+    }
+    out.push(')');
+    out
+}
+
+/// The properties of a page that exports show, by name, the members of a multi-valued one together:
+/// all but its tags, the app's own bookkeeping and settings.
+pub(crate) fn shown_properties(node: &kastalia_domain::Node) -> Vec<(&str, Vec<&Property>)> {
+    let mut rows: Vec<(&str, Vec<&Property>)> = Vec::new();
     for (key, property) in node.visible_properties() {
         let shown = key == DESCRIPTION || !metadata::is_reserved(key);
         if !shown || layout::is_setting(key) || HIDDEN.contains(&key.as_str()) || BOOKKEEPING.contains(&key.as_str()) {
             continue;
         }
-        let value = match property.kind {
-            PropertyKind::Checkbox if property.value == "true" => "Yes".to_owned(),
-            PropertyKind::Checkbox => "No".to_owned(),
-            PropertyKind::Node => NodeId::parse(property.value.trim())
-                .filter(|id| graph.node(*id).is_some())
-                .map_or_else(|| property.value.clone(), |id| graph.display_title(id)),
-            _ => property.value.clone(),
-        };
         let name = key.split_once('/').map_or(key.as_str(), |(name, _)| name);
         match rows.last_mut().filter(|(last, _)| *last == name) {
-            Some((_, values)) => {
-                values.push_str(", ");
-                values.push_str(&value);
-            }
-            None => rows.push((name, value)),
+            Some((_, values)) => values.push(property),
+            None => rows.push((name, vec![property])),
         }
     }
-    let mut out = String::from("(");
-    for (name, value) in rows {
-        let _ = write!(out, "({}, {}), ", string(name), string(&value));
-    }
-    out.push(')');
-    out
+    rows
 }
 
 /// A page's tags as a line of `tag` calls above its text, kept on the text's sheet.
@@ -945,7 +949,7 @@ fn is_image(mime: &str) -> bool {
     matches!(mime, "image/png" | "image/jpeg" | "image/gif" | "image/svg+xml" | "image/webp")
 }
 
-fn size_text(size: u64) -> String {
+pub(crate) fn size_text(size: u64) -> String {
     const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
     if size < 1024 {
         return format!("{size} B");

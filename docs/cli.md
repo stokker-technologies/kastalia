@@ -8,6 +8,7 @@ kastalia notes                             # open the app on a graph
 kastalia serve notes                       # serve a graph to scripts and SDKs
 kastalia mcp notes                         # serve a graph to an AI agent
 kastalia export notes notes.pdf            # export a graph as PDF or Markdown
+kastalia export notes site --format website # export the public pages as a website
 kastalia export team out.pdf --delete-copy # export a graph from a server, keeping no copy
 kastalia auth login                        # log a machine without the app in to a server
 kastalia share reports --machine nightly   # make a token for a CI job
@@ -110,9 +111,13 @@ Without `--machine`, `kastalia share GRAPH` prints a share link for one person, 
   `--http`. The graph must be open in the app or served by `kastalia serve`. See [MCP](mcp.md).
 - **`export GRAPH OUTPUT`** writes the whole graph, or the pages `--page` names with the pages filed
   under them, as the app's Export dialog does. It writes one PDF when OUTPUT ends in `.pdf` and
-  Markdown otherwise; `--format pdf`, `pdf-a` or `markdown` says so. Several pages as Markdown make
-  OUTPUT a folder. Files already there are replaced. A graph the app has open is exported by the
-  app. See [Graphs on a Server](#graphs-on-a-server) for one that syncs.
+  Markdown otherwise; `--format pdf`, `pdf-a`, `markdown` or `website` says so. Several pages as
+  Markdown make OUTPUT a folder. Files already there are replaced. A graph the app has open is exported
+  by the app. See [Graphs on a Server](#graphs-on-a-server) for one that syncs.
+
+  `--format website` makes OUTPUT a folder of HTML files for any web host, called `--title` or else
+  after the graph. It holds only [public pages](usage.md#websites), and exporting to it again deletes
+  the files of the last website that are no longer part of it.
 - **`auth login`**, **`auth logout`** and **`auth status`** log this device in to servers and out of
   them. See [Logging In](#logging-in).
 - **`share GRAPH`** and **`unshare GRAPH NAME`** decide who may open a graph on a server. See

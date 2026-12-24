@@ -671,7 +671,8 @@ fn typst(entity: &Entity<Outliner>) -> SettingPage {
     page("Typst").group(SettingGroup::new().item(editor.managed("typst_editor").item()).item(graph.item()).item(user.item()))
 }
 
-/// Graphs: a way to Manage Graphs, where each graph's settings live.
+/// Graphs: which pages of the open graph websites show, and a way to Manage Graphs, where each
+/// graph's other settings live.
 fn graphs(entity: &Entity<Outliner>) -> SettingPage {
     let manage = {
         let outliner = entity.downgrade();
@@ -684,5 +685,27 @@ fn graphs(entity: &Entity<Outliner>) -> SettingPage {
         })
         .description("Each graph's settings, the default graph and the graph library folder.")
     };
-    page("Graphs").group(SettingGroup::new().item(manage.item()))
+    let public = {
+        let outliner = entity.downgrade();
+        Row::new("Pages on Websites", move |_, cx| {
+            let Some(entity) = outliner.upgrade() else { return div().into_any_element() };
+            let current = entity.read(cx).workspace.read(|graph| graph.public_by_default());
+            let choices = [("Private Unless Marked Public", false), ("Public Unless Marked Private", true)]
+                .map(|(label, choice)| {
+                    let outliner = outliner.clone();
+                    let pick: Pick = Rc::new(move |_, cx| {
+                        outliner.update(cx, |this, cx| this.set_public_by_default(choice, cx)).ok();
+                    });
+                    (label.to_owned(), choice == current, pick)
+                })
+                .to_vec();
+            dropdown("public-by-default", choices).into_any_element()
+        })
+        .description(
+            "Which pages of the open graph an exported website shows, journals included. \
+             A page's own menu makes it an exception, and the choice syncs with the graph.",
+        )
+        .keywords(["publish", "public", "private", "html", "export"])
+    };
+    page("Graphs").group(SettingGroup::new().item(manage.item()).item(public.item()))
 }

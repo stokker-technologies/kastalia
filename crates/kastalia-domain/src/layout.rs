@@ -24,6 +24,7 @@ use crate::edits::SetProperty;
 use crate::file_block;
 use crate::graph::{Graph, Kind, Node, NodeId, Property, PropertyKind};
 use crate::markup;
+use crate::website::PUBLIC;
 
 /* === Constants === */
 
@@ -56,7 +57,7 @@ pub const ALIGN: &str = "align";
 
 /// Whether `key` is a setting the app's own controls own, rather than a free attribute.
 pub fn is_setting(key: &str) -> bool {
-    matches!(key, LAYOUT | COLLAPSE | EXPORT_TEMPLATE | ALIGN)
+    matches!(key, LAYOUT | COLLAPSE | EXPORT_TEMPLATE | ALIGN | PUBLIC)
 }
 
 /* === Enums === */

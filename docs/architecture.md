@@ -18,7 +18,7 @@ Kastalia is twenty-eight crates with dependencies pointing down the list, plus t
 | `kastalia-spell` | Spell checking: which words of a block are prose, Hunspell dictionaries read with spellbook (English bundled, others downloaded on request), guesses, autocorrect and the personal word list |
 | `kastalia-math` | Typesetting `$math$` formulas with Typst into cached coverage masks, with the bundled New Computer Modern Math font |
 | `kastalia-ink` | ```` ```drawing ```` blocks and image annotations: the stroke, shape and text box format, pressure-aware outlines, text layout, erasing, PNG and SVG |
-| `kastalia-export` | Writing a page as a Typst document and exporting it to PDF or PDF/A-2b with bundled fonts |
+| `kastalia-export` | Writing a page as a Typst document and exporting it to PDF or PDF/A-2b with bundled fonts, and writing pages as Markdown or as a website |
 | `kastalia-registry` | The graph list and graph folders: names, paths, the default graph, optional remotes with secrets in the system keychain, moving and trashing graphs, and the servers the organization's policy allows |
 | `kastalia-runtime` | The `Workspace`, which composes Harmos managed state with the store and the blob store |
 | `kastalia-diagram` | D2 diagrams for ```` ```d2 ```` blocks: drawn to themed SVG in a worker process, cached, and turned into images |
@@ -452,9 +452,23 @@ Every interface makes the same call. `kastalia_engine::export` (the engine's `ex
 `Exporter` on a graph's `Host`, and `Host::export` picks the pages, reconciles the Typst folder, has
 the workers draw and check, and typesets. Only short reads run on the graph's owner. The window calls
 it directly; `ExportPages` on the graph service streams its files to everyone else, and
-`kastalia_protocol::export::place` is where both put them on disk. Exporting needs the graph's
+`kastalia_protocol::export::Writer` is where both put them on disk. Exporting needs the graph's
 keys, which never leave the person's devices, so a server that keeps graphs encrypted refuses with
 `FAILED_PRECONDITION` and is built without the feature. The export runs on a device instead.
+
+### Websites
+
+`kastalia_export::website` writes pages as HTML files, with one style sheet, one script and a search
+index beside them. `kastalia_domain::website` says which pages are public: a page's own `public`
+property, or else the graph's, which is the same property on the graph's project node, or else no.
+`Host::export` applies it for every caller, so no interface can publish a private page, and the writer
+is given only public pages and treats every other as missing. All text is escaped and links keep only
+web, mail and phone addresses.
+
+Formulas without code become inline SVG in the text's colour, set in process by
+`Typesetter::outline`. Typst snippets go through the sandbox once for each theme and become images, and
+D2 diagrams are the ones a PDF gets. The export ends with `website-files.txt`, which names every file:
+the next export to the same folder deletes the ones it does not write again.
 
 ### Document Pages
 

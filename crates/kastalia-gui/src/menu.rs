@@ -49,6 +49,7 @@ gpui_kit::actions!(
         ExportPdfA,
         ExportMarkdown,
         ExportGraphMarkdown,
+        ExportWebsite,
         OpenSettings,
         Quit,
         ToggleRightSidebar,
@@ -117,6 +118,7 @@ impl Menus {
                 MenuItem::action("Pages as PDF…", ExportPdf),
                 MenuItem::action("Pages as Markdown…", ExportMarkdown),
                 MenuItem::action("Graph as Markdown…", ExportGraphMarkdown),
+                MenuItem::action("Public Pages as Website…", ExportWebsite),
             ])),
             MenuItem::submenu(
                 Menu::new("Backups")

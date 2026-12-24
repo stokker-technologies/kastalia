@@ -43,6 +43,7 @@ class ExportFormat(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     EXPORT_FORMAT_PDF: _ClassVar[ExportFormat]
     EXPORT_FORMAT_PDF_A: _ClassVar[ExportFormat]
     EXPORT_FORMAT_MARKDOWN: _ClassVar[ExportFormat]
+    EXPORT_FORMAT_WEBSITE: _ClassVar[ExportFormat]
 
 class OpKind(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
@@ -77,6 +78,7 @@ EXPORT_FORMAT_UNSPECIFIED: ExportFormat
 EXPORT_FORMAT_PDF: ExportFormat
 EXPORT_FORMAT_PDF_A: ExportFormat
 EXPORT_FORMAT_MARKDOWN: ExportFormat
+EXPORT_FORMAT_WEBSITE: ExportFormat
 OP_KIND_UNSPECIFIED: OpKind
 OP_KIND_CREATE: OpKind
 OP_KIND_PLACE: OpKind
@@ -367,14 +369,16 @@ class ReadFileResponse(_message.Message):
     def __init__(self, data: _Optional[bytes] = ...) -> None: ...
 
 class ExportPagesRequest(_message.Message):
-    __slots__ = ("pages", "child_pages", "format")
+    __slots__ = ("pages", "child_pages", "format", "title")
     PAGES_FIELD_NUMBER: _ClassVar[int]
     CHILD_PAGES_FIELD_NUMBER: _ClassVar[int]
     FORMAT_FIELD_NUMBER: _ClassVar[int]
+    TITLE_FIELD_NUMBER: _ClassVar[int]
     pages: _containers.RepeatedScalarFieldContainer[str]
     child_pages: bool
     format: ExportFormat
-    def __init__(self, pages: _Optional[_Iterable[str]] = ..., child_pages: _Optional[bool] = ..., format: _Optional[_Union[ExportFormat, str]] = ...) -> None: ...
+    title: str
+    def __init__(self, pages: _Optional[_Iterable[str]] = ..., child_pages: _Optional[bool] = ..., format: _Optional[_Union[ExportFormat, str]] = ..., title: _Optional[str] = ...) -> None: ...
 
 class ExportPagesResponse(_message.Message):
     __slots__ = ("summary", "file", "data")

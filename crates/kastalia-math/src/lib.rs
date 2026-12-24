@@ -45,6 +45,7 @@ use typst::utils::LazyHash;
 use typst::{Library, LibraryExt, World};
 use typst_layout::PagedDocument;
 use typst_render::RenderOptions;
+use typst_svg::SvgOptions;
 
 // Local Imports
 
@@ -94,6 +95,21 @@ pub struct Formula {
     pub mask: Vec<u8>,
 }
 
+/// A typeset formula as vector SVG, for a page that sets its own colours: its glyphs are filled with
+/// `currentColor`. Lengths are in logical pixels.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Outline {
+    pub svg: String,
+    pub width: f32,
+    pub height: f32,
+
+    /// Distance from the top to the baseline.
+    pub baseline: f32,
+
+    /// Whether this is display math, set on a line of its own.
+    pub display: bool,
+}
+
 /// The fonts and standard library every formula is laid out with.
 pub struct Typesetter {
     library: LazyHash<Library>,
@@ -140,20 +156,7 @@ impl Typesetter {
 
     /// Lays out and rasterizes one formula.
     pub fn typeset(&self, request: &Request) -> Result<Formula> {
-        if request.source.trim().is_empty() {
-            return Err(Error::Empty);
-        }
-        if has_code(request.source) {
-            return Err(Error::Code);
-        }
-        let display = is_display(request.source);
-        let sheet = Sheet {
-            typesetter: self,
-            source: Source::detached(document(request.source, request.size)),
-        };
-        let document: PagedDocument = typst::compile(&sheet)
-            .output
-            .map_err(|errors| Error::Typst(errors.iter().map(|error| error.message.to_string()).collect::<Vec<_>>().join("; ")))?;
+        let document = self.lay_out(request.source, request.size)?;
         let page = document.pages().first().ok_or(Error::Empty)?;
         let size = page.frame.size();
         let pixmap = typst_render::render(
@@ -166,12 +169,45 @@ impl Typesetter {
         Ok(Formula {
             width: size.x.to_pt() as f32,
             height: size.y.to_pt() as f32,
-            baseline: marked(&page.frame, Point::zero()).or_else(|| baseline(&page.frame, Point::zero())).unwrap_or(size.y).to_pt() as f32,
-            display,
+            baseline: line(&page.frame).to_pt() as f32,
+            display: is_display(request.source),
             pixel_width: pixmap.width(),
             pixel_height: pixmap.height(),
             mask: pixmap.pixels().iter().map(|pixel| pixel.alpha()).collect(),
         })
+    }
+
+    /// Lays out one formula at `size` logical pixels as SVG.
+    pub fn outline(&self, source: &str, size: f32) -> Result<Outline> {
+        let document = self.lay_out(source, size)?;
+        let page = document.pages().first().ok_or(Error::Empty)?;
+        let extent = page.frame.size();
+        // Without Code a Formula Cannot Set a Colour, So Every Fill and Stroke Is the Text's Black.
+        let svg =
+            typst_svg::svg(page, &SvgOptions::default()).replace("\"#000000\"", "\"currentColor\"").replace("\"#000\"", "\"currentColor\"");
+        Ok(Outline {
+            svg,
+            width: extent.x.to_pt() as f32,
+            height: extent.y.to_pt() as f32,
+            baseline: line(&page.frame).to_pt() as f32,
+            display: is_display(source),
+        })
+    }
+
+    fn lay_out(&self, source: &str, size: f32) -> Result<PagedDocument> {
+        if source.trim().is_empty() {
+            return Err(Error::Empty);
+        }
+        if has_code(source) {
+            return Err(Error::Code);
+        }
+        let sheet = Sheet {
+            typesetter: self,
+            source: Source::detached(document(source, size)),
+        };
+        typst::compile(&sheet)
+            .output
+            .map_err(|errors| Error::Typst(errors.iter().map(|error| error.message.to_string()).collect::<Vec<_>>().join("; ")))
     }
 }
 
@@ -290,6 +326,11 @@ fn document(source: &str, size: f32) -> String {
          #set par(spacing: 0pt)\n\
          ${source}$#h(0pt)#metadata(none)#h(0pt)"
     )
+}
+
+/// The baseline of a formula laid out by [`document`], from the page's top.
+fn line(frame: &Frame) -> Abs {
+    marked(frame, Point::zero()).or_else(|| baseline(frame, Point::zero())).unwrap_or(frame.size().y)
 }
 
 /// Where [`document`]'s mark sits, from the page's top.
