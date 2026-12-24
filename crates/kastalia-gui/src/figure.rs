@@ -347,6 +347,13 @@ pub fn justify<E: Styled>(row: E, align: Align) -> E {
     }
 }
 
+/// Holds `tools` centred over a figure `width` pixels wide that sits at `align` across the row, which
+/// is as wide as the column. Over a figure narrower than the tools, they keep their size and stay in
+/// the column.
+pub fn over(width: f32, align: Align, tools: impl IntoElement) -> Div {
+    justify(div().flex(), align).child(div().flex().justify_center().flex_basis(px(width)).child(tools))
+}
+
 /* === Private Functions === */
 
 /// The menu title of a placement.

@@ -284,8 +284,8 @@ laid over them, and sketches are labelled in D2's hand-drawn face. `kastalia_dia
 reads and rewrites these entries on the text alone, without running D2 in the app's process,
 and `kastalia_diagram::starter` holds the syntax guide the code box's Help shows. The code box's
 toolbar never writes into the source: what D2 can say is written in D2, and the bar holds only what
-the code cannot, such as where the figure sits across its column (the block's `align` property, a
-Typst alignment that PDF export applies with `#align(..)`; by default diagrams and drawings are
+the code cannot, such as Done and where the figure sits across its column (the block's `align`
+property, a Typst alignment that PDF export applies with `#align(..)`; by default diagrams and drawings are
 centred and images are on the left).
 
 ## Drawings
@@ -301,7 +301,7 @@ radius that follows the pressure, round ends, filled non-zero), and the app's pa
 In the app a drawing at rest is painted from its outlines as GPUI paths, cached per text, with the
 hover Copy button (a PNG at twice the canvas size on the page background) and a right-click menu
 (Copy Image, Edit Source, Delete). A click opens it for drawing, with the pen, highlighter and
-eraser, five colours, Undo and Done above it and a grip below that changes its height. Each
+eraser, five colours, Undo and Done centred above it and a grip below that changes its height. Each
 finished stroke, erase gesture or resize is one `EditBlock`, so undo takes back one stroke and the
 op log and SQLite see one change per stroke; while the pointer moves only the stroke in progress
 grows. The eraser removes whole strokes and shapes.
@@ -649,15 +649,17 @@ and is drawn without a bullet until hovered. Clicking a file opens a copy under 
 with the system's default app, or saves it to Downloads when no app handles its type; the
 right-click menu always offers Download.
 
-A fenced block shows its diagram or code with a hover Copy button: a diagram copies as a PNG at
+A fenced block shows its diagram or code with a hover Copy button (hover tools, like the toolbar of an
+open block, are centred over the figure, wherever it sits across its column): a diagram copies as a PNG at
 twice its size, code as text. Right-click adds Copy Source or Copy Code, and Delete, which deletes
 the block as an undoable edit. Clicking it, or a slash command that writes a fence, edits it in the
 code box (`code`): gpui-kit's code editor holding only the body, highlighted for its language, under
 a field naming the language. Each change is mirrored into the block editor as the whole fence, so
-commits, undo and the preview work as for any block. As in every block, Enter ends the block and
-starts a new one below; Ctrl+Enter (Cmd+Enter on macOS) or Shift+Enter writes a new line, and Tab
-indents. A fence typed into a text block moves into the code box when Enter follows its opening
-line. Enter on an open drawing closes it and starts a new block below.
+commits, undo and the preview work as for any block. In a D2 diagram Enter always writes a new line,
+and Done or Escape ends editing. In any other fence Enter at the very end of the code ends the block
+and starts a new one below, and writes a new line anywhere else; Ctrl+Enter (Cmd+Enter on macOS) or
+Shift+Enter always writes a new line, and Tab indents. A fence typed into a text block moves into the
+code box when Enter follows its opening line. Enter on an open drawing closes it and starts a new block below.
 Up on the first line and Down on the last move to the neighbouring blocks; Escape stops editing.
 While a D2 block is edited, its diagram follows the text a quarter second after typing pauses,
 below the code box; the last good diagram stays, dimmed, under an error until the source draws
