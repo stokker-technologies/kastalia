@@ -233,7 +233,7 @@ impl Outliner {
         };
         let (copied, expanded, menu_source, outliner) = (source.clone(), source.clone(), source.clone(), cx.entity().downgrade());
         let align = self.figure_align(id);
-        let content = justify(div().id(("diagram", key(id))).flex().w_full().py_1().cursor_pointer(), align)
+        let content = justify(div().id(("diagram", key(id))).test_support().flex().w_full().py_1().cursor_pointer(), align)
             .child(shown)
             .on_mouse_down(
                 MouseButton::Left,

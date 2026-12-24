@@ -351,7 +351,9 @@ pub fn justify<E: Styled>(row: E, align: Align) -> E {
 /// is as wide as the column. Over a figure narrower than the tools, they keep their size and stay in
 /// the column.
 pub fn over(width: f32, align: Align, tools: impl IntoElement) -> Div {
-    justify(div().flex(), align).child(div().flex().justify_center().flex_basis(px(width)).child(tools))
+    // The Empty Child Makes the Box as Wide as the Figure, and Wider Tools Widen It up to the Column.
+    let figure = div().w(px(width)).max_w_full();
+    justify(div().flex(), align).child(div().flex().flex_col().items_center().min_w_0().child(figure).child(tools))
 }
 
 /* === Private Functions === */

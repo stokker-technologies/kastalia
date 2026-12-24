@@ -1208,7 +1208,7 @@ impl Outliner {
     }
 
     /// The tools of the open drawing: brushes, colours, undo and the view, then Done.
-    fn sketch_toolbar(&self, sketch: &Sketch, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn sketch_toolbar(&self, sketch: &Sketch, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let palette = self.palette;
         let on_board = sketch.board.as_ref().map(|board| board.get());
         let annotates = sketch.image.is_some();

@@ -223,9 +223,10 @@ pub fn zoom_tools(zoom: f32, palette: Palette, cx: &mut Context<Outliner>, zoom_
 }
 
 /// The Done button that ends a toolbar: an open drawing's, a whiteboard's and the code box's.
-pub fn done(palette: Palette, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Stateful<Div> {
+pub fn done(palette: Palette, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> impl IntoElement {
     h_stack()
         .id("done")
+        .test_support()
         .gap_1()
         .px_2()
         .h(px(28.))

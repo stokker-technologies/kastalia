@@ -4496,6 +4496,40 @@ pub(crate) mod tests {
         cx.run_until_parked();
         let bar = middle("sketch-bar", cx);
         assert!(near(bar, column.center().x.into()), "{bar} {column:?}");
+        act(window, cx, |window, cx| window.press("escape", cx));
+
+        // Over a Drawing Narrower Than Its Tools They Take the Room of the Column, Not a Second Row
+        write("```drawing\nsize 200 200\n```", &outliner, cx);
+        for align in Align::ALL {
+            outliner.update(cx, |this, cx| this.set_figure_align(first, align, cx));
+            act(window, cx, {
+                let outliner = outliner.clone();
+                move |window, cx| outliner.update(cx, |this, cx| this.start_sketch(first, window, cx))
+            });
+            let mut bar = gpui_kit::Bounds::default();
+            act(window, cx, |window, _| bar = window.find("sketch-bar").bounds());
+            assert!(f32::from(bar.size.height) < 40., "{align:?}: the tools wrap in {bar:?}");
+            assert!(bar.left() >= column.left() - px(1.) && bar.right() <= column.right() + px(1.), "{align:?}: {bar:?} {column:?}");
+            act(window, cx, |window, cx| window.press("escape", cx));
+        }
+        outliner.update(cx, |this, cx| this.set_figure_align(first, Align::Center, cx));
+
+        // In a Narrow Window With Large Text the Code Box Still Holds Its Toolbar, in Its Middle
+        write("```d2\na -> b\n```", &outliner, cx);
+        act(window, cx, |window, _| window.resize(size(px(900.), px(800.))));
+        act(window, cx, {
+            let outliner = outliner.clone();
+            move |window, cx| outliner.update(cx, |this, cx| this.set_zoom(1.5, window, cx))
+        });
+        act(window, cx, |window, _| column = window.find(("diagram", key(first))).bounds());
+        act(window, cx, {
+            let outliner = outliner.clone();
+            move |window, cx| outliner.update(cx, |this, cx| this.edit(first, super::Caret::End, window, cx))
+        });
+        let mut bar = gpui_kit::Bounds::default();
+        act(window, cx, |window, _| bar = window.find("code-bar").bounds());
+        assert!(near(bar.center().x.into(), column.center().x.into()), "{bar:?} {column:?}");
+        assert!(bar.left() >= column.left() && bar.right() <= column.right(), "{bar:?} {column:?}");
     }
 
     #[gpui_kit::test]

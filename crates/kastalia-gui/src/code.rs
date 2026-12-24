@@ -344,11 +344,12 @@ impl Outliner {
                 h_stack()
                     .gap_1()
                     .child(
-                        div().flex_1().child(
+                        // In a Narrow Column the Language Gives Way, So the Toolbar Stays in the Box.
+                        div().flex_1().min_w_0().child(
                             div()
                                 .id("code-language")
-                                .w(px(120.))
-                                .flex_none()
+                                .w_full()
+                                .max_w(px(120.))
                                 .cursor_text()
                                 .on_mouse_down(
                                     MouseButton::Left,
