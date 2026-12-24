@@ -13,12 +13,14 @@
 // is one edit, which undo takes back, SQLite stores and sync carries like any other text. The first
 // line gives the canvas size in logical pixels; each stroke line names its tool, its colour and its
 // width, then its points as `x,y,pressure`. A rectangle, ellipse, line or arrow names its kind,
-// colour and width, then two `x,y` points, opposite corners or the ends of the line or arrow.
+// colour and width, then two `x,y` points, opposite corners or the ends of the line or arrow. A line
+// or arrow with more points is a smooth curve through all of them, in order.
 //
 //     size 720 240
 //     pen ink 2.5 10.0,20.0,0.50 12.5,21.0,0.55
 //     highlighter amber 14 40.0,60.0,0.50 90.0,62.0,0.50
 //     rectangle red 2.5 10,10 90,50
+//     arrow red 2.5 10,10 50,60 90,50
 //     image blob:9f86d081… 40 30 320 180
 //     text red 16 10,10 200 "The spring"
 //
@@ -103,6 +105,9 @@ const CAP_SEGMENTS: usize = 8;
 
 /* === Type Aliases === */
 
+/// A point in double precision, so ends at opposite limits of `f32` can be subtracted.
+type Place = (f64, f64);
+
 type Contours = Vec<Vec<(f32, f32)>>;
 
 /* === Structs === */
@@ -137,12 +142,16 @@ pub struct Stroke {
 }
 
 /// An outline between two ends or opposite corners in canvas pixels.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Shape {
     pub kind: ShapeKind,
     pub colour: Colour,
     pub width: f32,
     pub from: (f32, f32),
+
+    /// The points a line or arrow curves through on its way, in order; none for a straight one and
+    /// for the other shapes.
+    pub through: Vec<(f32, f32)>,
     pub to: (f32, f32),
 }
 
@@ -469,13 +478,17 @@ impl Item {
             return (!points.is_empty()).then_some(Self::Stroke(Stroke { tool, colour, width, points }));
         }
         let kind = ShapeKind::ALL.into_iter().find(|kind| kind.name() == name)?;
-        let mut point = || {
-            let (x, y) = words.next()?.split_once(',')?;
+        let point = |word: &str| {
+            let (x, y) = word.split_once(',')?;
             let (x, y) = (x.parse::<f32>().ok()?, y.parse::<f32>().ok()?);
             (x.is_finite() && y.is_finite()).then_some((x, y))
         };
-        let (from, to) = (point()?, point()?);
-        words.next().is_none().then_some(Self::Shape(Shape { kind, colour, width, from, to }))
+        let points = words.map(point).collect::<Option<Vec<_>>>()?;
+        let &[from, ref through @ .., to] = points.as_slice() else { return None };
+        (through.is_empty() || kind.bends()).then(|| {
+            let through = through.to_vec();
+            Self::Shape(Shape { kind, colour, width, from, through, to })
+        })
     }
 
     /// The closed polygons to fill together with the non-zero rule, their colour and opacity.
@@ -527,7 +540,7 @@ impl Item {
                 picture.y += dy;
             }
             Self::Shape(shape) => {
-                for (x, y) in [&mut shape.from, &mut shape.to] {
+                for (x, y) in [&mut shape.from, &mut shape.to].into_iter().chain(&mut shape.through) {
                     *x = coordinate(*x as f64 + dx as f64);
                     *y = coordinate(*y as f64 + dy as f64);
                 }
@@ -643,27 +656,42 @@ impl Stroke {
 impl Shape {
     fn write(&self, out: &mut String) {
         let _ = write!(out, "{} {} {}", self.kind.name(), self.colour.name(), number(self.width));
-        for (x, y) in [self.from, self.to] {
+        for (x, y) in self.points() {
             let _ = write!(out, " {},{}", number(x), number(y));
         }
     }
 
-    /// Lines and arrows have handles 0 and 1 at `from` and `to`. For rectangles and ellipses
+    /// Its points in order: `from`, those it curves through, then `to`.
+    fn points(&self) -> impl Iterator<Item = (f32, f32)> {
+        std::iter::once(self.from).chain(self.through.iter().copied()).chain([self.to])
+    }
+
+    /// The point before `to`, from which its last piece is drawn.
+    pub fn anchor(&self) -> (f32, f32) {
+        self.through.last().copied().unwrap_or(self.from)
+    }
+
+    /// Lines and arrows have a handle at each of their points, in order. For rectangles and ellipses
     /// the order is 0 at `from`, 1 at (to.x, from.y), 2 at `to`, then 3 at (from.x, to.y).
     pub fn handles(&self) -> Vec<(f32, f32)> {
         match self.kind {
-            ShapeKind::Line | ShapeKind::Arrow => vec![self.from, self.to],
+            ShapeKind::Line | ShapeKind::Arrow => self.points().collect(),
             ShapeKind::Rectangle | ShapeKind::Ellipse => vec![self.from, (self.to.0, self.from.1), self.to, (self.from.0, self.to.1)],
         }
     }
 
-    /// Moves one handle, keeping its opposite fixed and its index even when the two cross.
+    /// Moves one handle, keeping its opposite, or the other points of a line or arrow, fixed and its
+    /// index even when two cross.
     /// An unknown index leaves the shape unchanged.
     pub fn drag_handle(&self, index: usize, to: (f32, f32)) -> Shape {
-        let mut shape = *self;
+        let mut shape = self.clone();
         match (self.kind, index) {
             (_, 0) => shape.from = to,
-            (ShapeKind::Line | ShapeKind::Arrow, 1) => shape.to = to,
+            (ShapeKind::Line | ShapeKind::Arrow, _) => match shape.through.get_mut(index - 1) {
+                Some(point) => *point = to,
+                None if index == shape.through.len() + 1 => shape.to = to,
+                None => {}
+            },
             (ShapeKind::Rectangle | ShapeKind::Ellipse, 1) => (shape.to.0, shape.from.1) = to,
             (ShapeKind::Rectangle | ShapeKind::Ellipse, 2) => shape.to = to,
             (ShapeKind::Rectangle | ShapeKind::Ellipse, 3) => (shape.from.0, shape.to.1) = to,
@@ -696,32 +724,18 @@ impl Shape {
                 contours
             }
             ShapeKind::Line | ShapeKind::Arrow => {
-                // Subtract in Double Precision Even for Ends at Opposite Limits of f32.
-                let (dx, dy) = (end_x as f64 - x as f64, end_y as f64 - y as f64);
-                let length = dx.hypot(dy);
-                let (ux, uy) = if length == 0. { (1., 0.) } else { ((dx / length) as f32, (dy / length) as f32) };
-                let side = |(x, y): (f32, f32), offset: f32| (x - uy * offset, y + ux * offset);
-                let mut shaft = vec![side(self.from, radius)];
+                let mut path = curve(self.points());
                 let mut contours = Vec::new();
-                if self.kind == ShapeKind::Arrow && length > 0. {
-                    // The Shaft Ends Inside the Triangle. A Short Arrow Is All Head.
-                    let depth = (4. * self.width).min(length as f32);
-                    let base = (end_x - ux * depth, end_y - uy * depth);
-                    let half = depth / 2.;
-                    contours.push(vec![side(base, half), self.to, side(base, -half)]);
-                    if depth == length as f32 {
-                        return contours;
-                    }
-                    let end = (end_x - ux * depth * 0.75, end_y - uy * depth * 0.75);
-                    shaft.extend([side(end, radius), side(end, -radius)]);
-                } else {
-                    shaft.push(side(self.to, radius));
-                    cap(&mut shaft, self.to, radius, (-uy, ux));
-                    shaft.push(side(self.to, -radius));
+                let head = if self.kind == ShapeKind::Arrow { arrowhead(&path, 4. * self.width as f64) } else { None };
+                if let Some((head, shaft)) = head {
+                    contours.push(head);
+                    // A Short Arrow Is All Head.
+                    let Some((kept, end)) = shaft else { return contours };
+                    path.truncate(kept);
+                    path.push(end);
                 }
-                shaft.push(side(self.from, -radius));
-                cap(&mut shaft, self.from, radius, (uy, -ux));
-                contours.push(shaft);
+                let round_end = contours.is_empty();
+                contours.push(ribbon(path.len(), |index| (path[index], radius), round_end));
                 contours
             }
         }
@@ -754,6 +768,11 @@ impl Shape {
 impl ShapeKind {
     /// Every shape in toolbar order.
     pub const ALL: [Self; 4] = [Self::Rectangle, Self::Ellipse, Self::Line, Self::Arrow];
+
+    /// Whether it can curve through points between its ends.
+    pub fn bends(self) -> bool {
+        matches!(self, Self::Line | Self::Arrow)
+    }
 
     /// The name written in a drawing.
     pub fn name(self) -> &'static str {
@@ -891,33 +910,11 @@ pub fn outline(stroke: &Stroke) -> Vec<(f32, f32)> {
             })
             .collect();
     }
-    let count = points.len();
-    let mut left = Vec::with_capacity(count);
-    let mut right = Vec::with_capacity(count);
-    let mut normals = Vec::with_capacity(count);
-    for index in 0..count {
-        let before = points[index.saturating_sub(1)];
-        let after = points[(index + 1).min(count - 1)];
-        let (dx, dy) = (after.x - before.x, after.y - before.y);
-        let length = (dx * dx + dy * dy).sqrt();
-        // A Point That Does Not Move Keeps the Last Direction.
-        let normal = if length > f32::EPSILON { (-dy / length, dx / length) } else { normals.last().copied().unwrap_or((0., 1.)) };
-        normals.push(normal);
+    let place = |index: usize| {
         let point = points[index];
-        let radius = stroke.radius(point.pressure);
-        left.push((point.x + normal.0 * radius, point.y + normal.1 * radius));
-        right.push((point.x - normal.0 * radius, point.y - normal.1 * radius));
-    }
-    let mut shape = Vec::with_capacity(count * 2 + CAP_SEGMENTS * 2);
-    shape.extend_from_slice(&left);
-    // The End Turns From the Left Side Through the Direction of Travel to the Right Side.
-    let last = points[count - 1];
-    cap(&mut shape, (last.x, last.y), stroke.radius(last.pressure), normals[count - 1]);
-    shape.extend(right.iter().rev());
-    // The Start Turns From the Right Side Back Through the Opposite Direction to the Left Side.
-    let (nx, ny) = normals[0];
-    cap(&mut shape, (first.x, first.y), stroke.radius(first.pressure), (-nx, -ny));
-    shape
+        ((point.x as f64, point.y as f64), stroke.radius(point.pressure))
+    };
+    ribbon(points.len(), place, true)
 }
 
 /// The drawing as a PNG at `scale` times its size, in stacking order: pictures with the bytes
@@ -1137,6 +1134,122 @@ fn smooth(points: &[Point]) -> Vec<Point> {
     smoothed
 }
 
+/// The closed shape of a line through `count` points, at least one: `at` gives each point and the
+/// line's radius there. It starts round, and ends round or, without `round_end`, cut straight.
+fn ribbon(count: usize, at: impl Fn(usize) -> (Place, f32), round_end: bool) -> Vec<(f32, f32)> {
+    let mut shape = Vec::with_capacity(count * 2 + CAP_SEGMENTS * 2);
+    let mut right = Vec::with_capacity(count);
+    let (mut start, mut normal) = ((0., 1.), (0., 1.));
+    for index in 0..count {
+        let (before, after) = (at(index.saturating_sub(1)).0, at((index + 1).min(count - 1)).0);
+        let (dx, dy) = (after.0 - before.0, after.1 - before.1);
+        let length = dx.hypot(dy);
+        // A Point That Does Not Move Keeps the Last Direction.
+        if length > f32::EPSILON as f64 {
+            normal = (-dy / length, dx / length);
+        }
+        if index == 0 {
+            start = normal;
+        }
+        let ((x, y), radius) = at(index);
+        let (across, down) = (normal.0 * radius as f64, normal.1 * radius as f64);
+        shape.push((coordinate(x + across), coordinate(y + down)));
+        right.push((coordinate(x - across), coordinate(y - down)));
+    }
+    let round = |shape: &mut Vec<(f32, f32)>, index: usize, normal: Place| {
+        let ((x, y), radius) = at(index);
+        cap(shape, (coordinate(x), coordinate(y)), radius, (normal.0 as f32, normal.1 as f32));
+    };
+    // The End Turns From the Left Side Through the Direction of Travel to the Right Side.
+    if round_end {
+        round(&mut shape, count - 1, normal);
+    }
+    shape.extend(right.into_iter().rev());
+    // The Start Turns From the Right Side Back Through the Opposite Direction to the Left Side.
+    round(&mut shape, 0, (-start.0, -start.1));
+    shape
+}
+
+/// The smooth path through `points` in order, as points close enough to join with straight lines;
+/// two points give the straight line between them. Each piece is a cubic Bezier curve of a centripetal
+/// Catmull-Rom spline, which makes no loops or cusps between points at uneven distances. The first and
+/// last pieces, which have a neighbour on one side only, are quadratic, so three points give an even arc.
+fn curve(points: impl Iterator<Item = (f32, f32)>) -> Vec<Place> {
+    let mut knots = points.map(|(x, y)| (x as f64, y as f64)).collect::<Vec<Place>>();
+    knots.dedup();
+    if knots.len() < 3 {
+        return knots;
+    }
+    let mut path = vec![knots[0]];
+    for index in 1..knots.len() {
+        let (from, to) = (knots[index - 1], knots[index]);
+        let leave = index.checked_sub(2).map(|before| control(knots[before], from, to));
+        let arrive = knots.get(index + 1).map(|&after| control(after, to, from));
+        let third = ((to.0 - from.0) / 3., (to.1 - from.1) / 3.);
+        let (leave, arrive) = match (leave, arrive) {
+            (Some(leave), Some(arrive)) => (leave, arrive),
+            (Some(leave), None) => (leave, (leave.0 + third.0, leave.1 + third.1)),
+            (None, Some(arrive)) => ((arrive.0 - third.0, arrive.1 - third.1), arrive),
+            (None, None) => unreachable!("three points give each piece a neighbour"),
+        };
+        // The Chord Error Stays Below a Tenth of a Pixel on a 4000 px Image.
+        let steps = (3. * (to.0 - from.0).hypot(to.1 - from.1).sqrt()).ceil().clamp(8., 256.) as usize;
+        path.extend((1..=steps).map(|step| {
+            let t = step as f64 / steps as f64;
+            let s = 1. - t;
+            let at = |a: f64, b: f64, c: f64, d: f64| s * s * s * a + 3. * s * s * t * b + 3. * s * t * t * c + t * t * t * d;
+            (at(from.0, leave.0, arrive.0, to.0), at(from.1, leave.1, arrive.1, to.1))
+        }));
+    }
+    path
+}
+
+/// The Bezier control point beside `at` on the piece of a centripetal Catmull-Rom spline from `at` to
+/// `next`, where the piece on the other side of `at` comes from `before`.
+fn control(before: Place, at: Place, next: Place) -> Place {
+    let behind = (at.0 - before.0).hypot(at.1 - before.1);
+    let ahead = (next.0 - at.0).hypot(next.1 - at.1);
+    // The Knots Are Spaced by the Square Roots of the Distances.
+    let (a, b) = (behind.sqrt(), ahead.sqrt());
+    let blend =
+        |before: f64, at: f64, next: f64| (behind * next - ahead * before + (2. * behind + 3. * a * b + ahead) * at) / (3. * a * (a + b));
+    (blend(before.0, at.0, next.0), blend(before.1, at.1, next.1))
+}
+
+/// The triangle at the end of `path`, `reach` long and half as wide on each side of its tip, and what
+/// is left of the path for the shaft: how many of its points to keep, and where it then ends, inside
+/// the triangle. No shaft is left when the whole path lies within `reach` of the tip, and there is no
+/// triangle when the path starts and ends at one point.
+#[allow(clippy::type_complexity)]
+fn arrowhead(path: &[Place], reach: f64) -> Option<(Vec<(f32, f32)>, Option<(usize, Place)>)> {
+    let (&start, &tip) = (path.first()?, path.last()?);
+    let away = |from: Place| (tip.0 - from.0, tip.1 - from.1);
+    let far = |from: Place| away(from).0.hypot(away(from).1);
+    // The Triangle Points Along the Line From Where the Path Last Comes Within Its Length of the Tip.
+    let outside = path.iter().rposition(|&point| far(point) > reach);
+    let (base, depth) = match outside {
+        Some(index) => (crossing(path[index], path[index + 1], tip, reach), reach),
+        None => (start, far(start)),
+    };
+    // Far From the Origin the Crossing Can Round to the Tip Itself.
+    let base = if far(base) > 0. { base } else { path[outside?] };
+    let (ux, uy) = (away(base).0 / far(base), away(base).1 / far(base));
+    let place = |along: f64, across: f64| (tip.0 - ux * along - uy * across, tip.1 - uy * along + ux * across);
+    let head = [place(depth, depth / 2.), tip, place(depth, -depth / 2.)];
+    let head = head.map(|(x, y)| (coordinate(x), coordinate(y))).to_vec();
+    Some((head, outside.map(|index| (index + 1, place(depth * 0.75, 0.)))))
+}
+
+/// Where the segment from `outside` to `inside` enters the circle of `radius` around `centre`.
+fn crossing(outside: Place, inside: Place, centre: Place, radius: f64) -> Place {
+    let (dx, dy) = (inside.0 - outside.0, inside.1 - outside.1);
+    let (fx, fy) = (outside.0 - centre.0, outside.1 - centre.1);
+    let (square, half) = (dx * dx + dy * dy, fx * dx + fy * dy);
+    let root = (half * half - square * (fx * fx + fy * fy - radius * radius)).max(0.).sqrt();
+    let t = ((-half - root) / square).clamp(0., 1.);
+    (outside.0 + dx * t, outside.1 + dy * t)
+}
+
 /// A half circle of `radius` around `centre`, from the side `normal` points to, through the side
 /// it turns to clockwise in screen space, to the opposite side; the end points are left out.
 fn cap(shape: &mut Vec<(f32, f32)>, centre: (f32, f32), radius: f32, normal: (f32, f32)) {
@@ -1234,7 +1347,7 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn shapes_read_back_in_drag_order_and_need_exactly_two_points() {
+    fn shapes_read_back_in_drag_order_and_need_their_points() {
         let body = "size 100 80\nrectangle red 2.5 90,50 10,10\nellipse ink 4 1,2 3,4\nline blue 1 5.25,6 7,8\narrow amber 2 9,10 11,12";
         let (drawing, unread) = Drawing::read(body);
         assert!(unread.is_empty());
@@ -1244,10 +1357,10 @@ mod tests {
             assert_eq!(kind.title().to_lowercase(), kind.name());
         }
         let (drawing, unread) = Drawing::read(
-            "line red 2 1,2\narrow red 2 1,2 3,4 5,6\nellipse red 2 1,2,3 4,5\nrectangle red 0 1,2 3,4\n\
-             line blue 2 NaN,2 3,4\nline ink inf 1,2 3,4\nline pink 2 1,2 3,4\nline ink 201 1,2 3,4",
+            "line red 2 1,2\narrow red 2 1,2 3,4 5\nellipse red 2 1,2,3 4,5\nrectangle red 0 1,2 3,4\n\
+             rectangle red 2 1,2 3,4 5,6\n             line blue 2 NaN,2 3,4\nline ink inf 1,2 3,4\nline pink 2 1,2 3,4\nline ink 201 1,2 3,4",
         );
-        assert_eq!(unread, [1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(unread, [1, 2, 3, 4, 5, 6, 7, 8]);
         assert_eq!(drawing.body(), "size 720 240\nline ink 200 1,2 3,4");
     }
 
@@ -1311,6 +1424,58 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn lines_and_arrows_curve_through_every_point() {
+        let body = "size 400 300\nline red 2 20,200 120,40 220,200 380,60\narrow blue 2 20,200 120,40 220,200 380,60";
+        let mut drawing = Drawing::parse(body);
+        assert_eq!(drawing.body(), body);
+        for index in 0..2 {
+            let item = &drawing.items[index];
+            for (x, y) in [(20., 200.), (120., 40.), (220., 200.), (380., 60.)] {
+                assert!(item.ink_touches(point(x, y), 0.1), "{x},{y} lies on item {index}");
+            }
+            // A Curve Leaves the Straight Line Between Its Points and Turns Without a Corner.
+            assert!(!item.ink_touches(point(70., 120.), 4.));
+            let (left, top, right, bottom) = item.bounds();
+            assert!(left > 10. && top > 30. && right < 390. && bottom < 225., "{:?}", item.bounds());
+        }
+        let Item::Shape(arrow) = &drawing.items[1] else { panic!("an arrow") };
+        assert_eq!(arrow.contours()[0][1], (380., 60.), "the head ends at the last point");
+        assert_eq!((arrow.anchor(), arrow.handles().len()), ((220., 200.), 4));
+        let dragged = arrow.drag_handle(2, (230., 210.));
+        assert_eq!(dragged.through, [(120., 40.), (230., 210.)]);
+        assert_eq!((dragged.from, dragged.to), (arrow.from, arrow.to));
+        assert_eq!(arrow.drag_handle(3, (1., 2.)).to, (1., 2.));
+        assert_eq!(arrow.drag_handle(4, (1., 2.)), *arrow);
+        drawing.items[1].translate(5., 10.);
+        assert!(drawing.body().ends_with("arrow blue 2 25,210 125,50 225,210 385,70"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn three_points_give_an_even_arc() {
+        let path = curve([(0., 0.), (100., 100.), (200., 0.)].into_iter());
+        for (x, y) in path {
+            assert!((y - (100. - (x - 100.).powi(2) / 100.)).abs() < 1e-9, "{x},{y} lies on the parabola");
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn curves_with_repeated_reversed_and_huge_points_stay_finite() {
+        for kind in ["line", "arrow"] {
+            for points in
+                ["5,5 5,5 5,5", "5,5 9,9 5,5", "10,10 200,10 10,10", "0,0 0,0 90,0 90,0 90,60 90,60", "3e38,-3e38 0,0 -3e38,-3e38"]
+            {
+                let drawing = Drawing::parse(&format!("{kind} blue 4 {points}"));
+                let (contours, _, _) = drawing.items[0].contours().unwrap();
+                assert!(!contours.is_empty());
+                for polygon in contours {
+                    assert!(polygon.len() >= 3);
+                    assert!(polygon.iter().all(|(x, y)| x.is_finite() && y.is_finite()), "{kind} {points}");
+                }
+            }
+        }
+    }
+
+    #[::core::prelude::v1::test]
     fn handles_keep_their_indexes_when_dragged_across_the_opposite_handle() {
         for kind in ShapeKind::ALL {
             let shape = Shape {
@@ -1318,6 +1483,7 @@ mod tests {
                 colour: Colour::Ink,
                 width: 2.,
                 from: (1., 2.),
+                through: Vec::new(),
                 to: (3., 4.),
             };
             let handles = shape.handles();

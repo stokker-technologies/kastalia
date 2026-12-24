@@ -15,6 +15,7 @@
 | `Ctrl+Up` / `Ctrl+Down` | Fold / unfold the edited or selected blocks |
 | `Backspace` at the start | Merge the block into the one above |
 | `Escape` | Stop editing |
+| Click with the Line or Arrow tool | Draw a curve point by point in a drawing: each click adds a point, `Enter` or a double click ends it, `Backspace` takes back the last point, `Escape` drops it; a drag draws a straight one |
 | `Ctrl+Z` / `Ctrl+Shift+Z` or `Ctrl+Y` | Undo / redo |
 | `Alt+1` … `Alt+5` | Go to Journals, Pages, Tags, Properties or Graph View |
 | `Ctrl+Alt+B` | Show or hide the right sidebar |

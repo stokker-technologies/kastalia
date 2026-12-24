@@ -312,6 +312,14 @@ that fill it, as `outline` does for a stroke, so shapes take the same path to th
 and PDF. Shift while drawing keeps a shape even (`ShapeKind::constrain`); the select tool resizes
 one from its handles, and choosing a colour colours the selected stroke or shape.
 
+A line or arrow can have more than two points, such as `arrow red 2.5 10,10 50,60 90,50`: it is then a
+smooth curve through all of them (`curve`, a centripetal Catmull-Rom spline as Bezier pieces), with a
+handle at each. A drag draws a straight one; a click starts one point by point (`Sketch::placing`):
+its end follows the pointer, each click adds a point, Backspace or Undo takes the last one back, Enter
+or a double click ends it and Escape drops it. It is one `EditBlock` when it ends, and leaving the
+drawing or choosing another tool ends it at the last point clicked. Versions before this skip such a
+line, as they do any line they cannot read.
+
 A text box is a line such as `text red 16 10,10 200 "The spring"`: its colour, text size, top left
 corner, width and text, with escapes that keep it on one line and inside the fence. `TextBox::lines`
 wraps it with the bundled Roboto by the rule of gpui-kit's text fields, so the app, which paints those
