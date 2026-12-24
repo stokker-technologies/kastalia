@@ -7198,6 +7198,7 @@ name = "kastalia-export"
 version = "0.1.10"
 dependencies = [
  "criterion",
+ "image",
  "kastalia-bibliography",
  "kastalia-blobs",
  "kastalia-domain",
@@ -7206,6 +7207,7 @@ dependencies = [
  "kastalia-typst",
  "postcard",
  "serde",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "time",
@@ -7312,6 +7314,7 @@ dependencies = [
  "typst",
  "typst-layout",
  "typst-render",
+ "typst-svg",
 ]
 
 [[package]]
