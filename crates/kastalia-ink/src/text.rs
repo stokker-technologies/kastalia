@@ -152,6 +152,9 @@ pub struct Marks(u8);
 pub struct Line {
     pub text: String,
 
+    /// The byte of the box's text the line starts at.
+    pub start: usize,
+
     /// The formatted parts of the line, in bytes of its own text.
     pub spans: Vec<Span>,
 
@@ -332,7 +335,7 @@ impl TextAlign {
     }
 
     /// How much of the room beside a line lies on its left.
-    pub fn part(self) -> f32 {
+    fn part(self) -> f32 {
         match self {
             Self::Left => 0.,
             Self::Center => 0.5,
@@ -766,6 +769,7 @@ impl Fonts {
         let mut measure = |range: Range<usize>| self.place(&line[range.clone()], at + range.start, spans).width;
         let cut = |range: Range<usize>, measure: &mut dyn FnMut(Range<usize>) -> f32| Line {
             text: line[range.clone()].to_owned(),
+            start: at + range.start,
             spans: spans_in(spans, at + range.start..at + range.end),
             width: measure(range.start..range.start + line[range].trim_end().len()),
         };

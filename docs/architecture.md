@@ -331,9 +331,11 @@ A text box can be formatted and aligned, as in
 `center` or `right`, `middle` or `bottom`, and before each quoted part its marks (`bold`, `italic`,
 `underline`, `strike`). A plain text box is written as before; a version that does not know the new
 words skips the line. `TextBox` measures each part in the face it is drawn in and places the lines
-(`text_top`, `indent`), for the app and the exports alike. The field is a gpui-kit `Editor` without its
-code features, because its text area does not align lines; `TextBox::retype` carries the marks through
-each change of the field's text.
+(`text_top`, `indent`), for the app and the exports alike. gpui-kit's fields do
+not align text of several lines, so while a box is typed in its field is laid out but not shown: it
+takes the keys and keeps the text, its undo steps and the selection, and the app paints the box as at
+rest, with the selection and the caret in it. `TextBox::retype` carries the marks through each change
+of the field's text.
 
 Expand opens the drawing as a whiteboard: the window goes full screen (and back on exit, unless
 it was full screen already) and the whole board is an infinite canvas on a dot grid. The strokes are

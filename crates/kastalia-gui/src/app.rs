@@ -5456,10 +5456,18 @@ pub(crate) mod tests {
         act(window, cx, |window, cx| window.input("!", cx));
         // The Bar's Buttons Leave the Field Focused.
         act(window, cx, |window, cx| window.click(("text-align", 1_usize), cx));
+        // A Press Selects, and a Drag From It Extends What It Selected.
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.press_text(7, 2, false, window, cx)));
+        let selected = |cx: &mut TestAppContext| outliner.read_with(cx, |this, cx| this.text_box.state.read(cx).selected_range());
+        assert_eq!(selected(cx), 5..10);
+        outliner.update(cx, |this, cx| this.drag_text(2, cx));
+        assert_eq!(selected(cx), 2..10);
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.press_text(17, 1, false, window, cx)));
         act(window, cx, |window, cx| window.input("?", cx));
         act(window, cx, |window, cx| window.press("escape", cx));
         let text = stored(cx);
         assert_eq!((text.text.as_str(), text.align), ("Test Hello World!?", TextAlign::Center));
+        assert_eq!(text.text.len(), 18);
         assert_eq!((marked(&text, Mark::Bold), marked(&text, Mark::Italic)), (vec!["Hello".to_owned()], vec!["Hello".to_owned()]));
         assert_eq!(marked(&text, Mark::Underline), ["!?"]);
 
