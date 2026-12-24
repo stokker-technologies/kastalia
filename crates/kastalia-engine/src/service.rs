@@ -32,7 +32,6 @@ use crate::error::Error;
 use crate::graph::{DEFAULT_PRINCIPAL, Graph};
 use crate::host::Host;
 use crate::host::{Access, Outcome};
-use crate::model::File;
 
 /* === Constants === */
 
@@ -106,11 +105,7 @@ impl GraphServer {
         if self.host.is_full() {
             return Err(busy());
         }
-        match self.host.run(principal, access, call).await {
-            Some(Outcome::Ran(result)) => result.map(Response::new).map_err(status),
-            Some(Outcome::Declined) => Err(Status::permission_denied("the person declined this principal's edits in the app")),
-            None => Err(Status::unavailable("the graph is closed")),
-        }
+        ran(self.host.run(principal, access, call).await).map(Response::new)
     }
 }
 
@@ -292,18 +287,11 @@ impl GraphService for GraphServer {
 
     async fn read_file(&self, request: Request<pb::ReadFileRequest>) -> CallResult<pb::ReadFileResponse> {
         let hash = request.get_ref().hash.clone();
-        self.call(&request, move |graph| {
-            kastalia_blobs::check(&hash)?;
-            let file = File {
-                id: kastalia_domain::FileId::default(),
-                hash,
-                name: String::new(),
-                mime: String::new(),
-                size: 0,
-            };
-            Ok(pb::ReadFileResponse { data: graph.read_file(&file)? })
-        })
-        .await
+        kastalia_blobs::check(&hash).map_err(|error| status(error.into()))?;
+        let blobs = self.call(&request, |graph| Ok(graph.blob_store())).await?.into_inner();
+        // Read off the Graph's Thread, Which Is the App's Own When the App Serves It.
+        let data = blocking(move || Ok(blobs.get(&hash)?)).await?;
+        Ok(Response::new(pb::ReadFileResponse { data }))
     }
 
     #[cfg(feature = "export")]
@@ -566,18 +554,24 @@ impl GraphService for GraphServer {
     async fn attach_file(&self, request: Request<pb::AttachFileRequest>) -> CallResult<pb::AttachFileResponse> {
         let principal = principal(&request)?;
         let pb::AttachFileRequest { node, name, data } = request.into_inner();
-        let found = self
-            .host
-            .run(principal, Access::Write, move |graph| {
-                let file = graph.attach(convert::id(&node)?, &name, &data)?;
-                Ok(pb::AttachFileResponse { file: Some(convert::file(&file)) })
+        let node = convert::id(&node).map_err(status)?;
+        // Nothing Is Stored for a Principal Whose Edits the Person Declines.
+        let found = self.host.run(principal.clone(), Access::Write, |graph| Ok(graph.blob_store())).await;
+        let blobs = ran(found)?;
+        // Hashed and Written off the Graph's Thread, Which Is the App's Own When the App Serves It.
+        let file = blocking(move || {
+            Ok(kastalia_domain::File {
+                id: kastalia_domain::FileId::generate(),
+                hash: blobs.put(&data)?,
+                mime: kastalia_domain::mime(&name).to_owned(),
+                size: data.len() as u64,
+                name,
             })
-            .await;
-        match found {
-            Some(Outcome::Ran(result)) => result.map(Response::new).map_err(status),
-            Some(Outcome::Declined) => Err(Status::permission_denied("the person declined this principal's edits in the app")),
-            None => Err(Status::unavailable("the graph is closed")),
-        }
+        })
+        .await?;
+        let found = self.host.run(principal, Access::Write, move |graph| graph.attach_stored(node, file)).await;
+        let file = ran(found)?;
+        Ok(Response::new(pb::AttachFileResponse { file: Some(convert::file(&file)) }))
     }
 
     async fn detach_file(&self, request: Request<pb::DetachFileRequest>) -> CallResult<pb::DetachFileResponse> {
@@ -717,6 +711,20 @@ fn send_export(
         }
     }
     Ok(())
+}
+
+/// What a call on the graph's owner came to.
+fn ran<R>(outcome: Option<Outcome<crate::Result<R>>>) -> Result<R, Status> {
+    match outcome {
+        Some(Outcome::Ran(result)) => result.map_err(status),
+        Some(Outcome::Declined) => Err(Status::permission_denied("the person declined this principal's edits in the app")),
+        None => Err(Status::unavailable("the graph is closed")),
+    }
+}
+
+/// Runs `work` on a thread that may wait for the disk.
+async fn blocking<R: Send + 'static>(work: impl FnOnce() -> crate::Result<R> + Send + 'static) -> Result<R, Status> {
+    tokio::task::spawn_blocking(work).await.map_err(|error| Status::internal(error.to_string()))?.map_err(status)
 }
 
 fn busy() -> Status {

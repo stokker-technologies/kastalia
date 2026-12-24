@@ -20,6 +20,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 // Third Party Imports
+use kastalia_crypto::blob::BlobKey;
 use kastalia_crypto::envelope::{self, Header, Kind};
 use kastalia_crypto::{DeviceKey, DevicePublic, GraphKey, Key, Signature, blob};
 use kastalia_protocol::Message as _;
@@ -194,10 +195,15 @@ impl Sealer {
 
     /// Where the file with content hash `hash` is stored, and its sealed bytes, under the current key.
     pub fn seal_file(&self, hash: &str, data: &[u8]) -> Result<(String, Vec<u8>)> {
+        let (locator, key) = self.file_key(hash)?;
+        Ok((locator, blob::seal(&key, data).map_err(crypto)?))
+    }
+
+    /// Where the file with content hash `hash` is stored, and what seals it, under the current key.
+    pub fn file_key(&self, hash: &str) -> Result<(String, BlobKey)> {
         let digest = hash_bytes(hash)?;
         let key = self.current();
-        let sealed = blob::seal(&blob::BlobKey::new(key, &digest).map_err(crypto)?, data).map_err(crypto)?;
-        Ok((blob::locator(key, &digest), sealed))
+        Ok((blob::locator(key, &digest), BlobKey::new(key, &digest).map_err(crypto)?))
     }
 
     /// The places the file with content hash `hash` may be stored, newest key first, with the epoch
@@ -209,9 +215,13 @@ impl Sealer {
 
     /// Opens a file sealed under `epoch` whose content hash is `hash`.
     pub fn open_file(&self, epoch: u32, hash: &str, sealed: &[u8]) -> Result<Vec<u8>> {
-        let digest = hash_bytes(hash)?;
+        blob::open(&self.file_key_of(epoch, hash)?, sealed).map_err(crypto)
+    }
+
+    /// What opens a file sealed under `epoch` whose content hash is `hash`.
+    pub fn file_key_of(&self, epoch: u32, hash: &str) -> Result<BlobKey> {
         let key = self.keys.iter().find(|key| key.epoch == epoch).ok_or_else(|| Error::Sync("no key for this file".into()))?;
-        blob::open(&blob::BlobKey::new(key, &digest).map_err(crypto)?, sealed).map_err(crypto)
+        BlobKey::new(key, &hash_bytes(hash)?).map_err(crypto)
     }
 
     /// The epoch this device writes under.

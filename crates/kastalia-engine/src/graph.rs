@@ -866,12 +866,17 @@ impl<'w> Graph<'w> {
         self.file(node, id)
     }
 
+    /// Like [`Graph::attach`], for a file whose bytes are in the store already.
+    pub(crate) fn attach_stored(&mut self, node: NodeId, file: kastalia_domain::File) -> Result<File> {
+        let (workspace, principal) = self.writer()?;
+        let id = workspace.add_stored_as(principal, node, file)?;
+        self.file(node, id)
+    }
+
     /// Attaches the file at `path` to a page or block, under its file name.
     pub fn attach_path(&mut self, node: NodeId, path: impl AsRef<Path>) -> Result<File> {
-        let path = path.as_ref();
-        let bytes = std::fs::read(path)?;
-        let name = path.file_name().map_or_else(|| "file".to_owned(), |name| name.to_string_lossy().into_owned());
-        self.attach(node, &name, &bytes)
+        let file = kastalia_runtime::store_path(self.blobs(), path.as_ref(), |_| true)?;
+        self.attach_stored(node, file)
     }
 
     /// Detaches a file from its page or block, taking it out of the text it is written in. Undo
@@ -939,7 +944,6 @@ impl<'w> Graph<'w> {
     }
 
     /// The attached files' store, to read from off the graph's thread.
-    #[cfg(feature = "export")]
     pub(crate) fn blob_store(&self) -> Arc<dyn BlobStore> {
         match (&self.inner, self.workspace()) {
             (Inner::Reader(reader), _) => Arc::clone(&reader.blobs),

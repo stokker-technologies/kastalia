@@ -368,6 +368,18 @@ mod tests {
         async fn put_blob(&self, _: tonic::Request<sync::PutBlobRequest>) -> Result<tonic::Response<sync::PutBlobResponse>, tonic::Status> {
             Err(tonic::Status::unimplemented("blob"))
         }
+
+        async fn begin_blob(
+            &self, _: tonic::Request<sync::BeginBlobRequest>,
+        ) -> Result<tonic::Response<sync::BeginBlobResponse>, tonic::Status> {
+            Err(tonic::Status::unimplemented("blob"))
+        }
+
+        async fn put_blob_part(
+            &self, _: tonic::Request<sync::PutBlobPartRequest>,
+        ) -> Result<tonic::Response<sync::PutBlobPartResponse>, tonic::Status> {
+            Err(tonic::Status::unimplemented("blob"))
+        }
     }
 
     #[test]

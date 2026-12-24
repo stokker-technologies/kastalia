@@ -58,6 +58,7 @@ time = { workspace = true }
 # Configuration
 
 # Filesystem
+tempfile = { workspace = true, default-features = true }
 
 # Parsing
 
@@ -99,7 +100,6 @@ kastalia-runtime = { workspace = true }
 # Configuration
 
 # Filesystem
-tempfile = { workspace = true, default-features = true }
 
 # Parsing
 

@@ -38,6 +38,7 @@ use crate::sync::convert::{envelope_from_pb, envelope_to_pb, role_from_pb};
 use crate::sync::sealed::{self, ENCRYPTION_HEADER, MEMBERS_HEADER, Place, SEALED, Sealer};
 use crate::sync::service::{Presence, presence_from_pb};
 use crate::sync::sharing::{self, Pin};
+use crate::sync::transfer::{Moving, recover, upload};
 use crate::sync::{PRINCIPAL, Role};
 use kastalia_blobs::{BlobStore, Folder};
 use kastalia_domain::NodeId;
@@ -54,6 +55,9 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// The most attached files fetched from the host at once.
 const FETCHES: usize = 4;
 
+/// The largest file a first join waits for. Larger ones follow once the graph is open.
+const JOIN_FILE: u64 = 64 * 1024 * 1024;
+
 /// The longest wait between attempts to reach the host.
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
 
@@ -62,7 +66,7 @@ const DATABASE: &str = "graph.db";
 
 /* === Type Aliases === */
 
-type Client = SyncServiceClient<Transport>;
+pub(super) type Client = SyncServiceClient<Transport>;
 
 /* === Structs === */
 
@@ -86,7 +90,7 @@ pub struct ReplicaOptions {
 
 /// A session's options with the sealer for its graph, when the server relays sealed operations.
 #[derive(Clone)]
-struct Link {
+pub(super) struct Link {
     options: ReplicaOptions,
 
     /// Swapped for a new one when the graph gains a key, such as after a member's removal.
@@ -147,6 +151,10 @@ pub struct Stats {
     pub downloaded: u64,
     pub downloaded_bytes: u64,
 
+    /// Attached files on their way each way.
+    pub sending: Moving,
+    pub receiving: Moving,
+
     /// How many times the connection was opened.
     pub connections: u64,
 }
@@ -197,7 +205,7 @@ impl Link {
         }
     }
 
-    fn sealer(&self) -> Option<Arc<Sealer>> {
+    pub(super) fn sealer(&self) -> Option<Arc<Sealer>> {
         self.sealer.as_ref().map(|sealer| Arc::clone(&sealer.read().expect("sealer lock")))
     }
 
@@ -460,7 +468,7 @@ async fn build(
     .map_err(|e| Error::Sync(e.to_string()))?
 }
 
-fn server_client(server: &ServerAddress) -> Result<Client> {
+pub(super) fn server_client(server: &ServerAddress) -> Result<Client> {
     let (transport, origin) = server_transport(server).map_err(|error| Error::Invalid(error.to_string()))?;
     Ok(sized(SyncServiceClient::with_origin(transport, origin)))
 }
@@ -470,12 +478,14 @@ fn sized(client: Client) -> Client {
 }
 
 /// A stalled call ends this session only. Its saved receipts survive reconnect.
-async fn timed<T>(call: impl std::future::Future<Output = std::result::Result<T, tonic::Status>>) -> std::result::Result<T, tonic::Status> {
+pub(super) async fn timed<T>(
+    call: impl std::future::Future<Output = std::result::Result<T, tonic::Status>>,
+) -> std::result::Result<T, tonic::Status> {
     tokio::time::timeout(CALL_TIMEOUT, call).await.map_err(|_| tonic::Status::deadline_exceeded("The server took too long to respond."))?
 }
 
 /// Authentication and permission failures need different guidance in the app.
-fn status(status: tonic::Status) -> Error {
+pub(super) fn status(status: tonic::Status) -> Error {
     match status.code() {
         tonic::Code::Unauthenticated => Error::SignIn,
         tonic::Code::PermissionDenied => Error::Denied(status.message().to_owned()),
@@ -501,14 +511,16 @@ async fn available(options: &Link, files: &Folder, page: Vec<Envelope>) -> Resul
     let mut fetching = tokio::task::JoinSet::new();
     let mut missing = BTreeSet::new();
     let mut hashes = hashes.into_iter();
+    // Nobody Watches a Join File by File.
+    let stats = watch::channel(Stats::default()).0;
     loop {
         while fetching.len() < FETCHES {
             let Some((hash, size)) = hashes.next() else { break };
             if files.has(&hash)? {
                 continue;
             }
-            let (options, files) = (options.clone(), files.clone());
-            fetching.spawn(async move { recover(&options, &files, &hash, size).await.err().map(|_| hash) });
+            let (options, files, stats) = (options.clone(), files.clone(), stats.clone());
+            fetching.spawn(async move { recover(&options, &files, &hash, size, JOIN_FILE, &stats).await.err().map(|_| hash) });
         }
         let Some(result) = fetching.join_next().await else { break };
         if let Some(hash) = result.map_err(|e| Error::Sync(e.to_string()))? {
@@ -687,6 +699,7 @@ async fn session(
     check.tick().await;
     let mut transfers = Transfers {
         device: Some(device),
+        stats: stats.clone(),
         ..Transfers::default()
     };
     stats.send_modify(|stats| {
@@ -882,50 +895,8 @@ fn report(status: &watch::Sender<Status>, name: &str, role: Role, pending: i64, 
     });
 }
 
-/// Race authorized sources so an unreachable server cannot hold up another source.
-async fn recover(options: &Link, files: &Folder, hash: &str, size: u64) -> Result<Vec<u8>> {
-    // A Sealed Graph Asks Only by Locator, So No Server Learns Which File It Holds.
-    let places = match &options.sealer() {
-        Some(sealer) => sealer.file_locators(hash)?.into_iter().map(|(epoch, locator)| (Some(epoch), locator)).collect(),
-        None => vec![(None, hash.to_owned())],
-    };
-    let mut requests = tokio::task::JoinSet::new();
-    for server in std::iter::once(&options.server).chain(&options.sources) {
-        for (epoch, place) in &places {
-            let Ok(mut client) = server_client(server) else { continue };
-            let request = pb::GetBlobRequest {
-                graph: options.graph.to_string(),
-                hash: place.clone(),
-            };
-            let epoch = *epoch;
-            requests.spawn(async move { client.get_blob(request).await.map(|response| (epoch, response.into_inner().data)) });
-        }
-    }
-    let sealer = options.sealer();
-    let found = tokio::time::timeout(transfer_time(size), async {
-        while let Some(result) = requests.join_next().await {
-            let Ok(Ok((epoch, data))) = result else { continue };
-            let data = match (epoch, &sealer) {
-                (Some(epoch), Some(sealer)) => match sealer.open_file(epoch, hash, &data) {
-                    Ok(data) => data,
-                    Err(_) => continue,
-                },
-                _ => data,
-            };
-            if (size == u64::MAX || data.len() as u64 == size) && kastalia_blobs::hash(&data) == hash {
-                return Some(data);
-            }
-        }
-        None
-    })
-    .await;
-    let Ok(Some(data)) = found else { return Err(kastalia_storage::Error::MissingBlob(hash.to_owned()).into()) };
-    files.put(&data)?;
-    Ok(data)
-}
-
 /// Allow 64 KiB/s in addition to setup time. Inline drawings carry no size.
-fn transfer_time(size: u64) -> Duration {
+pub(super) fn transfer_time(size: u64) -> Duration {
     CALL_TIMEOUT + Duration::from_secs(size.min(MAX_MESSAGE as u64).div_ceil(64 * 1024))
 }
 
@@ -958,6 +929,9 @@ struct Transfers {
 
     /// What moved since the stats last took it.
     counts: Counts,
+
+    /// Where files on their way report how far they are.
+    stats: watch::Sender<Stats>,
 }
 
 /// Operations and files moved during part of a session.
@@ -976,11 +950,11 @@ impl Transfers {
         if self.tasks.len() >= FETCHES || self.errors.contains_key(&job) || !self.active.insert(job.clone()) {
             return;
         }
-        let (options, files) = (options.clone(), files.clone());
+        let (options, files, stats) = (options.clone(), files.clone(), self.stats.clone());
         self.tasks.spawn(async move {
             let result = match &job {
-                Transfer::Upload(hash) => upload(&options, &files, hash, size).await,
-                Transfer::Download(hash) => recover(&options, &files, hash, size).await.map(|data| data.len() as u64),
+                Transfer::Upload(hash) => upload(&options, &files, hash, size, &stats).await,
+                Transfer::Download(hash) => recover(&options, &files, hash, size, u64::MAX, &stats).await,
             };
             (job, result)
         });
@@ -1048,51 +1022,6 @@ impl Transfers {
         }
         Ok(last)
     }
-}
-
-/// Puts a file on the host unless it already holds it, returning the bytes sent.
-async fn upload(options: &Link, files: &Folder, hash: &str, size: u64) -> Result<u64> {
-    let mut client = server_client(&options.server)?;
-    let graph = options.graph.to_string();
-    let timeout = |_| Error::Sync(format!("Timed out transferring file {hash}"));
-    let data = match files.get_limited(hash, size) {
-        Ok(data) => data,
-        Err(_) => recover(options, files, hash, size).await?,
-    };
-    // A Sealed File Goes Up Under Its Locator; the Same File Always Seals the Same Way.
-    let (place, data, locator) = match &options.sealer() {
-        Some(sealer) => {
-            let (locator, sealed) = sealer.seal_file(hash, &data)?;
-            (locator.clone(), sealed, locator)
-        }
-        None => (hash.to_owned(), data, String::new()),
-    };
-    // GetBlob doubles as an existence check on the current protocol.
-    let existing = tokio::time::timeout(
-        transfer_time(size),
-        client.get_blob(pb::GetBlobRequest {
-            graph: graph.clone(),
-            hash: place.clone(),
-        }),
-    )
-    .await
-    .map_err(timeout)?;
-    match existing {
-        Ok(found) if found.get_ref().data == data => return Ok(0),
-        Err(e) if e.code() != tonic::Code::NotFound => return Err(status(e)),
-        _ => {}
-    }
-    let request = pb::PutBlobRequest { graph, data, locator };
-    let sent = request.data.len() as u64;
-    let stored = tokio::time::timeout(transfer_time(request.data.len() as u64), client.put_blob(request))
-        .await
-        .map_err(timeout)?
-        .map_err(status)?
-        .into_inner();
-    if stored.hash != place {
-        return Err(Error::Sync(format!("The server did not store file {hash}")));
-    }
-    Ok(sent)
 }
 
 /// Advance by local sequence even when the server accepts only part of a page.

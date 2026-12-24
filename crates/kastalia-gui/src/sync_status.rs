@@ -82,6 +82,11 @@ pub(crate) fn section(title: Option<String>, status: &Status, stats: &Stats, rol
     {
         rows.push(("Waiting to Send", count(*pending as u64, "change")));
     }
+    for (label, moving) in [("Sending Files", stats.sending), ("Receiving Files", stats.receiving)] {
+        if moving.total > 0 {
+            rows.push((label, crate::adding::progress_text(moving.done, moving.total)));
+        }
+    }
     rows.push(("Sent", exchanged(stats.sent, stats.sent_at, now)));
     rows.push(("Received", exchanged(stats.received, stats.received_at, now)));
     if stats.uploaded > 0 || stats.downloaded > 0 {
@@ -225,6 +230,10 @@ mod tests {
             received_at: Some(now - Duration::from_secs(60)),
             uploaded: 2,
             uploaded_bytes: 2048,
+            sending: kastalia_engine::sync::Moving {
+                done: 312 * 1024 * 1024,
+                total: 700 * 1024 * 1024,
+            },
             connections: 3,
             ..Stats::default()
         };
@@ -235,6 +244,8 @@ mod tests {
         assert_eq!(value("Sent"), Some("12 changes, last 3 minutes ago"));
         assert_eq!(value("Received"), Some("1 change, last 1 minute ago"));
         assert_eq!(value("Files"), Some("2 up (2.0 KB), 0 down (0 B)"));
+        assert_eq!(value("Sending Files"), Some("312 MB of 700 MB"));
+        assert_eq!(value("Receiving Files"), None);
         assert_eq!(value("Reconnected"), Some("2 times"));
         assert_eq!(value("Access"), Some("Editor"));
         let removed = Status::Refused { reason: "no such graph".into() };
