@@ -341,6 +341,44 @@ async fn restored_host_and_replaced_file() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restored_host_that_others_wrote_to_first() {
+    let root = tempfile::tempdir().unwrap();
+    let id = NodeId::generate();
+    let path = root.path().join("server");
+    let mut site = Site::new(&path, id).await;
+    let mut bridge = Bridge::open(&root.path().join("bridge"), id).await;
+    bridge.connect(&[&site]).await;
+    bridge.page("Original").await;
+    settled(&[&site], &[&bridge], count(&bridge.db)).await;
+    let backup = root.path().join("before.db");
+    rusqlite::Connection::open(&site.db).unwrap().execute("VACUUM INTO ?1", [backup.to_str().unwrap()]).unwrap();
+    let original = generation(&site);
+    bridge.page("Absent from backup").await;
+    let seen = count(&bridge.db);
+    settled(&[&site], &[&bridge], seen).await;
+
+    // The older log comes back under the same generation, and another device fills it up to the
+    // head this one saw, so the head alone does not tell that the log went back.
+    bridge.links.clear();
+    let addr = site.url().strip_prefix("http://").unwrap().to_owned();
+    site.running.stop().await;
+    std::fs::copy(backup, &site.db).unwrap();
+    rusqlite::Connection::open(&site.db).unwrap().execute("DELETE FROM meta WHERE key='file'", []).unwrap();
+    site.running = listen(Config::local(&path), TcpListener::bind(&addr).await.unwrap()).await.0;
+    let mut other = Bridge::open(&root.path().join("other"), id).await;
+    other.connect(&[&site]).await;
+    other.page("From another device").await;
+    settled(&[&site], &[&other], seen).await;
+
+    bridge.connect(&[&site]).await;
+    settled(&[&site], &[&bridge, &other], seen + 2).await;
+    assert_eq!(generation(&site), original);
+    bridge.close().await;
+    other.close().await;
+    site.running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn viewer_and_refusal() {
     let root = tempfile::tempdir().unwrap();
     let id = NodeId::generate();

@@ -591,6 +591,22 @@ async fn open_replica(host: &Host, options: &ReplicaOptions, state: &FollowState
     Ok(Some(opened.sealer))
 }
 
+/// Whether the host gave the number of the last operation this replica received to another one. That
+/// happens when an older copy of its log came back under the same generation and others wrote to it
+/// since, so its head no longer shows that it went back.
+async fn renumbered(client: &mut Client, host: &Host, options: &Link) -> Result<bool> {
+    let link = options.link;
+    let last = run(host, move |graph| Ok(graph.workspace_mut()?.store().last_receipt(link)?)).await?;
+    let Some((device, counter, seq)) = last else { return Ok(false) };
+    let request = pb::PullRequest {
+        graph: options.graph.to_string(),
+        after: seq - 1,
+        limit: 1,
+    };
+    let page = timed(client.pull(request)).await.map_err(status)?.into_inner();
+    Ok(page.ops.first().is_some_and(|op| op.seq == seq && (NodeId::parse(&op.device) != Some(device) || op.counter != counter)))
+}
+
 /// Runs `call` on the local graph's owner.
 async fn run<R: Send + 'static>(host: &Host, call: impl for<'w> FnOnce(&mut crate::Graph<'w>) -> Result<R> + Send + 'static) -> Result<R> {
     match host.run(PRINCIPAL.to_owned(), Access::Write, call).await {
@@ -646,10 +662,14 @@ async fn session(
     let role = state.role;
     let initial_head = state.head;
     state.host_name.clone_into(host_name);
+    let renumbered = renumbered(&mut client, host, options).await?;
     let (cursor, device) = run(host, move |graph| {
         let workspace = graph.workspace_mut()?;
         workspace.save_pending()?;
         let store = workspace.store_mut();
+        if renumbered {
+            store.forget_receipts(link)?;
+        }
         state.connect(store, link)?;
         Ok((store.cursor(link)?, store.device_id()))
     })
