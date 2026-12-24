@@ -223,15 +223,17 @@ impl Outliner {
     }
 
     fn render_diagram(&self, id: NodeId, source: String, cx: &mut Context<Self>) -> AnyElement {
-        let shown = match self.diagrams.state(&source, cx) {
-            State::Ready(shown) => self.diagram_image(&shown, cx).into_any_element(),
-            State::Pending => placeholder("Drawing the diagram…", cx).into_any_element(),
+        let (shown, width) = match self.diagrams.state(&source, cx) {
+            State::Ready(shown) => (self.diagram_image(&shown, cx).into_any_element(), Some(shown.width * zoom(cx))),
+            State::Pending => (placeholder("Drawing the diagram…", cx).into_any_element(), None),
             // The Error Card Under the Block Says What Failed and How to Fix It.
-            State::Failed(_) => code_box(source.clone(), String::from(D2), self.highlights.styles(D2, &source), cx).into_any_element(),
+            State::Failed(_) => {
+                (code_box(source.clone(), String::from(D2), self.highlights.styles(D2, &source), cx).into_any_element(), None)
+            }
         };
         let (copied, expanded, menu_source, outliner) = (source.clone(), source.clone(), source.clone(), cx.entity().downgrade());
         let align = self.figure_align(id);
-        let content = justify(div().id(("diagram", key(id))).flex().w_full().py_1().cursor_pointer(), align)
+        let content = justify(div().id(("diagram", key(id))).test_support().flex().w_full().py_1().cursor_pointer(), align)
             .child(shown)
             .on_mouse_down(
                 MouseButton::Left,
@@ -264,6 +266,7 @@ impl Outliner {
                 ))
             });
         HoverTools::new(("diagram-tools", key(id)), content)
+            .when_some(width, |tools, width| tools.over(width, align))
             .copy(
                 "Copy Image",
                 cx.listener(move |this, _, _, cx| {
@@ -401,7 +404,14 @@ impl Outliner {
             .child(board::separator(palette))
             .child(board::view_tools(board.view.get().zoom, palette, cx, Self::zoom_diagram, |this, _, cx| {
                 this.close_diagram(cx);
-            }));
+            }))
+            .child(board::separator(palette))
+            .child(board::done(
+                palette,
+                cx.listener(|this, _, _, cx| {
+                    this.close_diagram(cx);
+                }),
+            ));
         Some(board::overlay("diagram-board", palette, toolbar, surface))
     }
 

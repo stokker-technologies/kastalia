@@ -28,8 +28,10 @@ use gpui_kit::*;
 
 // Local Imports
 
+use crate::figure;
 use crate::page_menu::MenuBuilder;
 use crate::theme::{Palette, line_px, mono_family, serif_family, ui};
+use kastalia_domain::layout::Align;
 
 /* === Constants === */
 
@@ -153,13 +155,15 @@ pub struct ToolButton {
     on_click: Option<Handler>,
 }
 
-/// Content with a small toolbar in its top-right corner that shows on hover, the same on every
+/// Content with a small toolbar centred along its top that shows on hover, the same on every
 /// rendered block: Copy, Expand, Export, Align, Annotate and Edit Source, each where the block has it and
 /// always in that order.
 #[derive(IntoElement)]
 pub struct HoverTools {
     id: ElementId,
     content: AnyElement,
+    /// The width of a figure narrower than the content, and where it sits across it.
+    figure: Option<(f32, Align)>,
     copy: Option<AnyElement>,
     expand: Option<AnyElement>,
     export: Option<AnyElement>,
@@ -485,6 +489,7 @@ impl HoverTools {
         Self {
             id: id.into(),
             content: content.into_any_element(),
+            figure: None,
             copy: None,
             expand: None,
             export: None,
@@ -492,6 +497,13 @@ impl HoverTools {
             annotate: None,
             edit: None,
         }
+    }
+
+    /// Centres the tools over the figure in the content, `width` pixels wide at `align`, rather than
+    /// over the whole content.
+    pub fn over(mut self, width: f32, align: Align) -> Self {
+        self.figure = Some((width, align));
+        self
     }
 
     /// Copies the block, as an image or as text: `what` names it in the tooltip, such as `Copy Image`.
@@ -536,23 +548,26 @@ impl RenderOnce for HoverTools {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = Palette::get(cx);
         let tools = [self.copy, self.expand, self.export, self.align, self.annotate, self.edit].into_iter().flatten();
-        div().id(self.id).relative().group("hover-tools").child(self.content).child(
-            h_stack()
-                .absolute()
-                .top_1()
-                .right_1()
-                .gap_0p5()
-                .p_0p5()
-                .rounded_md()
-                .bg(palette.ground)
-                .border_1()
-                .border_color(palette.rule)
-                .opacity(0.)
-                .group_hover("hover-tools", |tools| tools.opacity(1.))
-                // A Press on a Tool Stays There, So the Content Below Does Not Also Take It and Open for Editing.
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .children(tools),
-        )
+        let tools = h_stack()
+            .id("hover-tools")
+            .test_support()
+            .flex_none()
+            .gap_0p5()
+            .p_0p5()
+            .rounded_md()
+            .bg(palette.ground)
+            .border_1()
+            .border_color(palette.rule)
+            .opacity(0.)
+            .group_hover("hover-tools", |tools| tools.opacity(1.))
+            // A Press on a Tool Stays There, So the Content Below Does Not Also Take It and Open for Editing.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .children(tools);
+        let row = match self.figure {
+            Some((width, align)) => figure::over(width, align, tools),
+            None => div().flex().justify_center().child(tools),
+        };
+        div().id(self.id).relative().group("hover-tools").child(self.content).child(row.absolute().top_1().left_0().right_0())
     }
 }
 
