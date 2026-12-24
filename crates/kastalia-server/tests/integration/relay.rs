@@ -133,17 +133,40 @@ fn generation(site: &Site) -> String {
     Relay::open(&site.db, &site.id.to_string()).unwrap().generation().unwrap()
 }
 
+/// How many operations a device holds, and up to which one each of its links has read.
+fn progress(device: &Bridge) -> (i64, Vec<i64>) {
+    let store = Store::open_read_only(&device.db).unwrap();
+    (store.last_change().unwrap(), device.links.iter().map(|(link, _)| store.cursor(*link).unwrap()).collect())
+}
+
+/// Puts the older log `backup` back under the generation the stopped server's log at `db` has.
+/// A stream can hold the log a moment longer than the server runs, and the last connection to close
+/// writes its write-ahead log into the file, so this waits until that is gone.
+async fn put_back(backup: &Path, db: &Path) {
+    let wal = db.with_extension("db-wal");
+    eventually("the stopped server to close its log", || async { !wal.exists() }).await;
+    std::fs::copy(backup, db).unwrap();
+    rusqlite::Connection::open(db).unwrap().execute("DELETE FROM meta WHERE key='file'", []).unwrap();
+}
+
 /// Wait for all receipt streams (including echoes), wake each sender again, then
 /// compare the persisted projection, ledger and exact set of original operations.
 async fn settled(sites: &[&Site], devices: &[&Bridge], expected: i64) {
-    eventually("all receipt streams to drain", || async {
-        sites.iter().all(|s| head(&s.db, s.id) == expected)
-            && devices.iter().all(|b| {
-                let store = Store::open_read_only(&b.db).unwrap();
-                store.last_change().unwrap() == expected && b.links.iter().all(|(link, _)| store.cursor(*link).unwrap() == expected)
-            })
-    })
-    .await;
+    let start = Instant::now();
+    loop {
+        let logs: Vec<_> = sites.iter().map(|s| head(&s.db, s.id)).collect();
+        let copies: Vec<_> = devices.iter().map(|b| progress(b)).collect();
+        let drained = |(changes, cursors): &(i64, Vec<i64>)| *changes == expected && cursors.iter().all(|cursor| *cursor == expected);
+        if logs.iter().all(|head| *head == expected) && copies.iter().all(drained) {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(15),
+            "timed out waiting for {expected} operations everywhere: the servers hold {logs:?}, the devices {copies:?}, whose links say {:?}",
+            devices.iter().flat_map(|b| b.links.iter().map(|(_, replica)| replica.status().borrow().describe())).collect::<Vec<_>>()
+        );
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
     // Explicitly retry a complete acknowledged page as if its reply had been lost.
     // The authenticated uploader may differ from the original writer.
     for site in sites {
@@ -301,8 +324,7 @@ async fn restored_host_and_replaced_file() {
     // stays connected while this one is down, without restarting the bridge.
     let addr = a.url().strip_prefix("http://").unwrap().to_owned();
     a.running.stop().await;
-    std::fs::copy(backup, &a.db).unwrap();
-    rusqlite::Connection::open(&a.db).unwrap().execute("DELETE FROM meta WHERE key='file'", []).unwrap();
+    put_back(&backup, &a.db).await;
     bridge.page("While restoring").await;
     let total = count(&bridge.db);
     eventually("the second link to keep syncing", || async {
@@ -362,8 +384,7 @@ async fn restored_host_that_others_wrote_to_first() {
     bridge.links.clear();
     let addr = site.url().strip_prefix("http://").unwrap().to_owned();
     site.running.stop().await;
-    std::fs::copy(backup, &site.db).unwrap();
-    rusqlite::Connection::open(&site.db).unwrap().execute("DELETE FROM meta WHERE key='file'", []).unwrap();
+    put_back(&backup, &site.db).await;
     site.running = listen(Config::local(&path), TcpListener::bind(&addr).await.unwrap()).await.0;
     let mut other = Bridge::open(&root.path().join("other"), id).await;
     other.connect(&[&site]).await;
