@@ -316,7 +316,15 @@ Whatever the select tool picks has the same frame with eight handles, one on eac
 `Item::resized` gives the item a drag of one leaves, always from the item as it was when the drag
 started. The corners of a picture or a stroke keep its proportions and the sides stretch it; a shape
 goes any way, or keeps its proportions with Shift; a text box keeps its text size and wraps its text
-anew. A line or an arrow has a handle on each end instead.
+anew. A line or an arrow has a handle on each of its points instead.
+
+A line or arrow can have more than two points, such as `arrow red 2.5 10,10 50,60 90,50`: it is then a
+smooth curve through all of them (`curve`, a centripetal Catmull-Rom spline as Bezier pieces), with a
+handle at each. A drag draws a straight one; a click starts one point by point (`Sketch::placing`):
+its end follows the pointer, each click adds a point, Backspace or Undo takes the last one back, Enter
+or a double click ends it and Escape drops it. It is one `EditBlock` when it ends, and leaving the
+drawing or choosing another tool ends it at the last point clicked. Versions before this skip such a
+line, as they do any line they cannot read.
 
 A text box is a line such as `text red 16 10,10 200 "The spring"`: its colour, text size, top left
 corner, width and text, with escapes that keep it on one line and inside the fence. `TextBox::lines`

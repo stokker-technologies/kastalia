@@ -17,7 +17,7 @@
 // Page Down bring it forward or send it backward, Home and End bring it to the front or send it to the
 // back, and its right-click menu offers the same. Whatever is picked has the same frame with a handle on
 // each corner and side to resize it from (`kastalia_ink::Item::resized`); a line or an arrow has one on
-// each end instead. Each finished
+// each of its points instead. Each finished
 // stroke, erase gesture, move, restack or resize is one `EditBlock`,
 // so it enters the undo history and reaches SQLite like typing does, and nothing runs on the edit
 // path while the pen moves except adding a point to the stroke in progress.
@@ -116,7 +116,7 @@ const PICTURE_SIDE: u32 = 2048;
 /// How much of the board or canvas a pasted picture may take.
 const PICTURE_ROOM: f32 = 0.6;
 
-/// The shortest drag that draws a shape, in logical pixels.
+/// The shortest drag that draws a shape, in logical pixels; a shorter one is a click.
 const SHAPE_MIN: f32 = 4.;
 
 /// How close to a selected item's handle a press resizes it, how large a handle is, and the shortest
@@ -233,6 +233,10 @@ pub struct Sketch {
 
     /// The stroke or shape being drawn, until the button is released.
     pending: Option<Item>,
+
+    /// Whether the pending line or arrow is drawn point by point: it outlasts the button, its end
+    /// follows the pointer and each click adds a point.
+    placing: bool,
     erased: bool,
 
     /// The item chosen with the select tool, as an index into the drawing's items.
@@ -504,6 +508,7 @@ impl Sketch {
             colour,
             inked: Rc::new(Inked::new(drawing)),
             pending: None,
+            placing: false,
             erased: false,
             selected: None,
             moving: None,
@@ -525,6 +530,19 @@ impl Sketch {
     fn selected_text(&self) -> Option<&TextBox> {
         match self.inked.drawing.items.get(self.selected.filter(|_| self.brush == Brush::Select)?)? {
             Item::Text(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// Whether two canvas points are too close for a drag between them to draw a shape.
+    fn near(&self, from: (f32, f32), to: (f32, f32)) -> bool {
+        (to.0 - from.0).hypot(to.1 - from.1) * self.scale.get() < SHAPE_MIN
+    }
+
+    /// The line or arrow being drawn point by point.
+    fn placed(&mut self) -> Option<&mut Shape> {
+        match &mut self.pending {
+            Some(Item::Shape(shape)) if self.placing => Some(shape),
             _ => None,
         }
     }
@@ -623,6 +641,14 @@ impl Brush {
         }
     }
 
+    /// What the tool's button says under the pointer: its name, and what it does beyond a drag.
+    fn tooltip(self) -> String {
+        match self {
+            Self::Shape(kind) if kind.bends() => format!("{} (Click Point by Point for a Curve, Enter Ends It)", kind.title()),
+            brush => brush.title().to_owned(),
+        }
+    }
+
     fn title(self) -> &'static str {
         match self {
             Self::Pen => "Pen",
@@ -700,6 +726,7 @@ impl Outliner {
                     sketch.moving = None;
                     sketch.typing = None;
                     sketch.pending = None;
+                    sketch.placing = false;
                     sketch.erased = false;
                     sketch.resize = None;
                 }
@@ -714,6 +741,68 @@ impl Outliner {
             let node = graph.node(block)?;
             fence(&node.content).filter(|fence| fence.language == LANGUAGE).map(|fence| fence.body.to_owned())
         })
+    }
+
+    /// Takes a left press at `at`, the `clicks`th in a row there, with `even` as in `sketch_drag`: it
+    /// adds a point to the line or arrow being drawn point by point, or ends it on a double click, and
+    /// otherwise types or draws.
+    pub(crate) fn canvas_press(&mut self, at: Sample, clicks: usize, even: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.placing() {
+            if clicks == 2 {
+                self.finish_points(true, cx);
+                return;
+            }
+            self.sketch_drag(at, px(0.), even, cx);
+            if let Some(shape) = self.sketch.as_mut().and_then(Sketch::placed) {
+                shape.through.push(shape.to);
+            }
+        } else if !self.type_at(at, clicks, window, cx) {
+            self.sketch_press(at, cx);
+        }
+    }
+
+    /// Whether a line or arrow is being drawn point by point.
+    pub(crate) fn placing(&self) -> bool {
+        self.sketch.as_ref().is_some_and(|sketch| sketch.placing)
+    }
+
+    /// Ends the line or arrow being drawn point by point and stores it as one edit: as it is shown, up
+    /// to the pointer, or with `shown` false only up to the last point clicked, for a pointer that left
+    /// to press a button. One left without a second point is dropped. False when none is being drawn.
+    pub(crate) fn finish_points(&mut self, shown: bool, cx: &mut Context<Self>) -> bool {
+        let Some(sketch) = self.sketch.as_mut().filter(|sketch| sketch.placing) else { return false };
+        sketch.placing = false;
+        cx.notify();
+        let Some(Item::Shape(mut shape)) = sketch.pending.take() else { return true };
+        // A Pointer Still on the Last Point Ends the Shape There, Not Beside It.
+        if !shown || sketch.near(shape.anchor(), shape.to) {
+            let Some(last) = shape.through.pop() else { return true };
+            shape.to = last;
+        }
+        let mut drawing = sketch.inked.drawing.clone();
+        drawing.items.push(Item::Shape(shape));
+        self.store_sketch(drawing, cx);
+        true
+    }
+
+    /// Takes back the last point of the line or arrow being drawn point by point, and drops it with
+    /// its first point.
+    pub(crate) fn remove_point(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(shape) = self.sketch.as_mut().and_then(Sketch::placed) else { return false };
+        if shape.through.pop().is_none() {
+            return self.drop_points(cx);
+        }
+        cx.notify();
+        true
+    }
+
+    /// Drops the line or arrow being drawn point by point; false when none is.
+    pub(crate) fn drop_points(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(sketch) = self.sketch.as_mut().filter(|sketch| sketch.placing) else { return false };
+        sketch.placing = false;
+        sketch.pending = None;
+        cx.notify();
+        true
     }
 
     pub(crate) fn sketch_press(&mut self, at: Sample, cx: &mut Context<Self>) {
@@ -747,6 +836,7 @@ impl Outliner {
                     colour: sketch.colour,
                     width: PEN_WIDTH * sketch.unit(),
                     from: (at.x, at.y),
+                    through: Vec::new(),
                     to: (at.x, at.y),
                 }));
             }
@@ -808,7 +898,7 @@ impl Outliner {
             Some(Item::Stroke(stroke)) => stroke,
             Some(Item::Shape(shape)) => {
                 let to = (at.x, at.y);
-                shape.to = if even { shape.kind.constrain(shape.from, to) } else { to };
+                shape.to = if even { shape.kind.constrain(shape.anchor(), to) } else { to };
                 return cx.notify();
             }
             _ => return,
@@ -827,7 +917,8 @@ impl Outliner {
         cx.notify();
     }
 
-    /// Ends the gesture in progress and stores what it changed as one edit.
+    /// Ends the gesture in progress and stores what it changed as one edit. A click with the line or
+    /// arrow tool starts drawing one point by point instead, which `finish_points` ends.
     pub(crate) fn sketch_release(&mut self, cx: &mut Context<Self>) {
         let Some(sketch) = &mut self.sketch else { return };
         let moved = sketch.moving.take().filter(|moving| moving.moved);
@@ -841,13 +932,15 @@ impl Outliner {
             let bottom = text.y + text.height();
             drawing.set_height(drawing.height.max(bottom.ceil()));
         }
-        let unit = sketch.unit();
-        // A Click With a Shape Tool Draws Nothing.
-        let drawn = sketch.pending.take().filter(|item| match item {
-            Item::Shape(shape) => (shape.to.0 - shape.from.0).hypot(shape.to.1 - shape.from.1) >= SHAPE_MIN * unit,
-            _ => true,
-        });
-        if let Some(item) = drawn {
+        let clicked = match &sketch.pending {
+            Some(Item::Shape(shape)) if sketch.near(shape.from, shape.to) => Some(shape.kind),
+            _ => None,
+        };
+        sketch.placing |= clicked.is_some_and(ShapeKind::bends);
+        // A Click With Another Shape Tool Draws Nothing.
+        if !sketch.placing
+            && let Some(item) = sketch.pending.take().filter(|_| clicked.is_none())
+        {
             drawing.items.push(item);
             changed = true;
         }
@@ -885,6 +978,7 @@ impl Outliner {
     /// than its own size or most of the view, and selects it. The bytes go to the blob store first,
     /// so the edit that places the picture only names them.
     pub(crate) fn place_picture(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        self.finish_points(false, cx);
         let Some(sketch) = &self.sketch else { return };
         let Some((width, height)) = picture_size(bytes) else {
             self.status = Some("That image could not be read.".into());
@@ -996,6 +1090,10 @@ impl Outliner {
         // The Text Being Typed Takes the Colour and Is Stored With It.
         if let Some(typing) = &mut sketch.typing {
             typing.text.colour = colour;
+            return cx.notify();
+        }
+        if let Some(shape) = sketch.placed() {
+            shape.colour = colour;
             return cx.notify();
         }
         let mut drawing = sketch.inked.drawing.clone();
@@ -1155,7 +1253,8 @@ impl Outliner {
         true
     }
 
-    /// Stores the text box being typed in and gives the keys back to the drawing; false when none is.
+    /// Stores the text box being typed in, or the line or arrow being drawn point by point, and gives
+    /// the keys back to the drawing; false when there is neither.
     pub(crate) fn stop_typing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let stored = self.store_typing(cx);
         if stored {
@@ -1165,8 +1264,12 @@ impl Outliner {
     }
 
     /// Stores the text box being typed in as one edit, selected and ready to move, colour or size; one
-    /// left empty is removed. False when none is typed in.
+    /// left empty is removed. A line or arrow being drawn point by point is stored up to its last point.
+    /// False when there is neither.
     pub(crate) fn store_typing(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.finish_points(false, cx) {
+            return true;
+        }
         let Some(mut text) = self.typed(cx) else { return false };
         let Some(sketch) = &mut self.sketch else { return false };
         let Some(Typing { index, .. }) = sketch.typing.take() else { return false };
@@ -1564,7 +1667,8 @@ impl Outliner {
 
     /// Keys for the open drawing: the secondary key with V pastes an image, Delete or Backspace
     /// removes the selected item, Page Up, Page Down, Home and End restack it, and Enter closes the
-    /// drawing and starts a new block below it.
+    /// drawing and starts a new block below it. While a line or arrow is drawn point by point, Enter
+    /// ends it and Delete or Backspace takes back its last point.
     pub(crate) fn sketch_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // The Text Box's Field Takes Its Own Keys.
         if self.sketch.as_ref().is_none_or(|sketch| sketch.typing.is_some()) || self.editing.is_some() {
@@ -1574,6 +1678,10 @@ impl Outliner {
         let modifiers = keystroke.modifiers;
         let handled = if keystroke.key == "v" && modifiers.secondary(cx) && !modifiers.alt && !modifiers.shift {
             self.paste_picture(cx)
+        } else if self.placing() && keystroke.key == "enter" && !modifiers.modified() {
+            self.finish_points(true, cx)
+        } else if self.placing() && matches!(keystroke.key.as_str(), "delete" | "backspace") && !modifiers.modified() {
+            self.remove_point(cx)
         } else if matches!(keystroke.key.as_str(), "delete" | "backspace") && !modifiers.modified() {
             self.delete_selected(cx)
         } else if let Some(arrange) =
@@ -1763,7 +1871,7 @@ impl Outliner {
         let annotates = sketch.image.is_some();
         let pan = on_board.is_some().then_some(Brush::Hand);
         let brushes = Brush::DRAWING.into_iter().chain(Brush::CHANGING).chain(pan).map(|brush| {
-            ToolButton::new(brush.icon(), brush.icon()).tooltip(brush.title()).active(sketch.brush == brush).on_click(cx.listener(
+            ToolButton::new(brush.icon(), brush.icon()).tooltip(brush.tooltip()).active(sketch.brush == brush).on_click(cx.listener(
                 move |this, _, window, cx| {
                     this.stop_typing(window, cx);
                     if let Some(sketch) = &mut this.sketch {
@@ -2176,7 +2284,7 @@ fn shown_part(inked: &Inked, annotates: bool) -> (f32, f32, f32, f32) {
 /// its handles in `room`, outside of which nothing shows; none for a line or an arrow, which shows the
 /// handles on its ends alone.
 fn frame_of(item: &Item, scale: f32, room: Option<(f32, f32, f32, f32)>) -> Option<(f32, f32, f32, f32)> {
-    if matches!(item, Item::Shape(shape) if shape.kind.is_line()) {
+    if matches!(item, Item::Shape(shape) if shape.kind.bends()) {
         return None;
     }
     let ((left, top, right, bottom), gap) = (item.bounds(), FRAME_GAP / scale.max(0.01));
@@ -2418,9 +2526,7 @@ fn paint(
                     cx.stop_propagation();
                     press
                         .update(cx, |this, cx| {
-                            if !this.type_at(at(event.position), event.click_count, window, cx) {
-                                this.sketch_press(at(event.position), cx);
-                            }
+                            this.canvas_press(at(event.position), event.click_count, event.modifiers.shift, window, cx);
                         })
                         .ok();
                 } else if event.button == MouseButton::Right {
@@ -2441,8 +2547,14 @@ fn paint(
                     return;
                 }
                 let panned = drag_view.as_ref().is_some_and(|view| board::follow_pan(view, event.position, window));
-                if !panned && event.pressed_button == Some(MouseButton::Left) {
-                    drag.update(cx, |this, cx| this.sketch_drag(at(event.position), event.position.y, event.modifiers.shift, cx)).ok();
+                if !panned {
+                    drag.update(cx, |this, cx| {
+                        // A Line or Arrow Drawn Point by Point Follows the Pointer Between Clicks Too.
+                        if event.pressed_button == Some(MouseButton::Left) || this.placing() {
+                            this.sketch_drag(at(event.position), event.position.y, event.modifiers.shift, cx);
+                        }
+                    })
+                    .ok();
                 }
             });
             let release = outliner.clone();

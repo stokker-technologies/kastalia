@@ -1189,7 +1189,8 @@ impl Outliner {
     }
 
     fn on_stop(&mut self, _: &StopEditing, window: &mut Window, cx: &mut Context<Self>) {
-        if self.stop_typing(window, cx)
+        if self.drop_points(cx)
+            || self.stop_typing(window, cx)
             || self.dismiss_completion(cx)
             || self.dismiss_slash(cx)
             || self.close_diagram(cx)
@@ -2130,6 +2131,13 @@ impl Outliner {
     }
 
     pub(crate) fn history(&mut self, undo: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // A Line or Arrow Drawn Point by Point Is No Edit Yet: Undo Takes Back Its Last Point.
+        if self.placing() {
+            if undo {
+                self.remove_point(cx);
+            }
+            return;
+        }
         self.stop_typing(window, cx);
         self.commit_text(window, cx);
         let result = if undo { self.workspace.undo() } else { self.workspace.redo() };
@@ -5301,7 +5309,7 @@ pub(crate) mod tests {
             drag(Brush::Shape(kind), (left, 20.), (left + 100., 80.), false, cx);
         }
         let shape = |item: &Item| match item {
-            Item::Shape(shape) => *shape,
+            Item::Shape(shape) => shape.clone(),
             other => panic!("not a shape: {other:?}"),
         };
         let corners = |item: &Item| {
@@ -5330,6 +5338,84 @@ pub(crate) mod tests {
         outliner.update(cx, |this, cx| this.choose_colour(Colour::Blue, cx));
         assert_eq!(shape(&items(cx)[0]).colour, Colour::Blue);
         outliner.read_with(cx, |this, _| assert_eq!(this.sketch.as_ref().unwrap().brush, Brush::Select));
+    }
+
+    #[gpui_kit::test]
+    fn arrows_are_drawn_point_by_point_until_enter(cx: &mut TestAppContext) {
+        use crate::drawing::Brush;
+        use kastalia_ink::{Colour, Drawing, Item, Point, Shape, ShapeKind};
+        let (window, outliner) = open(cx);
+        let (page, blocks) = outline_page(&outliner, "Curves", &["here", "after"], "", cx);
+        let block = blocks[0];
+        outliner.update(cx, |this, _| {
+            this.workspace.apply(kastalia_domain::edits::EditBlock { block, content: Drawing::new().fence() }).unwrap()
+        });
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.open(page, window, cx)));
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.start_sketch(block, window, cx)));
+        outliner.update(cx, |this, _| this.sketch.as_mut().unwrap().brush = Brush::Shape(ShapeKind::Arrow));
+        let shapes = |cx: &mut TestAppContext| -> Vec<Shape> {
+            let content = outliner.read_with(cx, |this, _| this.workspace.read(|graph| graph.node(block).unwrap().content.clone()));
+            let drawing = Drawing::parse(kastalia_domain::markup::fence(&content).unwrap().body);
+            drawing.items.into_iter().map(|item| if let Item::Shape(shape) = item { shape } else { panic!("a shape") }).collect()
+        };
+        let at = |x: f32, y: f32| Point { x, y, pressure: 0.5 };
+        let click = |x: f32, y: f32, clicks: usize, cx: &mut TestAppContext| {
+            act(window, cx, |window, cx| {
+                outliner.update(cx, |this, cx| {
+                    this.canvas_press(at(x, y), clicks, false, window, cx);
+                    this.sketch_release(cx);
+                })
+            });
+        };
+        let hover = |x: f32, y: f32, cx: &mut TestAppContext| {
+            outliner.update(cx, |this, cx| this.sketch_drag(at(x, y), px(0.), false, cx));
+        };
+        let press = |key: &str, cx: &mut TestAppContext| act(window, cx, |window, cx| window.press(key, cx));
+        let placing = |cx: &mut TestAppContext| outliner.read_with(cx, |this, _| this.placing());
+
+        // Each Click Adds a Point, the End Follows the Pointer, and Enter Stores What Is Shown.
+        click(20., 200., 1, cx);
+        click(120., 40., 1, cx);
+        click(220., 200., 1, cx);
+        hover(380., 60., cx);
+        assert!(shapes(cx).is_empty(), "nothing is stored before Enter");
+        press("enter", cx);
+        let stored = shapes(cx);
+        assert_eq!(stored.len(), 1);
+        assert_eq!((stored[0].from, stored[0].to), ((20., 200.), (380., 60.)));
+        assert_eq!(stored[0].through, [(120., 40.), (220., 200.)]);
+        assert!(!placing(cx));
+        outliner.read_with(cx, |this, _| assert!(this.sketch.is_some(), "Enter ends the arrow, not the drawing"));
+        act(window, cx, |window, cx| window.dispatch_action(Box::new(super::UndoEdit), cx));
+        assert!(shapes(cx).is_empty(), "the arrow is one undo step");
+
+        // Backspace and Undo Take Back a Point, a Colour Colours It, and a Double Click Ends It There.
+        for (x, y) in [(20., 200.), (120., 40.), (220., 200.), (300., 20.)] {
+            click(x, y, 1, cx);
+        }
+        press("backspace", cx);
+        act(window, cx, |window, cx| window.dispatch_action(Box::new(super::UndoEdit), cx));
+        outliner.update(cx, |this, cx| this.choose_colour(Colour::Green, cx));
+        click(200., 100., 1, cx);
+        click(200., 100., 2, cx);
+        let stored = shapes(cx).remove(0);
+        assert_eq!((stored.through, stored.to, stored.colour), (vec![(120., 40.)], (200., 100.), Colour::Green));
+
+        // Escape Drops It and Leaves the Drawing Open; Leaving the Drawing Keeps the Points Clicked.
+        click(20., 20., 1, cx);
+        click(60., 60., 1, cx);
+        press("escape", cx);
+        assert_eq!((shapes(cx).len(), placing(cx)), (1, false));
+        outliner.read_with(cx, |this, _| assert!(this.sketch.is_some()));
+        click(20., 20., 1, cx);
+        press("backspace", cx);
+        assert!(!placing(cx), "without its first point there is no arrow");
+        click(20., 20., 1, cx);
+        click(60., 60., 1, cx);
+        hover(500., 10., cx);
+        outliner.update(cx, |this, cx| this.stop_sketch(cx));
+        let stored = shapes(cx).remove(1);
+        assert_eq!((stored.from, stored.through, stored.to), ((20., 20.), Vec::new(), (60., 60.)));
     }
 
     #[gpui_kit::test]
