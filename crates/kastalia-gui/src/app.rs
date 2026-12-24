@@ -79,8 +79,8 @@ pub const OUTLINER: &str = "Outliner";
 pub const BLOCK_INPUT: &str = "BlockEditor > Input";
 
 /// Where the shortcuts for the text of a drawing work: in the field a text box is typed in, and in the
-/// window while a text box is selected.
-pub const DRAWING_TEXT: &str = "TextBox > Input || drawing_text";
+/// window while a text box is selected. `>` binds looser than `||`, hence the parentheses.
+pub const DRAWING_TEXT: &str = "(TextBox > Input) || drawing_text";
 
 /// How many journal days the journals stream shows.
 pub const JOURNAL_DAYS: usize = 30;
