@@ -84,8 +84,8 @@ deterministic, as undo, redo and sync require.
   marker, as in Logseq.
 - Ctrl+Enter (Cmd+Enter on macOS) while editing cycles through the graph's statuses, by default
   plain, To-Do, Doing, Done, plain. Inside a
-  fence it writes a new line instead, since Enter always starts the next block. The binding is
-  `CycleTask` in `keybindings/default.toml`.
+  fence it writes a new line instead, since Enter at the end of the code starts the next block. The
+  binding is `CycleTask` in `keybindings/default.toml`.
 - The slash commands `/todo`, `/doing`, `/done` and `/canceled` set a status.
 - The marker before a task's text moves it to the next status on a click, passing over canceled
   ones and wrapping to the first. Its icon shows what the status counts as. A right-click offers every
