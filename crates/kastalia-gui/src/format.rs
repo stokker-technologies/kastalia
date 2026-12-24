@@ -31,6 +31,7 @@ use crate::app::Outliner;
 use crate::components::{h_stack, icon};
 use crate::theme::Palette;
 use kastalia_domain::markup::{self, PrefixKind};
+use kastalia_ink::Mark;
 
 /* === Constants === */
 
@@ -92,6 +93,17 @@ impl Format {
         }
     }
 
+    /// The mark that formats a part of a drawing's text box alike; none for what only a block has.
+    fn mark(self) -> Option<Mark> {
+        match self {
+            Self::Bold => Some(Mark::Bold),
+            Self::Italic => Some(Mark::Italic),
+            Self::Underline => Some(Mark::Underline),
+            Self::Strikethrough => Some(Mark::Strike),
+            Self::Highlight | Self::Link => None,
+        }
+    }
+
     fn action(self) -> Box<dyn Action> {
         match self {
             Self::Bold => Box::new(ToggleBold),
@@ -148,7 +160,7 @@ impl Render for FormatBar {
 }
 
 impl Outliner {
-    /// The formatting actions, handled while a block is edited.
+    /// The formatting actions, handled while a block or a text box of a drawing is edited.
     pub(crate) fn format_actions(&self, root: Div, cx: &mut Context<Self>) -> Div {
         root.on_action(cx.listener(|this, _: &ToggleBold, window, cx| this.format(Format::Bold, window, cx)))
             .on_action(cx.listener(|this, _: &ToggleItalic, window, cx| this.format(Format::Italic, window, cx)))
@@ -158,8 +170,15 @@ impl Outliner {
             .on_action(cx.listener(|this, _: &InsertLink, window, cx| this.format(Format::Link, window, cx)))
     }
 
-    /// Wraps the edited block's selection in `format`'s markup, or unwraps it when it already is.
+    /// Wraps the edited block's selection in `format`'s markup, or unwraps it when it already is. While a
+    /// text box of a drawing is edited or selected, formats that instead.
     pub(crate) fn format(&mut self, format: Format, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.is_none()
+            && let Some(mark) = format.mark()
+            && self.mark_text(mark, cx)
+        {
+            return;
+        }
         if self.editing.is_none() || self.coding.is_some() || self.in_fence(cx) {
             return;
         }

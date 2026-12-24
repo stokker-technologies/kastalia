@@ -2,7 +2,7 @@
 # user.toml beside it: a binding there replaces the same keys here, and "" turns one off.
 #
 # Each table is a context: Global works everywhere, Outliner in the window, Editor while a block is
-# being edited, Selection while blocks are selected, VimNormal in Vim mode while no block is being
+# being edited, DrawingText while a text box of a drawing is edited or selected, Selection while blocks are selected, VimNormal in Vim mode while no block is being
 # edited (View > Vim Mode; both ToggleVimMode and ToggleWideMode can be bound in Global),
 # Search while the search palette is open,
 # Palette while the command palette is open, Find while the find bar has focus and Title while a
@@ -121,6 +121,12 @@
 "secondary-shift-s" = "ToggleStrikethrough"
 "secondary-shift-h" = "ToggleHighlight"
 "secondary-shift-k" = "InsertLink"
+
+[DrawingText]
+"secondary-b" = "ToggleBold"
+"secondary-i" = "ToggleItalic"
+"secondary-u" = "ToggleUnderline"
+"secondary-shift-s" = "ToggleStrikethrough"
 
 [Search]
 "up" = "SearchUp"
