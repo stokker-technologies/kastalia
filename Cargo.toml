@@ -295,6 +295,11 @@ opt-level = 3
 [profile.dev.package.gemm-common]
 opt-level = 3
 
+# Unoptimized, it does not compile for Linux on arm64: its half-precision instructions stay outside the
+# functions that turn them on.
+[profile.dev.package.gemm-f16]
+opt-level = 3
+
 [profile.dev.package.gemm-f32]
 opt-level = 3
 
