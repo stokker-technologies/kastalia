@@ -176,8 +176,11 @@ run = "git-cliff --config tools/config/cliff.toml{% if usage.bump %} --bump{% en
 [tasks."release:notes"]
 hide = true
 description = "Print the Latest Release's Notes"
-usage = 'flag "--output <path>" help="Write the Notes to a File"'
-run = "git-cliff --config tools/config/cliff.toml --latest --strip header{% if usage.output %} --output {{usage.output}}{% endif %}"
+usage = """
+flag "--output <path>" help="Write the Notes to a File"
+flag "--since <tag>" help="Cover Every Release After This Tag"
+"""
+run = "git-cliff --config tools/config/cliff.toml {% if usage.since %}{{usage.since}}..{% else %}--latest{% endif %} --strip header{% if usage.output %} --output {{usage.output}}{% endif %}"
 
 [tasks."release:mode"]
 hide = true
