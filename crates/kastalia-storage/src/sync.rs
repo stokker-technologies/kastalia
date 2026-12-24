@@ -275,16 +275,7 @@ impl Store {
             |row| row.get(0),
         )?;
         if reset {
-            tx.execute("DELETE FROM sync_acks WHERE link=?1", [link])?;
-            tx.execute("DELETE FROM sync_refusals WHERE link=?1", [link])?;
-            tx.execute("UPDATE sync_links SET cursor=0 WHERE link=?1", [link])?;
-            tx.execute("DELETE FROM sync_state WHERE key='blob_wait/'||?1", [link])?;
-            // Invalidate live WAL readers even when the head rolled back under the same generation.
-            tx.execute(
-                "INSERT INTO sync_state VALUES('outbox/'||?1,'1')
-                        ON CONFLICT(key) DO UPDATE SET value=value+1",
-                [link],
-            )?;
+            forget_receipts(&tx, link)?;
         }
         tx.execute(
             "UPDATE sync_links SET generation=?2,role=?3,host_name=?4 WHERE link=?1
@@ -293,6 +284,29 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(reset)
+    }
+
+    /// The last operation received without a gap before it, as `(device, counter, seq)`. `None` before
+    /// the first one, or when it came with a snapshot and so has no receipt.
+    pub fn last_receipt(&self, link: i64) -> Result<Option<(NodeId, i64, i64)>> {
+        let found: Option<(String, i64, i64)> = self
+            .connection
+            .query_row(
+                "SELECT a.device,a.counter,a.server_seq FROM sync_links l JOIN sync_acks a ON a.link=l.link AND a.server_seq=l.cursor
+                 WHERE l.link=?1",
+                [link],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        Ok(found.and_then(|(device, counter, seq)| Some((NodeId::parse(&device)?, counter, seq))))
+    }
+
+    /// Starts the link over: it reads the host's log from the start and offers what is missing there.
+    pub fn forget_receipts(&mut self, link: i64) -> Result<()> {
+        let tx = self.connection.transaction()?;
+        forget_receipts(&tx, link)?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Keep a receipt watermark even when the last operation of a pull was withheld.
@@ -445,6 +459,20 @@ fn bind(tx: &Transaction<'_>, graph: NodeId, server: &str, account: &str, migrat
     }
     tx.execute("INSERT INTO sync_links(graph,server,account) VALUES(?1,?2,?3)", params![graph, server, account])?;
     Ok(tx.last_insert_rowid())
+}
+
+fn forget_receipts(tx: &Transaction<'_>, link: i64) -> Result<()> {
+    tx.execute("DELETE FROM sync_acks WHERE link=?1", [link])?;
+    tx.execute("DELETE FROM sync_refusals WHERE link=?1", [link])?;
+    tx.execute("UPDATE sync_links SET cursor=0 WHERE link=?1", [link])?;
+    tx.execute("DELETE FROM sync_state WHERE key='blob_wait/'||?1", [link])?;
+    // Invalidate live WAL readers even when the head rolled back under the same generation.
+    tx.execute(
+        "INSERT INTO sync_state VALUES('outbox/'||?1,'1')
+                ON CONFLICT(key) DO UPDATE SET value=value+1",
+        [link],
+    )?;
+    Ok(())
 }
 
 fn outbox(db: &Connection, link: i64, after: i64, through: i64, limit: usize) -> Result<(Vec<Envelope>, i64)> {

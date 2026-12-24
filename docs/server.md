@@ -127,7 +127,8 @@ The sync service returns the authenticated account and the log's generation in
 `kastalia-encryption: sealed` for an encrypted graph. A copied or restored `relay.db` takes a new
 generation. The replica checks
 them before using its cursor. If the database identity changes or the receipt log
-moves backwards on the same graph and account, the replica clears that link's
+moves backwards on the same graph and account, or gave the number of the last operation
+the replica received to another one, the replica clears that link's
 receipts and refusals, reads from zero and offers any missing originals. Other
 links keep their progress. Conflicting operation identities still stop the affected
 link. Peer and agent names are display labels only.
