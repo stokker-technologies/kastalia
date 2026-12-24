@@ -20,7 +20,7 @@
 use std::path::Path;
 
 // Third Party Imports
-use kastalia_protocol::export::place;
+use kastalia_protocol::export::Writer;
 use kastalia_protocol::graph::v1 as pb;
 use kastalia_protocol::graph::v1::export_pages_response::Part;
 use kastalia_protocol::graph::v1::graph_service_client::GraphServiceClient;
@@ -338,13 +338,14 @@ impl Client {
 
     /// Exports pages to `target` as the app's Export dialog does, replacing files already there.
     /// A PDF, or one page as Markdown, is written to `target` itself, with the files it links to
-    /// in `assets` beside it; several pages as Markdown make `target` a folder. The summary says
-    /// which, and what did not print as it shows in the app.
+    /// in `assets` beside it; several pages as Markdown, or a website, make `target` a folder. A
+    /// website holds only the pages the graph makes public, and deletes the files an earlier one left
+    /// in `target`. The summary says which, and what does not show as it does in the app.
     pub async fn export(&mut self, request: pb::ExportPagesRequest, target: impl AsRef<Path>) -> Result<pb::ExportSummary> {
         let mut parts = self.service.export_pages(request).await?.into_inner();
         let mut summary: Option<pb::ExportSummary> = None;
         let mut file: Option<(String, Vec<u8>)> = None;
-        let mut first = true;
+        let mut writer: Option<Writer> = None;
         loop {
             let part = parts.message().await?.map(|message| message.part);
             // A File Is Complete Once the Next One Starts or the Export Ends.
@@ -352,8 +353,7 @@ impl Client {
                 && let Some((path, bytes)) = file.take()
             {
                 let folder = summary.as_ref().is_some_and(|summary| summary.folder);
-                place(target.as_ref(), folder, first, &path, &bytes)?;
-                first = false;
+                writer.get_or_insert_with(|| Writer::new(target.as_ref(), folder)).write(&path, &bytes)?;
             }
             match part {
                 None => break,
@@ -364,7 +364,9 @@ impl Client {
                 Some(None) => {}
             }
         }
-        summary.ok_or_else(|| Error::Invalid("the server sent an export without its summary".into()))
+        let summary = summary.ok_or_else(|| Error::Invalid("the server sent an export without its summary".into()))?;
+        writer.map_or(Ok(()), Writer::finish)?;
+        Ok(summary)
     }
 
     // --- Changes ---

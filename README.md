@@ -217,7 +217,7 @@ graphs and Obsidian vaults import too, and Markdown export takes you back out.
 | App | Native, GPU-drawn Rust | [Electron](https://github.com/logseq/logseq/blob/master/resources/package.json) |
 | Math | Typst | [KaTeX](https://github.com/logseq/logseq/blob/master/package.json) |
 | Whiteboard | Built in | [Removed](https://github.com/logseq/docs/blob/master/db-version-changes.md) |
-| Page export | PDF, PDF/A-2b, Markdown | [Text, OPML, HTML, PNG](https://github.com/logseq/docs/blob/master/pages/Export.md) |
+| Page export | PDF, PDF/A-2b, Markdown, website (HTML) | [Text, OPML, HTML, PNG](https://github.com/logseq/docs/blob/master/pages/Export.md) |
 | Agents (MCP) | Ask first, visible cursor, own undo; full block trees, properties and tasks | [Shared undo; nested blocks and property edits to do](https://github.com/logseq/docs/blob/master/db-version.md#mcp-server) |
 | Encrypted sync | Free, self-hosted | [Paid, or self-hosted](https://github.com/logseq/docs/blob/master/db-version.md#sync) |
 | Web and mobile | Not yet | [Yes](https://github.com/logseq/logseq#-database-version) |

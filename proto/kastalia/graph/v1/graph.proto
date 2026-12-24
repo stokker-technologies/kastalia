@@ -69,9 +69,9 @@ service GraphService {
   // Reads an attached file's bytes.
   rpc ReadFile(ReadFileRequest) returns (ReadFileResponse);
 
-  // Exports pages to PDF, PDF/A-2b or Markdown, as the app's Export dialog does. The first response
-  // is the summary; then each file follows as its name and its bytes, in order. A server that keeps
-  // the graph encrypted cannot read it and refuses.
+  // Exports pages to PDF, PDF/A-2b, Markdown or a website, as the app's Export dialog does. The first
+  // response is the summary; then each file follows as its name and its bytes, in order. A server that
+  // keeps the graph encrypted cannot read it and refuses.
   rpc ExportPages(ExportPagesRequest) returns (stream ExportPagesResponse);
 
   // Lists change-log entries after a sequence number.
@@ -405,12 +405,15 @@ message ReadFileResponse {
 
 // Asks for pages as files.
 message ExportPagesRequest {
-  // The pages' ids; none exports every page, journals included.
+  // The pages' ids; none exports every page, journals included. A website leaves out the pages that
+  // are not public.
   repeated string pages = 1;
   // Also export the pages filed under each of them.
   bool child_pages = 2;
   // The kind of files to write; PDF when unspecified.
   ExportFormat format = 3;
+  // What a website is called; the name of the graph's folder when empty.
+  string title = 4;
 }
 
 // One part of an export.
@@ -1010,6 +1013,8 @@ enum ExportFormat {
   // Markdown for Logseq, Obsidian and other apps, with attached files: one page as a document,
   // several as a folder.
   EXPORT_FORMAT_MARKDOWN = 3;
+  // A website: a folder of HTML files with the pages the graph makes public, for any web host.
+  EXPORT_FORMAT_WEBSITE = 4;
 }
 
 // What a change did.

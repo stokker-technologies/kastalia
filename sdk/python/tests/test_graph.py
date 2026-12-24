@@ -380,3 +380,20 @@ def test_pages_export(graph: kastalia.Graph, tmp_path: Path) -> None:
     assert (tmp_path / "all" / "pages" / "Ideas.md").is_file()
     with pytest.raises(kastalia.NotFoundError):
         graph.export(tmp_path / "missing.pdf", "Troy")
+
+
+def test_a_website_holds_only_public_pages(graph: kastalia.Graph, tmp_path: Path) -> None:
+    plans = graph.create_page("Plans", "Sail home")
+    ideas = graph.create_page("Ideas", "A wooden horse")
+    site = tmp_path / "site"
+    plans.properties["public"] = True
+    ideas.properties["public"] = True
+    graph.export(site, format="website", title="Voyage")
+    assert "Voyage" in (site / "index.html").read_text(encoding="utf-8")
+    assert (site / "ideas.html").is_file()
+    (site / "CNAME").write_text("example.org")
+    ideas.properties["public"] = False
+    graph.export(site, format="website")
+    assert (site / "plans.html").is_file() and (site / "CNAME").is_file()
+    assert not (site / "ideas.html").exists(), "a page made private is deleted from the folder"
+    assert "wooden" not in (site / "search.js").read_text(encoding="utf-8")

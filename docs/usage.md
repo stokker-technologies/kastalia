@@ -44,13 +44,28 @@ block explicitly. Code, raw text and math get just the time.
 Import a Logseq DB graph from File > Import > Logseq DB Graph, and a Logseq file graph, an Obsidian
 vault or any folder of Markdown notes from File > Import > Markdown Folder. File > Export writes pages
 as PDF or Markdown, and Graph as Markdown writes the whole graph as a folder Logseq and Obsidian
-open. File > New Graph, Open Graph and Manage Graphs add, open and forget graphs. Use Publish in Graphs to link a graph to another server.
+open. Public Pages as Website writes a [website](#websites). File > New Graph, Open Graph and Manage Graphs add, open and forget graphs. Use Publish in Graphs to link a graph to another server.
 Each account's token stays in the system keychain.
 
 Click the arrow beside a bullet to collapse or expand its children, and click a link to
 open its page; `Shift`-click opens it in the right sidebar. Type a title in the sidebar
 finder and press `Enter` to open or create that page. Add a page property as `key: value`
 under its title, and star a page to pin it to Favorites.
+
+## Websites
+
+File > Export > Public Pages as Website writes a folder of HTML files with an index, search and links
+between pages. Put the folder on any web host, or open `index.html` from disk.
+
+Only public pages are in it, and every graph starts with all pages private. Public on Website in a
+page's menu makes one page public. Settings > Graphs > Pages on Websites makes every page of the open
+graph public, journals included, and the same menu then keeps single pages private. A page stores its
+own choice as the attribute `public`.
+
+Nothing of a private page is written: links to it are plain text with the words typed, references to
+its blocks read Private Block, and embeds of it are left out. Query blocks are left out too. Exporting
+to the same folder again removes pages that are no longer public, but a copy on a web host stays until
+you replace it there.
 
 ## Graph View
 

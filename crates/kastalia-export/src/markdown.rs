@@ -77,10 +77,10 @@ pub struct Bundle {
 
 /// The attached files a bundle links to, each under a unique name in the assets folder.
 #[derive(Default)]
-struct Assets {
+pub(crate) struct Assets {
     by_hash: HashMap<String, String>,
     taken: HashSet<String>,
-    out: Vec<(PathBuf, String)>,
+    pub(crate) out: Vec<(PathBuf, String)>,
 }
 
 /* === Implementations === */
@@ -111,7 +111,7 @@ impl Bundle {
 
 impl Assets {
     /// The path, from the assets folder's parent, that a link to `hash` named `name` uses.
-    fn link(&mut self, hash: &str, name: &str) -> String {
+    pub(crate) fn link(&mut self, hash: &str, name: &str) -> String {
         if let Some(found) = self.by_hash.get(hash) {
             return format!("{ASSETS}/{found}");
         }

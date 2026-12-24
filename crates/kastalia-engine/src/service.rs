@@ -688,7 +688,9 @@ fn export_request(request: &pb::ExportPagesRequest) -> crate::Result<crate::expo
             pb::ExportFormat::Unspecified | pb::ExportFormat::Pdf => Format::Pdf,
             pb::ExportFormat::PdfA => Format::PdfA,
             pb::ExportFormat::Markdown => Format::Markdown,
+            pb::ExportFormat::Website => Format::Website,
         },
+        title: request.title.clone(),
     })
 }
 

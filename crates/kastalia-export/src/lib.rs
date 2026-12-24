@@ -22,6 +22,7 @@ pub mod document;
 pub mod error;
 pub mod markdown;
 pub mod template;
+pub mod website;
 pub mod worker;
 
 /* === Re-Exports === */

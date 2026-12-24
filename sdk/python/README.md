@@ -87,6 +87,7 @@ Whoever has it can read that graph, so give a job a graph of its own.
 | `graph.export("Plans.pdf", "Plans")` | A page and the pages filed under it, as one PDF |
 | `graph.export("notes")` | The whole graph as a folder of Markdown files |
 | `graph.export("notes.pdf", format="pdf-a")` | The whole graph as PDF/A, for archiving |
+| `graph.export("site", format="website", title="Notes")` | The public pages as a folder of HTML files, for any web host |
 
 ## Read and Edit
 

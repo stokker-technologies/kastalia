@@ -38,10 +38,10 @@ use crate::export::Format;
 use crate::math::Math;
 use crate::menu::{
     About, AddServer, CheckForUpdates, ConnectToServer, DecreaseTextSize, ExportGraphMarkdown, ExportMarkdown, ExportPdf, ExportPdfA,
-    FocusSearch, GoBack, GoForward, GoGraph, GoJournals, GoPages, GoProperties, GoTags, GoTasks, ImportLogseq, ImportMarkdown,
-    IncreaseTextSize, ManageGraphs, Menus, NewGraph, NextTheme, OpenGraph, OpenSettings, PublishGraph, Quit, RenameGraph, ResetTextSize,
-    RestoreBackup, ShowAgentEdits, ShowBackups, ShowOutline, ShowPagesPanel, ShowShortcuts, ThemeDark, ThemeLight, ThemeSystem,
-    ToggleFullScreen, ToggleRightSidebar, ToggleWideMode,
+    ExportWebsite, FocusSearch, GoBack, GoForward, GoGraph, GoJournals, GoPages, GoProperties, GoTags, GoTasks, ImportLogseq,
+    ImportMarkdown, IncreaseTextSize, ManageGraphs, Menus, NewGraph, NextTheme, OpenGraph, OpenSettings, PublishGraph, Quit, RenameGraph,
+    ResetTextSize, RestoreBackup, ShowAgentEdits, ShowBackups, ShowOutline, ShowPagesPanel, ShowShortcuts, ThemeDark, ThemeLight,
+    ThemeSystem, ToggleFullScreen, ToggleRightSidebar, ToggleWideMode,
 };
 use crate::settings::{self, Choice, Panel, Settings};
 use crate::slash::FileKind;
@@ -2337,6 +2337,7 @@ impl Render for Outliner {
                 this.export.pages = this.derived.pages(&this.workspace).iter().map(|row| row.id).collect();
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &ExportWebsite, window, cx| this.open_export(None, Format::Website, window, cx)))
             .on_action(cx.listener(|this, _: &NewGraph, window, cx| this.open_add_graph(AddMode::Create, window, cx)))
             .on_action(cx.listener(|this, _: &OpenGraph, window, cx| this.open_add_graph(AddMode::Open, window, cx)))
             .on_action(cx.listener(|this, _: &ConnectToServer, window, cx| this.open_add_graph(AddMode::Connect, window, cx)))

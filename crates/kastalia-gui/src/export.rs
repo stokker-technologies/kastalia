@@ -9,8 +9,8 @@
 
 // The Export dialog. A graph has no single document to print, so File > Export > Page as PDF… and the
 // page menu's Export as PDF… open it on the pages as their tree, then the journals, with the open page
-// and the pages filed under it ticked; ticking a page ticks its branch. It also picks the format, then
-// asks where to save. The export itself is `kastalia_engine::export`, the same call the command line,
+// and the pages filed under it ticked; ticking a page ticks its branch. As a website it lists the pages
+// that are public, all ticked. It also picks the format, then asks where to save. The export itself is `kastalia_engine::export`, the same call the command line,
 // the SDKs and agents make; the PDF's template is the Typst folder's `template.typ`.
 
 /* === Modules === */
@@ -36,8 +36,8 @@ use crate::components::{h_stack, icon, label, page_name, v_stack};
 use crate::derived::PageRow;
 use crate::system;
 use crate::theme::ui;
-use kastalia_domain::NodeId;
 use kastalia_domain::namespace::Hierarchy;
+use kastalia_domain::{NodeId, website};
 pub use kastalia_engine::export::Format;
 use kastalia_engine::export::{Request, branch};
 use kastalia_runtime::LOCAL;
@@ -61,7 +61,7 @@ struct Listed<'a> {
     shown: &'a str,
 }
 
-/// The Export PDF dialog's fields, kept by the outliner between frames.
+/// The Export dialog's fields, kept by the outliner between frames.
 pub struct ExportForm {
     pub search: Entity<InputState>,
 
@@ -96,14 +96,14 @@ impl ExportForm {
 
 impl Outliner {
     /// Opens the Export dialog on `page`, or on the shown page when `None`, as `format`, with that
-    /// page and the pages filed under it ticked.
+    /// page and the pages filed under it ticked, or every public page for a website.
     pub(crate) fn open_export(&mut self, page: Option<NodeId>, format: Format, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_text(window, cx);
         let focus = page.or_else(|| self.exported_page());
         let hierarchy = self.derived.hierarchy(&self.workspace);
-        self.export.pages = focus.map(|page| branch(&hierarchy, page).into_iter().collect()).unwrap_or_default();
         self.export.focus = focus;
         self.export.format = format;
+        self.tick_export_pages();
         self.export.busy = false;
         self.export.error = None;
         self.export.search.update(cx, |input, cx| input.set_value("", window, cx));
@@ -127,7 +127,9 @@ impl Outliner {
         self.export.search.update(cx, |input, cx| input.focus(window, cx));
         // The Open Page May Sit Far Down a Long Tree, So the List Starts at It.
         let pages = self.derived.pages(&self.workspace);
-        if let Some(index) = focus.and_then(|page| listed(&pages, &hierarchy, "").iter().position(|listed| listed.row.id == page)) {
+        if let Some(index) =
+            focus.and_then(|page| listed(&pages, &hierarchy, "", format == Format::Website).iter().position(|listed| listed.row.id == page))
+        {
             self.export.scroll.scroll_to_item(index.saturating_sub(2));
         }
     }
@@ -139,16 +141,33 @@ impl Outliner {
         }
     }
 
+    /// Ticks what an export in the chosen format starts from: a website's public pages, or the page the
+    /// dialog opened on with the pages filed under it.
+    fn tick_export_pages(&mut self) {
+        self.export.pages = match (self.export.format, self.export.focus) {
+            (Format::Website, _) => self.derived.pages(&self.workspace).iter().filter(|row| row.public).map(|row| row.id).collect(),
+            (_, Some(page)) => branch(&self.derived.hierarchy(&self.workspace), page).into_iter().collect(),
+            (_, None) => HashSet::new(),
+        };
+    }
+
     fn render_export(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let palette = self.palette;
         let outliner = cx.entity().downgrade();
         let query = self.export.search.read(cx).value().to_string();
         let pages = self.derived.pages(&self.workspace);
         let hierarchy = self.derived.hierarchy(&self.workspace);
-        let rows = listed(&pages, &hierarchy, &query);
+        let chosen_format = self.export.format;
+        let website = chosen_format == Format::Website;
+        let rows = listed(&pages, &hierarchy, &query, website);
+        let empty = match website && !pages.iter().any(|row| row.public) {
+            true => {
+                "No page is public yet. Choose Public on Website in a page's menu, or make the whole graph public in Settings > Graphs."
+            }
+            false => "No page matches.",
+        };
         let more = rows.len() > LISTED;
         let ticked: Vec<&PageRow> = pages.iter().filter(|row| self.export.pages.contains(&row.id)).collect();
-        let chosen_format = self.export.format;
         let section = |title: &'static str| div().pt_1().child(label(title, &palette));
         let list = v_stack()
             .id("export-pages")
@@ -159,7 +178,7 @@ impl Outliner {
             .border_1()
             .border_color(palette.rule)
             .rounded(px(3.))
-            .when(rows.is_empty(), |list| list.child(div().p_2().text_size(ui(13.)).text_color(palette.faint).child("No page matches.")))
+            .when(rows.is_empty(), |list| list.child(div().p_2().text_size(ui(13.)).text_color(palette.faint).child(empty)))
             .children(rows.into_iter().take(LISTED).map(|listed| {
                 let chosen = self.export.pages.contains(&listed.row.id);
                 let outliner = outliner.clone();
@@ -208,6 +227,12 @@ impl Outliner {
                             .update(cx, |this, cx| {
                                 let hierarchy = this.derived.hierarchy(&this.workspace);
                                 toggle(&mut this.export.pages, &hierarchy, id);
+                                if website {
+                                    let pages = this.derived.pages(&this.workspace);
+                                    pages.iter().filter(|row| !row.public).for_each(|row| {
+                                        this.export.pages.remove(&row.id);
+                                    });
+                                }
                                 this.export.error = None;
                                 cx.notify();
                             })
@@ -221,7 +246,9 @@ impl Outliner {
                 outliner
                     .update(cx, |this, cx| {
                         this.export.pages = match all {
-                            true => this.derived.pages(&this.workspace).iter().map(|row| row.id).collect(),
+                            true => {
+                                this.derived.pages(&this.workspace).iter().filter(|row| row.public || !website).map(|row| row.id).collect()
+                            }
                             false => HashSet::new(),
                         };
                         cx.notify();
@@ -234,13 +261,20 @@ impl Outliner {
             Button::new(id).label(text).small().outline().selected(chosen_format == target).on_click(move |_, _, cx| {
                 outliner
                     .update(cx, |this, cx| {
-                        this.export.format = target;
+                        let was_website = std::mem::replace(&mut this.export.format, target) == Format::Website;
+                        if was_website != (target == Format::Website) {
+                            this.tick_export_pages();
+                        }
                         cx.notify();
                     })
                     .ok();
             })
         };
         let summary = match ticked.as_slice() {
+            rows if website => {
+                let public = pages.iter().filter(|row| row.public).count();
+                format!("Exports {} of {public} public pages. {} pages are private and never exported.", rows.len(), pages.len() - public)
+            }
             [] if chosen_format == Format::Markdown => {
                 "Tick the pages to export. Ticking a page ticks the pages filed under it.".to_owned()
             }
@@ -284,12 +318,16 @@ impl Outliner {
                     .gap_2()
                     .child(format("export-pdf", "PDF", Format::Pdf))
                     .child(format("export-pdf-a", "PDF/A-2b", Format::PdfA))
-                    .child(format("export-markdown", "Markdown", Format::Markdown)),
+                    .child(format("export-markdown", "Markdown", Format::Markdown))
+                    .child(format("export-website", "Website", Format::Website)),
             )
             .child(div().text_size(ui(12.)).text_color(palette.faint).child(match chosen_format {
                 Format::Pdf => "For reading and printing.",
                 Format::PdfA => "For archiving: fonts embedded, colours fixed.",
                 Format::Markdown => "For Logseq, Obsidian and other Markdown apps, with attached files.",
+                Format::Website => {
+                    "A folder of HTML files for any web host. Exporting to it again removes pages that are no longer public."
+                }
             }))
             .when_some(self.export.error.clone(), |form, error| {
                 form.child(div().text_size(ui(13.)).text_color(palette.danger).child(error))
@@ -311,9 +349,15 @@ impl Outliner {
         let title = self.workspace.read(|graph| graph.short_title(named));
         let name = match (format, pages.len()) {
             (Format::Markdown, 2..) => format!("{} (Markdown)", file_stem(&self.graph_name)),
+            (Format::Website, _) => format!("{} (Website)", file_stem(&self.graph_name)),
             _ => file_name(&title, format),
         };
-        let request = Request { pages, child_pages: false, format };
+        let request = Request {
+            pages,
+            child_pages: false,
+            format,
+            title: self.graph_name.clone(),
+        };
         // A Driven App Has No One to Answer the Save Dialog, So `KASTALIA_DRIVER_SAVE` Names the File.
         #[cfg(feature = "driver")]
         if let Some(path) = std::env::var_os("KASTALIA_DRIVER_SAVE").map(PathBuf::from) {
@@ -358,6 +402,29 @@ impl Outliner {
         .detach();
     }
 
+    /// Whether websites may show `page`.
+    pub(crate) fn is_public(&self, page: NodeId) -> bool {
+        self.workspace.read(|graph| graph.is_public(page))
+    }
+
+    /// Shows `page` on websites or keeps it off them. The page only holds what differs from the
+    /// graph's default.
+    pub(crate) fn set_public(&mut self, page: NodeId, public: bool, cx: &mut Context<Self>) {
+        let by_default = self.workspace.read(|graph| graph.public_by_default());
+        let result = self.workspace.apply(website::set_public(page, (public != by_default).then_some(public)));
+        if self.report(result).is_some() {
+            self.inform(if public { "Public: exported websites show this page" } else { "Private: exported websites leave this page out" });
+        }
+        cx.notify();
+    }
+
+    /// Makes the open graph's pages public or private unless they say otherwise.
+    pub(crate) fn set_public_by_default(&mut self, public: bool, cx: &mut Context<Self>) {
+        let result = self.workspace.set_public_by_default(public);
+        self.report(result);
+        cx.notify();
+    }
+
     /// The page the dialog starts on: the open page, or today's journal on the journals stream.
     fn exported_page(&self) -> Option<NodeId> {
         match self.route {
@@ -381,23 +448,29 @@ impl Outliner {
 /* === Private Functions === */
 
 /// The dialog's page list. Without a query: the named pages as their tree, every branch open, then
-/// the journals. With one: every page whose full title holds it, ignoring case, flat.
-fn listed<'a>(pages: &'a [PageRow], hierarchy: &Hierarchy, query: &str) -> Vec<Listed<'a>> {
+/// the journals. With one: every page whose full title holds it, ignoring case, flat. With `public`,
+/// only public pages, each under the nearest public page above it.
+fn listed<'a>(pages: &'a [PageRow], hierarchy: &Hierarchy, query: &str, public: bool) -> Vec<Listed<'a>> {
+    let pages = pages.iter().filter(move |row| row.public || !public);
     let query = query.trim().to_lowercase();
     if !query.is_empty() {
         return pages
-            .iter()
             .filter(|row| row.title.to_lowercase().contains(&query))
             .map(|row| Listed { row, depth: 0, shown: &row.title })
             .collect();
     }
-    let by_id: std::collections::HashMap<NodeId, &PageRow> = pages.iter().map(|row| (row.id, row)).collect();
+    let by_id: std::collections::HashMap<NodeId, &PageRow> = pages.clone().map(|row| (row.id, row)).collect();
+    let mut above: Vec<usize> = Vec::new();
     let tree = hierarchy.rows(|_| true).into_iter().filter_map(|(page, depth)| {
+        while above.last().is_some_and(|last| *last >= depth) {
+            above.pop();
+        }
         let row = *by_id.get(&page)?;
-        let shown = if depth == 0 { &row.title } else { &row.short };
-        Some(Listed { row, depth, shown })
+        let shown = if above.is_empty() { &row.title } else { &row.short };
+        above.push(depth);
+        Some(Listed { row, depth: above.len() - 1, shown })
     });
-    let journals = pages.iter().filter(|row| row.journal).map(|row| Listed { row, depth: 0, shown: &row.title });
+    let journals = pages.filter(|row| row.journal).map(|row| Listed { row, depth: 0, shown: &row.title });
     tree.chain(journals).collect()
 }
 
@@ -425,6 +498,7 @@ fn file_name(title: &str, format: Format) -> String {
         Format::Pdf => format!("{stem}.pdf"),
         Format::PdfA => format!("{stem} (PDF-A).pdf"),
         Format::Markdown => format!("{stem}.md"),
+        Format::Website => stem,
     }
 }
 
@@ -486,12 +560,28 @@ mod tests {
     fn the_page_list_is_the_tree_then_journals_and_a_query_lists_flat() {
         let (graph, rows, _) = tree();
         let hierarchy = graph.hierarchy();
-        let all = listed(&rows, &hierarchy, "");
+        let all = listed(&rows, &hierarchy, "", false);
         let shown: Vec<(&str, usize)> = all.iter().map(|listed| (listed.shown, listed.depth)).collect();
         assert_eq!(shown, [("Projects", 0), ("Acme", 1), ("Q1", 2), ("Beta", 1), ("Rust", 0), ("Dec 13th, 2026", 0)]);
-        let found = listed(&rows, &hierarchy, " acme ");
+        let found = listed(&rows, &hierarchy, " acme ", false);
         assert_eq!(found.iter().map(|listed| listed.shown).collect::<Vec<_>>(), ["Projects/Acme", "Projects/Acme/Q1"]);
-        assert!(listed(&rows, &hierarchy, "nothing").is_empty());
+        assert!(listed(&rows, &hierarchy, "nothing", false).is_empty());
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_website_lists_public_pages_under_the_nearest_public_one() {
+        let (graph, mut rows, [projects, _, q1, beta, _]) = tree();
+        let hierarchy = graph.hierarchy();
+        for row in &mut rows {
+            row.public = [projects, q1, beta].contains(&row.id);
+        }
+        let shown = |rows: &[PageRow]| -> Vec<(String, usize)> {
+            listed(rows, &hierarchy, "", true).iter().map(|listed| (listed.shown.to_owned(), listed.depth)).collect()
+        };
+        assert_eq!(shown(&rows), [("Projects".to_owned(), 0), ("Q1".to_owned(), 1), ("Beta".to_owned(), 1)]);
+        rows.iter_mut().filter(|row| row.id == projects).for_each(|row| row.public = false);
+        assert_eq!(shown(&rows), [("Projects/Acme/Q1".to_owned(), 0), ("Projects/Beta".to_owned(), 0)]);
+        assert!(listed(&rows, &hierarchy, "acme", true).iter().all(|listed| listed.row.id == q1));
     }
 
     #[::core::prelude::v1::test]

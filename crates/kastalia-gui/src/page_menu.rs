@@ -160,6 +160,8 @@ pub(crate) fn page_items(menu: PopupMenu, page: NodeId, outliner: &WeakEntity<Ou
     let journal = outliner
         .upgrade()
         .is_none_or(|entity| entity.read(cx).workspace.read(|graph| graph.node(page).is_none_or(|node| node.journal.is_some())));
+    let is_public = outliner.upgrade().is_some_and(|entity| entity.read(cx).is_public(page));
+    let public = outliner.clone();
     let commands = outliner.upgrade().map(|entity| entity.read(cx).plugins.page_commands()).unwrap_or_default();
     let plugins = outliner.clone();
     let menu = menu
@@ -185,6 +187,9 @@ pub(crate) fn page_items(menu: PopupMenu, page: NodeId, outliner: &WeakEntity<Ou
         }))
         .item(PopupMenuItem::new("Document Layout").checked(document).on_click(move |_, _, cx| {
             layout.update(cx, |this, cx| this.toggle_document(page, cx)).ok();
+        }))
+        .item(PopupMenuItem::new("Public on Website").checked(is_public).on_click(move |_, _, cx| {
+            public.update(cx, |this, cx| this.set_public(page, !is_public, cx)).ok();
         }))
         .item(PopupMenuItem::new("Page Settings…").on_click(move |_, window, cx| {
             settings.update(cx, |this, cx| this.open_page_settings(page, crate::page_settings::Section::General, None, window, cx)).ok();

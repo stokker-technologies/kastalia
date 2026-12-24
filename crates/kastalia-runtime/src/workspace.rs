@@ -37,6 +37,7 @@ use kastalia_domain::namespace;
 use kastalia_domain::plugin;
 use kastalia_domain::query;
 use kastalia_domain::task::Day;
+use kastalia_domain::website;
 use kastalia_domain::{
     ArrangePages, AttachFile, CreatePage, DetachFile, Edit, File, FileId, Graph, Index, Kind, Metadata, NodeId, Op, PageParent, PageTitle,
     Query, RenamePage, SetProperty, Stamp, invert,
@@ -460,6 +461,13 @@ impl Workspace {
         self.save_pending()?;
         let patch = self.read(|graph| key.patch(graph, self.store.graph_id(), value))?;
         self.commit(LOCAL, "set_plugin_setting", &patch.ops, HistoryPolicy::Setting)
+    }
+
+    /// Makes the graph's pages public or private unless they say otherwise, as one undoable step.
+    pub fn set_public_by_default(&mut self, public: bool) -> Result<()> {
+        self.save_pending()?;
+        let patch = self.read(|graph| website::set_public_by_default(graph, self.store.graph_id(), public))?;
+        self.commit(LOCAL, "set_public_by_default", &patch.ops, HistoryPolicy::Setting)
     }
 
     fn commit(&mut self, principal: &str, name: &str, ops: &[Op], policy: HistoryPolicy) -> Result<()> {

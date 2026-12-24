@@ -94,15 +94,9 @@ impl SettingKey {
         if value.as_deref().is_some_and(|s| !valid_value(s)) {
             return Err(Error::PluginProperty("invalid setting value"));
         }
-        let owner = NodeId::project(graph_id);
-        let mut ops = Vec::new();
-        match graph.node(owner).or_else(|| graph.tombstone(owner)) {
-            Some(node) if node.kind != Kind::Page => return Err(Error::PluginProperty("invalid settings carrier")),
-            None => ops.push(Op::Create(CreateNode::project(graph_id))),
-            _ => {}
-        }
+        let mut ops = carrier(graph, graph_id)?;
         ops.push(Op::Value(SetValue {
-            node: owner,
+            node: NodeId::project(graph_id),
             key: self.0.clone(),
             value: value.map(|value| Property { kind: PropertyKind::Text, value }),
         }));
@@ -198,6 +192,16 @@ impl<'a> Scope<'a> {
 /// Reserve the base key and every member, even malformed or legacy entries.
 pub fn reserved(key: &str) -> bool {
     key.split_once('/').map_or(key, |(base, _)| base).trim().eq_ignore_ascii_case("plugin")
+}
+
+/// What creates the hidden project page that holds a graph's settings, or nothing when it exists.
+pub(crate) fn carrier(graph: &Graph, graph_id: NodeId) -> Result<Vec<Op>, Error> {
+    let owner = NodeId::project(graph_id);
+    match graph.node(owner).or_else(|| graph.tombstone(owner)) {
+        Some(node) if node.kind != Kind::Page => Err(Error::PluginProperty("invalid settings carrier")),
+        Some(_) => Ok(Vec::new()),
+        None => Ok(vec![Op::Create(CreateNode::project(graph_id))]),
+    }
 }
 
 /* === Private Functions === */

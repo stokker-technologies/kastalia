@@ -60,7 +60,11 @@ FORMATS = {
     "pdf": pb.EXPORT_FORMAT_PDF,
     "pdf-a": pb.EXPORT_FORMAT_PDF_A,
     "markdown": pb.EXPORT_FORMAT_MARKDOWN,
+    "website": pb.EXPORT_FORMAT_WEBSITE,
 }
+
+WEBSITE_FILES = "website-files.txt"
+"""The file of an exported website that names its others, one on each line."""
 
 STATUSES = {
     "todo": pb.TASK_STATUS_TODO,
@@ -260,8 +264,9 @@ class Graph:
         self,
         target: str | os.PathLike[str],
         *pages: str | Identified,
-        format: Literal["pdf", "pdf-a", "markdown"] | None = None,
+        format: Literal["pdf", "pdf-a", "markdown", "website"] | None = None,
         child_pages: bool = True,
+        title: str | None = None,
     ) -> list[str]:
         """Export ``pages``, given as pages or titles, as the app does; the whole graph without any.
 
@@ -270,16 +275,24 @@ class Graph:
         ``assets`` beside it; several pages as Markdown make ``target`` a folder. Files already there are
         replaced. The pages filed under each page come along unless ``child_pages`` is false.
 
-        Returns what did not print as it shows in the app, as sentences.
+        ``format="website"`` makes ``target`` a folder of HTML files for any web host, called ``title``
+        or else after the graph's folder. It holds only the pages the graph makes public, and deletes
+        the files an earlier website left there.
+
+        Returns what does not show as it does in the app, as sentences.
         """
         path = Path(target)
         kind = format or ("pdf" if path.suffix.lower() == ".pdf" else "markdown")
         request = pb.ExportPagesRequest(
-            pages=[self._exported(page) for page in pages], child_pages=child_pages, format=FORMATS[kind]
+            pages=[self._exported(page) for page in pages],
+            child_pages=child_pages,
+            format=FORMATS[kind],
+            title=title or "",
         )
         stream = self._stub.ExportPages(request, metadata=self._metadata)
         summary, name, data = pb.ExportSummary(), None, bytearray()
-        first = True
+        earlier = _website_files(path) if kind == "website" else []
+        written: set[str] = set()
         try:
             for message in stream:
                 match message.WhichOneof("part"):
@@ -287,8 +300,8 @@ class Graph:
                         summary = message.summary
                     case "file":
                         if name is not None:
-                            _place(path, summary.folder, first, name, data)
-                            first = False
+                            _place(path, summary.folder, not written, name, data)
+                            written.add(name.lower())
                         name, data = message.file, bytearray()
                     case "data":
                         data += message.data
@@ -297,7 +310,9 @@ class Graph:
         finally:
             stream.cancel()
         if name is not None:
-            _place(path, summary.folder, first, name, data)
+            _place(path, summary.folder, not written, name, data)
+            written.add(name.lower())
+        _clear(path, [name for name in earlier if name.lower() not in written])
         return list(summary.problems)
 
     def _exported(self, page: str | Identified) -> str:
@@ -415,10 +430,36 @@ def _query(
 
 def _place(target: Path, folder: bool, first: bool, name: str, data: bytes | bytearray) -> None:
     """Write one exported file: the document at ``target``, what it links to beside it, or a folder's file."""
-    windows = PureWindowsPath(name)
     # A Server Names These Files, So One That Would Land Outside the Export Is Refused.
-    if not name or PurePosixPath(name).is_absolute() or windows.drive or windows.root or ".." in windows.parts:
+    if not _is_inside(name):
         raise Error(f"the export names a file outside its folder: {name}")
     file = target / name if folder else target if first else target.parent / name
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_bytes(data)
+
+
+def _is_inside(name: str) -> bool:
+    """Whether ``name`` stays inside the folder it is joined to, on every system."""
+    windows = PureWindowsPath(name)
+    return bool(name) and not (
+        PurePosixPath(name).is_absolute() or windows.drive or windows.root or ".." in windows.parts
+    )
+
+
+def _website_files(folder: Path) -> list[str]:
+    """The files of a website exported to ``folder`` before."""
+    try:
+        return (folder / WEBSITE_FILES).read_text("utf-8").splitlines()
+    except FileNotFoundError:
+        return []
+
+
+def _clear(folder: Path, names: list[str]) -> None:
+    """Delete the files called ``names`` in ``folder``, and the folders that leaves empty."""
+    for name in filter(_is_inside, names):
+        file = folder / name
+        file.unlink(missing_ok=True)
+        for above in file.parents:
+            if above == folder or not above.is_dir() or any(above.iterdir()):
+                break
+            above.rmdir()

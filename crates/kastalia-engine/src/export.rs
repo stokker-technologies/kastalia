@@ -7,13 +7,17 @@
  * ***
  */
 
-//! Exporting pages to PDF, PDF/A-2b or Markdown, the one way the app's window, the command line, the
-//! SDKs and agents all do it. An [`Exporter`] belongs to a [`Host`]; it reads the graph through the
+//! Exporting pages to PDF, PDF/A-2b, Markdown or a website, the one way the app's window, the command
+//! line, the SDKs and agents all do it. An [`Exporter`] belongs to a [`Host`]; it reads the graph through the
 //! host's queue in short jobs and does the slow work, drawing diagrams, checking snippets and
 //! typesetting, on the caller's thread, so the graph's owner never waits for it.
 //!
-//! D2 and Typst never run in the calling process: this program's own executable is started again as
-//! their worker, so its `main` calls [`worker`] before anything else.
+//! D2 and Typst code never run in the calling process: this program's own executable is started again
+//! as their worker, so its `main` calls [`worker`] before anything else. Only formulas without code are
+//! set in process, as the app does.
+//!
+//! A website holds the pages the graph makes public (see [`kastalia_domain::website`]), whoever asks
+//! for whichever pages.
 
 /* === Modules === */
 
@@ -22,7 +26,7 @@
 /* === Imports === */
 
 // Standard Library Imports
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -32,9 +36,11 @@ use kastalia_blobs::BlobStore;
 use kastalia_diagram::Theme;
 use kastalia_domain::layout::EXPORT_TEMPLATE;
 use kastalia_domain::namespace::Hierarchy;
+use kastalia_export::website::{self, Figures, Picture};
 use kastalia_export::{Diagram, Diagrams, Prepared, Snippets, Standard, document, markdown};
 use kastalia_math::snippet::{Job, Request as Snippet};
-use kastalia_protocol::export::place;
+use kastalia_math::{Outline, Typesetter};
+use kastalia_protocol::export::{WEBSITE_FILES, Writer};
 use kastalia_typst::Project;
 
 // Local Imports
@@ -76,6 +82,9 @@ pub struct Request {
     pub child_pages: bool,
 
     pub format: Format,
+
+    /// What a website is called; the name of the graph's folder when empty.
+    pub title: String,
 }
 
 /// Exported pages, ready to write to disk or send to a caller.
@@ -89,7 +98,7 @@ pub struct Export {
 
     pub pages: usize,
 
-    /// What did not print as it shows in the app, as sentences.
+    /// What does not show as it does in the app, as sentences.
     pub problems: Vec<String>,
 
     files: Vec<(PathBuf, Content)>,
@@ -109,6 +118,9 @@ pub enum Format {
 
     /// Markdown that Logseq and Obsidian open, with attached files.
     Markdown,
+
+    /// A folder of HTML files with the public pages, for any web host.
+    Website,
 }
 
 /// One file's bytes, or the attached file to copy.
@@ -158,8 +170,9 @@ impl Exporter {
     /// Exports pages of the graph behind `host`, read as `principal`. Blocks its thread while the
     /// workers run, so call it off the UI thread and off the async threads.
     pub async fn export(&self, host: &Host, principal: &str, request: Request) -> Result<Export> {
-        let Request { pages, child_pages, format } = request;
-        let pages = read(host, principal, move |graph| chosen(graph, &pages, child_pages)).await??;
+        let Request { pages, child_pages, format, title: name } = request;
+        let public = format == Format::Website;
+        let (pages, private) = read(host, principal, move |graph| chosen(graph, &pages, child_pages, public)).await??;
         match format {
             Format::Pdf => self.pdf(host, principal, pages, Standard::Pdf).await,
             Format::PdfA => self.pdf(host, principal, pages, Standard::PdfA).await,
@@ -184,7 +197,68 @@ impl Exporter {
                 })
                 .await?
             }
+            Format::Website => self.website(host, principal, pages, private, name).await,
         }
+    }
+
+    /// Draws the figures, then writes the site from the graph. `private` of the pages asked for by
+    /// name are not public.
+    async fn website(&self, host: &Host, principal: &str, pages: Vec<(NodeId, usize)>, private: usize, name: String) -> Result<Export> {
+        let project = self.project(host, principal).await?;
+        let ids: Vec<NodeId> = pages.iter().map(|(page, _)| *page).collect();
+        let (diagrams, snippets, formulas) = read(host, principal, {
+            let ids = ids.clone();
+            move |graph| {
+                graph.model(|model| {
+                    let snippets = document::snippet_sources_of(model, &ids);
+                    (document::diagram_sources_of(model, &ids), snippets, website::formula_sources_of(model, &ids))
+                })
+            }
+        })
+        .await?;
+        let (diagrams, undrawn) = self.draw(&diagrams);
+        // The Sources Are Distinct, So Each One Missing Did Not Typeset.
+        let asked = snippets.len() + formulas.len();
+        let snippets = self.pictures(&project, snippets);
+        let formulas = outlines(formulas);
+        let unset = asked - snippets.len() - formulas.len();
+        let figures = Figures { diagrams, formulas, snippets };
+        let mut export = read(host, principal, move |graph| {
+            let folder = graph.path().and_then(|path| path.parent()?.file_name()).map(|name| name.to_string_lossy().into_owned());
+            let name = if name.trim().is_empty() { folder.unwrap_or_else(|| "Notes".to_owned()) } else { name };
+            let site = graph.model(|model| website::folder(model, &pages, &name, &figures)).map_err(failed)?;
+            let written = site.files.into_iter().map(|(path, bytes)| (path, Content::Bytes(bytes)));
+            let assets = site.assets.into_iter().map(|(path, hash)| (path, Content::Blob(hash)));
+            Ok::<_, Error>(Export {
+                folder: true,
+                title: title(graph, &ids),
+                pages: ids.len(),
+                problems: site.problems,
+                files: written.chain(assets).collect(),
+                blobs: graph.blob_store(),
+            })
+        })
+        .await??;
+        // Written Last, So It Only Names Files That Are There.
+        let list: String = export.files.iter().map(|(path, _)| slashed(path) + "\n").collect();
+        export.files.push((PathBuf::from(WEBSITE_FILES), Content::Bytes(list.into_bytes())));
+        let private = match private {
+            0 => None,
+            1 => Some("One page is not public and was left out.".to_owned()),
+            count => Some(format!("{count} pages are not public and were left out.")),
+        };
+        let undrawn = match undrawn {
+            0 => None,
+            1 => Some("One diagram could not be drawn and shows as its source.".to_owned()),
+            count => Some(format!("{count} diagrams could not be drawn and show as their source.")),
+        };
+        let unset = match unset {
+            0 => None,
+            1 => Some("One formula or Typst snippet does not typeset and shows as its source.".to_owned()),
+            count => Some(format!("{count} formulas or Typst snippets do not typeset and show as their source.")),
+        };
+        export.problems.splice(0..0, private.into_iter().chain(undrawn).chain(unset));
+        Ok(export)
     }
 
     /// Draws the diagrams and checks the snippets in the workers, then writes the document from the
@@ -315,10 +389,31 @@ impl Exporter {
                     scale: 1.,
                     ink: [0, 0, 0, 255],
                 };
-                let job = if project.files().is_empty() { Job::from(&request) } else { request.with_project(project) };
-                self.snippets.get(job).is_ok()
+                self.snippet(project, &request).is_ok()
             })
             .collect()
+    }
+
+    /// The Typst snippets among `sources` that typeset, as images for a website's two themes.
+    fn pictures(&self, project: &Project, sources: Vec<String>) -> HashMap<String, Picture> {
+        let picture = |source: &str| {
+            let [light, dark] = website::INKS.map(|ink| {
+                let request = Snippet {
+                    source: source.to_owned(),
+                    size: website::TEXT_SIZE,
+                    scale: website::SCALE,
+                    ink,
+                };
+                self.snippet(project, &request)
+            });
+            Picture::new(light.as_ref().as_ref().ok()?, dark.as_ref().as_ref().ok()?)
+        };
+        sources.into_iter().filter_map(|source| picture(&source).map(|picture| (source, picture))).collect()
+    }
+
+    /// Typesets a snippet with the graph's files in the sandbox.
+    fn snippet(&self, project: &Project, request: &Snippet) -> Arc<kastalia_math::Result<kastalia_math::snippet::Snippet>> {
+        self.snippets.get(if project.files().is_empty() { Job::from(request) } else { request.with_project(project) })
     }
 }
 
@@ -337,12 +432,12 @@ impl Export {
 
     /// Writes the export to `target`: the document itself, its attached files beside it, or a folder.
     pub fn write(self, target: &Path) -> Result<()> {
-        let folder = self.folder;
-        for (index, file) in self.into_files().enumerate() {
+        let mut writer = Writer::new(target, self.folder);
+        for file in self.into_files() {
             let (path, bytes) = file?;
-            place(target, folder, index == 0, &path, &bytes).map_err(|error| Error::Export(error.to_string()))?;
+            writer.write(&path, &bytes).map_err(failed)?;
         }
-        Ok(())
+        writer.finish().map_err(failed)
     }
 }
 
@@ -400,8 +495,19 @@ where
     }
 }
 
-/// The pages to export with their depths: the ones asked for, or all.
-fn chosen(graph: &mut Graph<'_>, pages: &[NodeId], child_pages: bool) -> Result<Vec<(NodeId, usize)>> {
+/// The formulas among `sources` that typeset, as SVG in the text's own colour.
+fn outlines(sources: Vec<String>) -> HashMap<String, Outline> {
+    if sources.is_empty() {
+        return HashMap::new();
+    }
+    let typesetter = Typesetter::new();
+    let outline = |source: String| typesetter.outline(&source, website::TEXT_SIZE).ok().map(|outline| (source, outline));
+    sources.into_iter().filter_map(outline).collect()
+}
+
+/// The pages to export with their depths: the ones asked for, or all. With `public`, only those the
+/// graph makes public, and how many of `pages` are not.
+fn chosen(graph: &mut Graph<'_>, pages: &[NodeId], child_pages: bool, public: bool) -> Result<(Vec<(NodeId, usize)>, usize)> {
     graph.refresh()?;
     graph.model(|model| {
         let hierarchy = model.hierarchy();
@@ -422,10 +528,19 @@ fn chosen(graph: &mut Graph<'_>, pages: &[NodeId], child_pages: bool) -> Result<
                 false => pages.iter().copied().collect(),
             }
         };
-        match ordered(&hierarchy, &journals, &picked) {
-            pages if pages.is_empty() => Err(Error::Export("the graph has no pages to export".into())),
-            pages => Ok(pages),
+        if picked.is_empty() {
+            return Err(Error::Export("the graph has no pages to export".into()));
         }
+        let shown: HashSet<NodeId> = picked.into_iter().filter(|page| !public || model.is_public(*page)).collect();
+        if shown.is_empty() {
+            return Err(Error::Export(
+                "none of these pages is public. Make pages public in the app, from a page's menu or for the whole graph in \
+                 Settings > Graphs."
+                    .into(),
+            ));
+        }
+        let private = pages.iter().collect::<HashSet<_>>().into_iter().filter(|page| !shown.contains(page)).count();
+        Ok((ordered(&hierarchy, &journals, &shown), private))
     })
 }
 

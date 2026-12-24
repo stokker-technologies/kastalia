@@ -7,9 +7,9 @@
  * ***
  */
 
-// `kastalia export`: writes a graph's pages as PDF, PDF/A or Markdown. A graph the app has open, or
-// `kastalia serve` serves, is exported by that server, so what was just typed is in it. Any other is
-// opened here to read, and exported the same way. A graph that syncs with a server catches up first,
+// `kastalia export`: writes a graph's pages as PDF, PDF/A, Markdown or a website. A graph the app has
+// open, or `kastalia serve` serves, is exported by that server, so what was just typed is in it. Any
+// other is opened here to read, and exported the same way. A graph that syncs with a server catches up first,
 // and one only on a server is downloaded, still encrypted, and opened here.
 
 /* === Imports === */
@@ -36,10 +36,14 @@ use kastalia_registry::{cache_dir, config_dir};
 /* === Constants === */
 
 /// What `--help` says; the one-line summary is the command's own.
-pub const ABOUT: &str = "Export a graph's pages as PDF, PDF/A or Markdown
+pub const ABOUT: &str = "Export a graph's pages as PDF, PDF/A, Markdown or a website
 
 Exports the whole graph unless --page names pages. Replaces files already at OUTPUT. PDFs use the
 graph's own export template, as in the app.
+
+A website is a folder of HTML files for any web host. It holds only the pages the graph makes public:
+in the app, Settings > Graphs says whether pages are public by default, and each page can differ.
+Exporting to the same folder again deletes the pages that are no longer public.
 
 GRAPH may be on a server this device is logged in to. It is downloaded encrypted, opened here and
 kept as a synced copy, unless --delete-copy is given. A graph with a copy here syncs first.
@@ -57,7 +61,7 @@ pub struct Arguments {
     /// The graph's name, folder or graph.db
     graph: PathBuf,
 
-    /// The file to write, or the folder when several pages export as Markdown
+    /// The file to write, or the folder when several pages export as Markdown or a website
     output: PathBuf,
 
     /// Export this page, by title or id, with the pages filed under it; repeat for more
@@ -71,6 +75,10 @@ pub struct Arguments {
     /// What to write; PDF when OUTPUT ends in .pdf, else Markdown
     #[arg(long, value_name = "FORMAT")]
     format: Option<Format>,
+
+    /// What the website is called; the graph's name when left out
+    #[arg(long, value_name = "TITLE")]
+    title: Option<String>,
 
     /// Find the graph on this server, by its name or address
     #[arg(long, value_name = "SERVER")]
@@ -108,6 +116,9 @@ enum Format {
 
     /// Markdown for Logseq, Obsidian and other apps, with attached files
     Markdown,
+
+    /// A website of the public pages, as HTML files for any web host
+    Website,
 }
 
 /* === Implementations === */
@@ -142,7 +153,7 @@ pub fn run(arguments: Arguments) -> Result<(), String> {
     let database = &source.target.path;
     let served = runtime.block_on(async {
         match Client::builder().connect_to_graph(database).await {
-            Ok(client) => through(client, &arguments, format).await,
+            Ok(client) => through(client, &source, &arguments, format).await,
             Err(error) => Err(error),
         }
     });
@@ -211,7 +222,7 @@ async fn locate(servers: &Servers, arguments: &Arguments) -> Result<Source, Stri
 }
 
 /// Has the server of an open graph export it.
-async fn through(mut client: Client, arguments: &Arguments, format: Format) -> kastalia::Result<ExportSummary> {
+async fn through(mut client: Client, source: &Source, arguments: &Arguments, format: Format) -> kastalia::Result<ExportSummary> {
     let mut pages = Vec::new();
     for named in &arguments.pages {
         let found = match client.page(named).await? {
@@ -224,11 +235,13 @@ async fn through(mut client: Client, arguments: &Arguments, format: Format) -> k
         Format::Pdf => ExportFormat::Pdf,
         Format::PdfA => ExportFormat::PdfA,
         Format::Markdown => ExportFormat::Markdown,
+        Format::Website => ExportFormat::Website,
     };
     let request = ExportPagesRequest {
         pages,
         child_pages: !arguments.no_child_pages,
         format: format.into(),
+        title: arguments.title.clone().unwrap_or_else(|| source.target.name.clone()),
     };
     client.export(request, &arguments.output).await
 }
@@ -271,7 +284,9 @@ fn here(
                 Format::Pdf => Kind::Pdf,
                 Format::PdfA => Kind::PdfA,
                 Format::Markdown => Kind::Markdown,
+                Format::Website => Kind::Website,
             },
+            title: arguments.title.clone().unwrap_or_else(|| source.target.name.clone()),
         };
         host.export(DEFAULT_PRINCIPAL, request).await.map_err(text)
     });

@@ -43,7 +43,7 @@ use kastalia_domain::edits::SetProperty;
 use kastalia_domain::graph::{FAVORITE, Property, PropertyKind};
 use kastalia_domain::layout::{self, BUILT_IN_TEMPLATE, COLLAPSE, COLLAPSED, EXPANDED, EXPORT_TEMPLATE};
 use kastalia_domain::namespace::PARENT;
-use kastalia_domain::{NodeId, metadata};
+use kastalia_domain::{NodeId, metadata, website};
 
 /* === Constants === */
 
@@ -734,7 +734,7 @@ fn layout_page(entity: &Entity<Outliner>) -> SettingPage {
     page("Layout").group(SettingGroup::new().item(document.item()).item(collapse.item()))
 }
 
-/// Export: the PDF template for this page, and a way to export it.
+/// Export: the PDF template for this page, whether websites show it, and a way to export it.
 fn export_page(entity: &Entity<Outliner>) -> SettingPage {
     let template = {
         let outliner = entity.downgrade();
@@ -780,7 +780,38 @@ fn export_page(entity: &Entity<Outliner>) -> SettingPage {
         })
         .description("Choose the pages under it and the PDF standard in the next step.")
     };
-    page("Export").group(SettingGroup::new().item(template.item()).item(export.item()))
+    let public = {
+        let outliner = entity.downgrade();
+        Row::new("Public on Website", move |_, cx| {
+            let Some(entity) = outliner.upgrade() else { return div().into_any_element() };
+            let this = entity.read(cx);
+            let (own, by_default) = this.workspace.read(|graph| {
+                let node = this.page_form.page.and_then(|page| graph.node(page));
+                (node.and_then(website::public), graph.public_by_default())
+            });
+            let default = if by_default { "Graph Default (Public)" } else { "Graph Default (Private)" };
+            let choices = [(default, None), ("Public", Some(true)), ("Private", Some(false))]
+                .map(|(label, choice)| {
+                    let outliner = outliner.clone();
+                    let pick: Pick = Rc::new(move |_, cx| {
+                        outliner
+                            .update(cx, |this, cx| {
+                                let Some(page) = this.page_form.page else { return };
+                                let result = this.workspace.apply(website::set_public(page, choice));
+                                this.report(result);
+                                cx.notify();
+                            })
+                            .ok();
+                    });
+                    (label.to_owned(), choice == own, pick)
+                })
+                .to_vec();
+            dropdown("page-public", choices).into_any_element()
+        })
+        .description("Whether a website exported from this graph shows the page. The graph's default is in Settings > Graphs.")
+        .keywords(["private", "publish", "html"])
+    };
+    page("Export").group(SettingGroup::new().item(template.item()).item(export.item()).item(public.item()))
 }
 
 /* === Tests === */

@@ -174,7 +174,7 @@ pub struct ExportArgs {
     /// Leave out the pages filed under them.
     #[serde(default)]
     pub without_child_pages: bool,
-    /// `pdf`, `pdf-a` or `markdown`; `pdf` when left out.
+    /// `pdf`, `pdf-a`, `markdown` or `website`; `pdf` when left out.
     #[serde(default)]
     pub format: Option<String>,
 }
@@ -389,11 +389,11 @@ pub struct Changed {
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct Exported {
-    /// The document, or the folder of Markdown files, on the computer this server runs on.
+    /// The document, or the folder of files, on the computer this server runs on.
     pub path: String,
     /// The exported page's title, or how many pages there are.
     pub title: String,
-    /// What did not print as it shows in the app.
+    /// What does not show as it does in the app.
     pub problems: Vec<String>,
 }
 
@@ -659,15 +659,17 @@ impl GraphTools {
         }))
     }
 
-    /// Exports pages as one PDF or PDF/A, or as Markdown, into a new temporary folder on the
-    /// computer this server runs on, and returns its path. Copy the result to where it should stay.
+    /// Exports pages as one PDF or PDF/A, as Markdown, or as a website of HTML files, into a new
+    /// temporary folder on the computer this server runs on, and returns its path. Copy the result to
+    /// where it should stay. A website holds only the pages the graph makes public.
     #[tool(annotations(read_only_hint = false, destructive_hint = false))]
     async fn export_pages(&self, Parameters(args): Parameters<ExportArgs>) -> Answer<Exported> {
         let (format, name) = match args.format.as_deref().unwrap_or("pdf") {
             "pdf" => (ExportFormat::Pdf, "export.pdf"),
             "pdf-a" => (ExportFormat::PdfA, "export.pdf"),
             "markdown" => (ExportFormat::Markdown, "export"),
-            other => return Err(format!("no export format is named {other:?}; use pdf, pdf-a or markdown")),
+            "website" => (ExportFormat::Website, "website"),
+            other => return Err(format!("no export format is named {other:?}; use pdf, pdf-a, markdown or website")),
         };
         let mut pages = Vec::with_capacity(args.pages.len());
         for page in &args.pages {
@@ -680,6 +682,7 @@ impl GraphTools {
             pages,
             child_pages: !args.without_child_pages,
             format: format.into(),
+            title: String::new(),
         };
         let summary = self.client()?.export(request, &path).await.map_err(fail)?;
         if format == ExportFormat::Markdown && !summary.folder {

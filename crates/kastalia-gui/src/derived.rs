@@ -55,6 +55,9 @@ pub struct PageRow {
     /// The title as it shows under its parent page, such as `Acme` for `Projects/Acme`.
     pub short: String,
     pub journal: bool,
+
+    /// Whether websites may show the page.
+    pub public: bool,
     pub blocks: usize,
     pub references: usize,
 
@@ -157,6 +160,7 @@ impl Derived {
                                     title: graph.page_title(id),
                                     short: graph.short_title(id),
                                     journal: node.journal.is_some(),
+                                    public: graph.is_public(id),
                                     blocks: graph.block_count(id),
                                     references: workspace.index().reference_count(id),
                                     tags: metadata::tags(node),

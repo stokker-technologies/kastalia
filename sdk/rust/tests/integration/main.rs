@@ -254,6 +254,7 @@ async fn pages_export_to_files() {
         pages: pages.iter().map(|page| page.to_string()).collect(),
         child_pages,
         format: ExportFormat::Markdown.into(),
+        ..ExportPagesRequest::default()
     };
 
     let alone = graph.export(request(&[&plans], false), out.path().join("Plans.md")).await.unwrap();
@@ -265,6 +266,14 @@ async fn pages_export_to_files() {
     let branch = graph.export(request(&[&plans], true), out.path().join("branch")).await.unwrap();
     assert!(all.folder && all.pages == 2 && branch.pages == 2);
     assert!(out.path().join("branch/pages/Plans/Crew.md").is_file());
+
+    let site = ExportPagesRequest {
+        format: ExportFormat::Website.into(),
+        ..request(&[], false)
+    };
+    let refused = graph.export(site, out.path().join("site")).await.unwrap_err();
+    assert!(refused.to_string().contains("public"), "every page starts private: {refused}");
+    assert!(!out.path().join("site").exists());
 
     let missing = "01890a5d-ac96-774b-bcce-b302099a8057".to_owned();
     let error = graph.export(request(&[&missing], false), out.path().join("missing.md")).await.unwrap_err();
