@@ -386,13 +386,13 @@ def test_a_website_holds_only_public_pages(graph: kastalia.Graph, tmp_path: Path
     plans = graph.create_page("Plans", "Sail home")
     ideas = graph.create_page("Ideas", "A wooden horse")
     site = tmp_path / "site"
-    plans["public"] = True
-    ideas["public"] = True
+    plans.properties["public"] = True
+    ideas.properties["public"] = True
     graph.export(site, format="website", title="Voyage")
     assert "Voyage" in (site / "index.html").read_text(encoding="utf-8")
     assert (site / "ideas.html").is_file()
     (site / "CNAME").write_text("example.org")
-    ideas["public"] = False
+    ideas.properties["public"] = False
     graph.export(site, format="website")
     assert (site / "plans.html").is_file() and (site / "CNAME").is_file()
     assert not (site / "ideas.html").exists(), "a page made private is deleted from the folder"
