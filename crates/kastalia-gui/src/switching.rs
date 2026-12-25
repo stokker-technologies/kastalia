@@ -279,7 +279,9 @@ mod tests {
         let broken = data.path().join("graphs").join("Broken");
         std::fs::create_dir_all(&broken).unwrap();
         std::fs::write(broken.join("graph.db"), "not a database, only text that is long enough to be read as one").unwrap();
-        outliner.update(cx, |this, _| this.registry.add("Broken", &broken.join("graph.db")).unwrap());
+        outliner.update(cx, |this, _| {
+            this.registry.add("Broken", &broken.join("graph.db")).unwrap();
+        });
         let opened = Rc::new(Cell::new(None));
         act(window, cx, |window, cx| {
             let seen = opened.clone();

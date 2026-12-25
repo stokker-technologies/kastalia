@@ -2365,7 +2365,6 @@ pub(crate) mod tests {
     // Explicit Imports: GPUI's Glob Would Shadow the Built-In Test Attribute the Harness Expands To.
     use super::{Caret, Outliner, Route, UndoEdit, Workspace, key};
     use crate::slash::FileKind;
-    use crate::switching::Doing;
     use gpui_kit::base::Root;
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::component::setting::SelectIndex;
