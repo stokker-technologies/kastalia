@@ -188,7 +188,7 @@ impl Outliner {
         self.peers.stop();
         self.media.update(cx, |player, cx| player.close(cx));
         // The Viewer's PDF and Highlights Belong to the Previous Graph.
-        self.pdf = Default::default();
+        self.reading = Default::default();
         let previous = std::mem::replace(&mut self.workspace, workspace);
         // The Name Comes First: the Service Reads the Graph's Agent Approvals by It.
         self.graph_name = name.to_owned();

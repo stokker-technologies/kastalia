@@ -38,7 +38,7 @@ use gpui_kit::*;
 use crate::app::{Caret, Outliner};
 use crate::components::{h_stack, v_stack};
 use crate::theme::{line_px, mono_family, text_px, ui};
-use kastalia_domain::markup::fence;
+use kastalia_domain::markup::{DIAGRAM, fence};
 
 /* === Constants === */
 
@@ -170,7 +170,7 @@ impl Outliner {
         if !action.secondary && self.query_suggest_key("enter", window, cx) {
             return;
         }
-        let diagram = self.coding.as_ref().is_some_and(|coding| coding.language == crate::fenced::D2);
+        let diagram = self.coding.as_ref().is_some_and(|coding| coding.language == DIAGRAM);
         let at_end = {
             let code = self.code.read(cx);
             let selected = code.selected_range();
@@ -322,7 +322,7 @@ impl Outliner {
     /// its lines.
     pub(crate) fn render_code_editor(&self, cx: &mut Context<Self>) -> AnyElement {
         let palette = self.palette;
-        let help = self.coding.as_ref().is_some_and(|coding| coding.language == crate::fenced::D2 && coding.help);
+        let help = self.coding.as_ref().is_some_and(|coding| coding.language == DIAGRAM && coding.help);
         let bar = self.render_code_bar(cx);
         let lines = self.code.read(cx).value().split('\n').count();
         let height = line_px(cx) * lines.max(MIN_LINES) as f32 + px(PADDING);

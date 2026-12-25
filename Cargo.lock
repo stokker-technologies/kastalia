@@ -7088,12 +7088,12 @@ dependencies = [
  "kastalia-domain",
  "kastalia-engine",
  "kastalia-import",
- "kastalia-math",
  "kastalia-mcp",
  "kastalia-registry",
  "kastalia-runtime",
  "kastalia-server",
  "kastalia-typst",
+ "kastalia-worker",
  "rpassword",
  "serde_json",
  "tempfile",
@@ -7132,6 +7132,7 @@ dependencies = [
  "d2-rs-language",
  "d2-rs-text",
  "d2-rs-wasm",
+ "kastalia-worker",
  "resvg 0.49.0",
  "serde",
  "serde_json",
@@ -7205,6 +7206,7 @@ dependencies = [
  "kastalia-ink",
  "kastalia-math",
  "kastalia-typst",
+ "kastalia-worker",
  "postcard",
  "serde",
  "serde_json",
@@ -7246,6 +7248,7 @@ dependencies = [
  "kastalia-typst",
  "kastalia-update",
  "kastalia-voice",
+ "kastalia-worker",
  "notify-rust",
  "regex",
  "robius-authentication",
@@ -7305,6 +7308,7 @@ dependencies = [
  "criterion",
  "kastalia-bibliography",
  "kastalia-typst",
+ "kastalia-worker",
  "postcard",
  "serde",
  "serde_json",
@@ -7626,6 +7630,7 @@ dependencies = [
  "candle-core",
  "candle-nn",
  "candle-transformers",
+ "kastalia-worker",
  "lru 0.19.2",
  "prost",
  "reqwest 0.12.28",
@@ -7638,6 +7643,13 @@ dependencies = [
  "tokenizers",
  "tracing",
  "unicode-normalization",
+]
+
+[[package]]
+name = "kastalia-worker"
+version = "0.1.11"
+dependencies = [
+ "thiserror 2.0.21",
 ]
 
 [[package]]

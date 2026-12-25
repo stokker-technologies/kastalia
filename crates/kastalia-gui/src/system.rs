@@ -24,10 +24,6 @@ use std::path::{Path, PathBuf};
 
 /* === Constants === */
 
-/// Keeps a program the app starts from opening a console window.
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
 /* === Macros === */
 
 /* === Type Aliases === */
@@ -107,10 +103,9 @@ pub fn print(text: &str) -> Result<(), String> {
     let failed = |_| "This computer has no printer to use.".to_owned();
     #[cfg(windows)]
     let mut command = {
-        use std::os::windows::process::CommandExt as _;
         let mut command = Command::new("powershell");
         command.args(["-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference = 'Stop'; $input | Out-Printer"]);
-        command.creation_flags(CREATE_NO_WINDOW);
+        kastalia_worker::hide_window(&mut command);
         command
     };
     #[cfg(not(windows))]

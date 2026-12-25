@@ -51,9 +51,10 @@ fn graph_with_files(directory: &Path) -> (PathBuf, Workspace, [String; 2]) {
     let mut workspace = Workspace::open(&path).unwrap();
     let page = workspace.page("Papers").unwrap();
     let block = workspace.read(|graph| graph.node(page).unwrap().children[0]);
-    let files = [("one.pdf".to_owned(), b"first".to_vec()), ("two.pdf".to_owned(), b"second".to_vec())];
-    workspace.place_files(block, None, &files).unwrap();
-    let hashes = files.map(|(_, bytes)| kastalia_blobs::hash(&bytes));
+    let files = [("one.pdf", &b"first"[..]), ("two.pdf", b"second")]
+        .map(|(name, bytes)| kastalia_runtime::store_bytes(workspace.blobs(), name, bytes).unwrap());
+    let hashes = files.clone().map(|file| file.hash);
+    workspace.place_stored(block, None, files.into()).unwrap();
     (path, workspace, hashes)
 }
 

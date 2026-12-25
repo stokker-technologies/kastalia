@@ -861,9 +861,8 @@ impl<'w> Graph<'w> {
     /// Adds `bytes` to a page or block as a file named `name`: at the end of a block's text when it takes
     /// files.
     pub fn attach(&mut self, node: NodeId, name: &str, bytes: &[u8]) -> Result<File> {
-        let (workspace, principal) = self.writer()?;
-        let id = workspace.add_file_as(principal, node, name, bytes)?;
-        self.file(node, id)
+        let file = kastalia_runtime::store_bytes(self.writer()?.0.blobs(), name, bytes)?;
+        self.attach_stored(node, file)
     }
 
     /// Like [`Graph::attach`], for a file whose bytes are in the store already.
@@ -871,12 +870,6 @@ impl<'w> Graph<'w> {
         let (workspace, principal) = self.writer()?;
         let id = workspace.add_stored_as(principal, node, file)?;
         self.file(node, id)
-    }
-
-    /// Attaches the file at `path` to a page or block, under its file name.
-    pub fn attach_path(&mut self, node: NodeId, path: impl AsRef<Path>) -> Result<File> {
-        let file = kastalia_runtime::store_path(self.blobs(), path.as_ref())?;
-        self.attach_stored(node, file)
     }
 
     /// Detaches a file from its page or block, taking it out of the text it is written in. Undo

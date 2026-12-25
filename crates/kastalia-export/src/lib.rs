@@ -939,6 +939,12 @@ mod tests {
     const SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"120\" height=\"60\" viewBox=\"0 0 120 60\"><rect x=\"4\" y=\"4\" width=\"50\" height=\"30\" fill=\"#0055AA\"/><path d=\"M54 19 L110 19\" stroke=\"#112233\"/></svg>";
 
     #[::core::prelude::v1::test]
+    fn a_written_drawing_reads_back_as_a_drawing_block() {
+        let fence = kastalia_ink::Drawing::new().fence();
+        assert!(matches!(kastalia_domain::markup::BlockType::of(&fence), kastalia_domain::markup::BlockType::Drawing(_)));
+    }
+
+    #[::core::prelude::v1::test]
     fn diagrams_export_as_vector_images_and_code_as_code_blocks() {
         let (graph, page) = fenced();
         assert_eq!(document::diagram_sources(&graph, page), vec!["a -> b".to_owned(), "broken".to_owned()]);

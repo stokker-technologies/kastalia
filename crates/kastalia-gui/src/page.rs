@@ -54,7 +54,7 @@ use crate::text::{self, Body, Hit, Rendered, Segment};
 use crate::theme::{LINE_HEIGHT, TEXT_SIZE, line_px, sans_family, serif_family, text_px, ui, zoom};
 use kastalia_domain::NodeId;
 use kastalia_domain::file_block::{self, InlineFile};
-use kastalia_domain::markup::{self, PrefixKind};
+use kastalia_domain::markup::{self, BlockType, PrefixKind};
 use kastalia_domain::metadata;
 
 /* === Constants === */
@@ -747,7 +747,7 @@ impl Outliner {
             Some((page, book, color)) => h_stack()
                 .items_start()
                 .w_full()
-                .child(div().flex_none().w(px(3.)).h(line_height).mr_2().rounded_sm().bg(crate::pdf_view::swatch(color)))
+                .child(div().flex_none().w(px(3.)).h(line_height).mr_2().rounded_sm().bg(crate::reader::swatch(color)))
                 .child(div().flex_1().min_w_0().child(text))
                 .child(
                     div()
@@ -1248,10 +1248,11 @@ pub(crate) enum AtRest {
 impl AtRest {
     /// Only ordinary text goes through inline typesetting.
     pub(crate) fn of(content: &str) -> Option<Self> {
-        Fenced::of(content)
-            .map(Self::Fenced)
-            .or_else(|| markup::embed(content).map(Self::Embed))
-            .or_else(|| markup::layout(content).map(|layout| Self::Layout((layout.kind, layout.tracks))))
+        match BlockType::of(content) {
+            BlockType::Embed(embed) => Some(Self::Embed(embed)),
+            BlockType::Layout(layout) => Some(Self::Layout((layout.kind, layout.tracks))),
+            kind => Fenced::of(kind).map(Self::Fenced),
+        }
     }
 }
 

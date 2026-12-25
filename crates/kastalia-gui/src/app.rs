@@ -327,8 +327,8 @@ pub struct Outliner {
     /// The diagram shown over the whole window, when one is.
     pub(crate) diagram_board: Option<crate::fenced::DiagramBoard>,
     pub(crate) image_board: Option<crate::image_board::ImageBoard>,
-    /// The PDF viewer beside the main column, when a PDF is open.
-    pub(crate) pdf: crate::pdf_view::PdfPane,
+    /// The PDF or book open beside the main column.
+    pub(crate) reading: crate::reader::ReaderPane,
 
     /// Open time logs, the Tasks view's filter, and the ticker that repaints running clocks.
     pub(crate) tasks: crate::tasks::Tasks,
@@ -624,7 +624,7 @@ impl Outliner {
             sketch: None,
             diagram_board: None,
             image_board: None,
-            pdf: Default::default(),
+            reading: Default::default(),
             tasks: crate::tasks::Tasks::default(),
             _ticker: Self::start_ticker(cx),
             board_fullscreen: false,
@@ -1058,8 +1058,7 @@ impl Outliner {
     /// focus, and a block's field is gone by then, since losing the focus ends the edit, so the command
     /// would reach nothing. A reader stays open and keeps the focus, as Find is its own there.
     fn leave_field_for_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let reading = self.pdf.view.as_ref().is_some_and(|view| view.read(cx).focus_handle().contains_focused(window, cx));
-        if !reading && !self.reading_epub(window, cx) {
+        if !self.reader_focused(window, cx) {
             window.focus(&self.focus, cx);
         }
     }
@@ -2165,11 +2164,10 @@ impl Render for Outliner {
             return self.render_reader(window, cx);
         }
         // The Focus Is Settled Once This Frame Is Drawn, so a Pane Closed in an Earlier One No Longer Counts.
-        let pane = self.pdf.view.is_some() || self.pdf.epub.is_some();
+        let pane = self.reading.open.is_some();
         self.pane_closed = std::mem::replace(&mut self.pane_shown, pane) && !pane;
         // While the Reader Has Focus, Block Selection and Vim Keys Stay With the Outline.
-        let reading = self.pdf.view.as_ref().is_some_and(|view| view.read(cx).focus_handle().contains_focused(window, cx))
-            || self.reading_epub(window, cx);
+        let reading = self.reader_focused(window, cx);
         let root = div();
         let root = self.selection_actions(root, cx);
         let root = self.format_actions(root, cx);
@@ -2201,9 +2199,9 @@ impl Render for Outliner {
             .key_context(context)
             .on_key_down(cx.listener(Self::sketch_key))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                this.resize_pdf(event, cx);
+                this.resize_reader(event, cx);
             }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.pdf.resizing = None))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.reading.resizing = None))
             .on_action(cx.listener(Self::on_indent))
             .on_action(cx.listener(Self::on_outdent))
             .on_action(cx.listener(Self::on_move_up))
@@ -2338,7 +2336,7 @@ impl Render for Outliner {
                     .min_h_0()
                     .child(self.render_sidebar(cx))
                     .child(self.render_main(window, cx))
-                    .children(self.render_pdf_pane(window, cx))
+                    .children(self.render_reader_pane(window, cx))
                     .when(self.settings.right_sidebar, |row| row.child(self.render_right(cx))),
             )
             .children(self.render_status())
@@ -2859,22 +2857,18 @@ pub(crate) mod tests {
             hash: name.into(),
             ..Default::default()
         };
-        for (name, close) in [("paper.pdf", "pdf-close"), ("book.epub", "epub-close")] {
+        for name in ["paper.pdf", "book.epub"] {
             act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.open(page, window, cx)));
             act(window, cx, |window, cx| {
-                outliner.update(cx, |this, cx| match name {
-                    "paper.pdf" => drop(this.open_pdf(page, file(name), window, cx)),
-                    _ => drop(this.open_epub(page, file(name), window, cx)),
-                })
+                outliner.update(cx, |this, cx| this.open_reader(page, file(name), window, cx));
             });
             // The Find Row Opens From Its Button and Closes From Its Own.
-            let part = |suffix: &str| gpui_kit::ElementId::from(gpui_kit::SharedString::from(close.replace("close", suffix)));
-            for (button, open) in [("find", true), ("find-close", false), ("find", true), ("find", false)] {
-                act(window, cx, |window, cx| window.click(part(button), cx));
-                act(window, cx, |window, _| assert_eq!(window.try_find(part("find-next")).is_some(), open, "{name} {button}"));
+            for (button, open) in [("reader-find", true), ("reader-find-close", false), ("reader-find", true), ("reader-find", false)] {
+                act(window, cx, |window, cx| window.click(button, cx));
+                act(window, cx, |window, _| assert_eq!(window.try_find("reader-find-next").is_some(), open, "{name} {button}"));
             }
-            act(window, cx, |window, cx| window.click(close, cx));
-            outliner.read_with(cx, |this, _| assert!(this.pdf.view.is_none() && this.pdf.epub.is_none(), "{name} closes"));
+            act(window, cx, |window, cx| window.click("reader-close", cx));
+            outliner.read_with(cx, |this, _| assert!(this.reading.open.is_none(), "{name} closes"));
             act(window, cx, |window, cx| window.press("alt-1", cx));
             outliner.read_with(cx, |this, _| assert_eq!(this.route, Route::Journals, "shortcuts work after closing {name}"));
         }
@@ -5054,7 +5048,8 @@ pub(crate) mod tests {
             // Without Children, a Split Makes the Next Block a Sibling.
             let child = this.workspace.read(|graph| graph.node(block).unwrap().children[0]);
             this.workspace.apply(kastalia_domain::DeleteBlock { block: child }).unwrap();
-            this.workspace.place_files(block, Some(4), &[("plan.pdf".into(), b"%PDF".to_vec())]).unwrap();
+            let file = kastalia_runtime::store_bytes(this.workspace.blobs(), "plan.pdf", b"%PDF").unwrap();
+            this.workspace.place_stored(block, Some(4), vec![file]).unwrap();
             this.workspace.read(|graph| file_block::file_of(graph.node(block).unwrap()).unwrap())
         });
         let call = InlineFile::new(file).markup();

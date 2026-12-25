@@ -33,6 +33,7 @@ kastalia-domain = { workspace = true }
 kastalia-ink = { workspace = true }
 kastalia-math = { workspace = true }
 kastalia-typst = { workspace = true }
+kastalia-worker = { workspace = true }
 
 # Git
 

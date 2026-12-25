@@ -61,6 +61,16 @@ pub enum Error {
 
 /* === Implementations === */
 
+impl From<kastalia_worker::Error> for Error {
+    fn from(error: kastalia_worker::Error) -> Self {
+        match error {
+            kastalia_worker::Error::Timeout => Self::Timeout,
+            kastalia_worker::Error::Stopped => Self::Stopped,
+            kastalia_worker::Error::Failed(message) => Self::Worker(message),
+        }
+    }
+}
+
 /* === Public Functions === */
 
 /* === Private Functions === */

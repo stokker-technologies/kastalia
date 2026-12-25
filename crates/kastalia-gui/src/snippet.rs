@@ -427,11 +427,7 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn child() {
-        use std::io::Write;
-        if std::env::var_os("KASTALIA_TYPST_CHILD").is_some() {
-            std::io::stdout().write_all(&[0]).unwrap();
-            std::process::exit(if kastalia_math::snippet::serve() == std::process::ExitCode::SUCCESS { 0 } else { 1 });
-        }
+        kastalia_worker::test_child(kastalia_math::snippet::serve);
     }
 
     #[::core::prelude::v1::test]

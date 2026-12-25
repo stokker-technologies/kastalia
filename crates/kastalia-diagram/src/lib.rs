@@ -34,9 +34,8 @@ pub use error::{Error, Result};
 
 // Standard Library Imports
 use std::collections::{BTreeMap, HashMap};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -213,37 +212,8 @@ impl Diagrams {
     }
 
     fn ask(&self, request: &Request) -> Result<String> {
-        let (program, args) = self.worker.split_first().ok_or_else(|| Error::Worker("no worker program".into()))?;
-        let mut command = Command::new(program);
-        command.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-        hide_window(&mut command);
-        let mut child = command.spawn().map_err(|error| Error::Worker(error.to_string()))?;
         let input = serde_json::to_vec(request).map_err(|error| Error::Worker(error.to_string()))?;
-        let mut stdin = child.stdin.take().ok_or_else(|| Error::Worker("no worker input".into()))?;
-        let mut stdout = child.stdout.take().ok_or_else(|| Error::Worker("no worker output".into()))?;
-        let writer = std::thread::spawn(move || stdin.write_all(&input));
-        let reader = std::thread::spawn(move || {
-            let mut output = Vec::new();
-            stdout.read_to_end(&mut output).map(|_| output)
-        });
-        let deadline = Instant::now() + TIME_LIMIT;
-        let status = loop {
-            if let Some(status) = child.try_wait().map_err(|error| Error::Worker(error.to_string()))? {
-                break status;
-            }
-            if Instant::now() > deadline {
-                child.kill().ok();
-                child.wait().ok();
-                return Err(Error::Timeout);
-            }
-            std::thread::sleep(Duration::from_millis(2));
-        };
-        writer.join().ok();
-        let output =
-            reader.join().map_err(|_| Error::Worker("worker output thread".into()))?.map_err(|error| Error::Worker(error.to_string()))?;
-        if !status.success() {
-            return Err(Error::Failed);
-        }
+        let output = kastalia_worker::run(&self.worker, input, TIME_LIMIT)?;
         match serde_json::from_slice::<Response>(&output).map_err(|_| Error::Failed)? {
             Response::Svg(svg) => Ok(svg),
             Response::Invalid(message) => Err(Error::Invalid(message)),
@@ -253,23 +223,17 @@ impl Diagrams {
 
 /* === Public Functions === */
 
-/// Runs the worker: reads one request from standard input and answers on standard output. Call it
-/// from `main` when the arguments hold `WORKER_FLAG`, before anything else starts.
+/// Runs the worker, which answers one request. Call it from `main` when the arguments hold
+/// `WORKER_FLAG`, before anything else starts.
 pub fn serve() -> std::process::ExitCode {
-    let mut input = Vec::new();
-    if std::io::stdin().read_to_end(&mut input).is_err() {
-        return std::process::ExitCode::FAILURE;
-    }
-    let Ok(request) = serde_json::from_slice::<Request>(&input) else { return std::process::ExitCode::FAILURE };
-    let response = match draw(&request.source, &request.theme) {
-        Ok(svg) => Response::Svg(svg),
-        Err(error) => Response::Invalid(error.to_string()),
-    };
-    let mut stdout = std::io::stdout().lock();
-    match serde_json::to_writer(&mut stdout, &response).and_then(|_| stdout.flush().map_err(serde_json::Error::io)) {
-        Ok(()) => std::process::ExitCode::SUCCESS,
-        Err(_) => std::process::ExitCode::FAILURE,
-    }
+    kastalia_worker::serve(|input| {
+        let request = serde_json::from_slice::<Request>(&input).ok()?;
+        let response = match draw(&request.source, &request.theme) {
+            Ok(svg) => Response::Svg(svg),
+            Err(error) => Response::Invalid(error.to_string()),
+        };
+        serde_json::to_vec(&response).ok()
+    })
 }
 
 /// Draws the D2 `source` in `theme` as SVG, in this process. D2 ends the process on some failures,
@@ -444,17 +408,6 @@ fn store(file: &Path, svg: &str) -> std::io::Result<()> {
     temporary.persist(file).map_err(|error| error.error)?;
     Ok(())
 }
-
-/// Keeps a console window from flashing up on Windows while a worker runs.
-#[cfg(windows)]
-fn hide_window(command: &mut Command) {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    command.creation_flags(CREATE_NO_WINDOW);
-}
-
-#[cfg(not(windows))]
-fn hide_window(_: &mut Command) {}
 
 /* === Tests === */
 

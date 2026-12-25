@@ -765,7 +765,7 @@ impl Outliner {
     /// Opens `file`, which `block` holds: a PDF or a book in the reader beside the outline, anything
     /// else with the system's default app.
     pub(crate) fn open_held(&mut self, block: NodeId, file: &File, window: &mut Window, cx: &mut Context<Self>) {
-        match crate::pdf_view::readable(file) {
+        match crate::reader::readable(file) {
             true => self.open_reader(block, file.clone(), window, cx),
             false => self.open_file(file, cx),
         }
@@ -786,7 +786,7 @@ fn shows_as_image(file: &File) -> bool {
 /// beside a block's text has no Annotate and no caption.
 fn file_commands(holder: Holder, file: &File, editable: bool, annotated: bool) -> Vec<Vec<(&'static str, FileCommand)>> {
     let written = holder.text().is_some();
-    let readable = crate::pdf_view::readable(file);
+    let readable = crate::reader::readable(file);
     let mut picture = Vec::new();
     if shows_as_image(file) {
         picture.push(("Expand", FileCommand::Expand));

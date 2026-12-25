@@ -77,10 +77,10 @@ use crate::page::{EDITOR_INSET_X, EDITOR_INSET_Y};
 use crate::theme::{Palette, SANS, ui, zoom};
 use kastalia_domain::NodeId;
 use kastalia_domain::edits::EditBlock;
-use kastalia_domain::markup::fence;
+use kastalia_domain::markup::BlockType;
 use kastalia_ink::{
-    Arrange, Colour, Drawing, Handle, Item, LANGUAGE, Line, Mark, Marks, Picture, Point as Sample, Shape, ShapeKind, Span, Stroke,
-    TextAlign, TextBox, TextPlace, Tool,
+    Arrange, Colour, Drawing, Handle, Item, Line, Mark, Marks, Picture, Point as Sample, Shape, ShapeKind, Span, Stroke, TextAlign,
+    TextBox, TextPlace, Tool,
 };
 use kastalia_runtime::BlobStore;
 
@@ -775,7 +775,10 @@ impl Outliner {
     fn drawing_body(&self, block: NodeId) -> Option<String> {
         self.workspace.read(|graph| {
             let node = graph.node(block)?;
-            fence(&node.content).filter(|fence| fence.language == LANGUAGE).map(|fence| fence.body.to_owned())
+            match BlockType::of(&node.content) {
+                BlockType::Drawing(body) => Some(body.to_owned()),
+                _ => None,
+            }
         })
     }
 

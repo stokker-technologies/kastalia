@@ -33,7 +33,7 @@ use std::path::PathBuf;
 
 // Third Party Imports
 use kastalia_domain::file_block::{self, InlineFile};
-use kastalia_domain::markup::{self, Embed, Inline, InlineKind, LayoutKind, PrefixKind, ReferenceKind, Script};
+use kastalia_domain::markup::{self, BlockType, Embed, Inline, InlineKind, LayoutKind, PrefixKind, ReferenceKind, Script};
 use kastalia_domain::task::{Priority, Status, Task, Workflow};
 use kastalia_domain::{Graph, Kind, Node, NodeId, Property, PropertyKind, alias, label, layout, metadata, query};
 use kastalia_ink::{Drawing, Layer};
@@ -42,7 +42,7 @@ use kastalia_math::snippet::Snippet;
 use serde::Serialize;
 
 // Local Imports
-use crate::document::{DIAGRAM, Diagrams, shown_properties, size_text, snippet_source};
+use crate::document::{Diagrams, shown_properties, size_text, snippet_source};
 use crate::error::{Error, Result};
 use crate::markdown::{ASSETS, Assets};
 
@@ -598,7 +598,7 @@ impl<'b, 'a> Writer<'b, 'a> {
         if content.trim().is_empty() && loose.is_empty() && node.children.is_empty() {
             return;
         }
-        if markup::fence(&content).is_some_and(|fence| fence.language == query::LANGUAGE) {
+        if matches!(BlockType::of(&content), BlockType::Query(_)) {
             self.site.queries += 1;
             return;
         }
@@ -663,12 +663,24 @@ impl<'b, 'a> Writer<'b, 'a> {
         self.html.push_str("</li>");
     }
 
+    fn code_block(&mut self, language: &str, body: &str) {
+        self.html.push_str("<pre><code");
+        if !language.is_empty() {
+            self.html.push_str(" class=\"language-");
+            escape(language, &mut self.html);
+            self.html.push('"');
+        }
+        self.html.push('>');
+        self.say(body);
+        self.html.push_str("</code></pre>");
+    }
+
     /// A block's own text, with its task, heading or callout around it.
     fn content(&mut self, node: &Node, content: &str, number: usize) {
         let figures = self.site.figures;
         let task = Task::of_in(node, &self.site.workflow);
-        let fence = markup::fence(content);
-        let heading = markup::prefix(content).filter(|_| fence.is_none()).and_then(|prefix| match prefix.kind {
+        let kind = BlockType::of(content);
+        let heading = markup::prefix(content).filter(|_| !kind.is_fence()).and_then(|prefix| match prefix.kind {
             // The Page's Title Is the First Heading.
             PrefixKind::Heading(level) => Some(level.saturating_add(1).min(6)),
             PrefixKind::Numbered => None,
@@ -681,7 +693,7 @@ impl<'b, 'a> Writer<'b, 'a> {
         }
         let element = heading.map_or_else(|| "div".to_owned(), |level| format!("h{level}"));
         let mut classes = vec!["text"];
-        if fence.is_some() || file_block::is_file_block(content) {
+        if kind.is_fence() || file_block::is_file_block(content) {
             classes.push(match layout::align(node) {
                 layout::Align::Left => "left",
                 layout::Align::Center => "center",
@@ -698,11 +710,11 @@ impl<'b, 'a> Writer<'b, 'a> {
         if number > 0 {
             let _ = write!(self.html, "<span class=\"number\">{number}.</span> ");
         }
-        match fence {
-            Some(fence) if fence.language == kastalia_ink::LANGUAGE => self.drawing(&Drawing::parse(fence.body), "Drawing"),
-            Some(fence) => match figures.diagrams.get(fence.body).filter(|_| fence.language == DIAGRAM) {
+        match kind {
+            BlockType::Drawing(body) => self.drawing(&Drawing::parse(body), "Drawing"),
+            BlockType::Diagram(source) => match figures.diagrams.get(source) {
                 Some(diagram) => {
-                    let path = self.site.figure(fence.body, "svg", || diagram.svg.clone().into_bytes());
+                    let path = self.site.figure(source, "svg", || diagram.svg.clone().into_bytes());
                     let href = self.href(&path);
                     let _ = write!(
                         self.html,
@@ -710,19 +722,11 @@ impl<'b, 'a> Writer<'b, 'a> {
                         diagram.width
                     );
                 }
-                None => {
-                    self.html.push_str("<pre><code");
-                    if !fence.language.is_empty() {
-                        self.html.push_str(" class=\"language-");
-                        escape(fence.language, &mut self.html);
-                        self.html.push('"');
-                    }
-                    self.html.push('>');
-                    self.say(fence.body);
-                    self.html.push_str("</code></pre>");
-                }
+                None => self.code_block(markup::DIAGRAM, source),
             },
-            None => {
+            BlockType::Query(body) => self.code_block(query::LANGUAGE, body),
+            BlockType::Code(fence) => self.code_block(fence.language, fence.body),
+            BlockType::Embed(_) | BlockType::Layout(_) | BlockType::Text => {
                 for inline in markup::parse(content) {
                     self.inline(inline, content);
                 }

@@ -11,12 +11,11 @@
 
 /* === Imports === */
 
-use std::io::{Read, Write};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use kastalia_math::snippet::{Limited, run_worker};
 use kastalia_typst::Files;
+use kastalia_worker::Limited;
 
 use crate::{Compiler, Error, Pdf, Prepared, Result, Standard, Template};
 
@@ -61,39 +60,29 @@ fn ask(page: Option<(&Prepared, Option<&str>)>, files: &Files, svg: &str, standa
     #[cfg(test)]
     let command = [executable, "--exact".into(), "worker::tests::child".into(), "--nocapture".into()];
     let input = postcard::to_stdvec(&(page, files, svg, standard)).map_err(|e| Error::Worker(e.to_string()))?;
-    let output = run_worker(&command, input, timeout).map_err(|e| {
+    let output = kastalia_worker::run(&command, input, timeout).map_err(|e| {
         Error::Worker(match e {
-            kastalia_math::Error::Timeout => format!("stopped after {} seconds", timeout.as_secs()),
-            kastalia_math::Error::Stopped => "stopped before completing the PDF".into(),
-            _ => e.to_string(),
+            kastalia_worker::Error::Timeout => format!("stopped after {} seconds", timeout.as_secs()),
+            kastalia_worker::Error::Stopped => "stopped before completing the PDF".into(),
+            kastalia_worker::Error::Failed(message) => message,
         })
     })?;
-    #[cfg(test)]
-    let output = output.splitn(2, |byte| *byte == 0).nth(1).unwrap_or_default().to_vec();
     postcard::from_bytes(&output).map_err(|e| Error::Worker(e.to_string()))?
 }
 
 fn serve() -> ExitCode {
     Limited::arm(MEMORY_LIMIT);
-    let mut input = Vec::new();
-    if std::io::stdin().read_to_end(&mut input).is_err() {
-        return ExitCode::FAILURE;
-    }
-    let Ok((page, files, svg, standard)) = postcard::from_bytes::<(Option<(Prepared, Option<String>)>, Files, String, Standard)>(&input)
-    else {
-        return ExitCode::FAILURE;
-    };
-    drop(input);
-    let compiler = Compiler::new();
-    let answer = match page {
-        Some((page, entry)) => compiler.export(&page, &Template { files }, entry.as_deref(), standard),
-        None => compiler.figure(&svg, standard).map(|bytes| Pdf { bytes, problems: Vec::new() }),
-    };
-    let mut out = std::io::stdout().lock();
-    if postcard::to_io(&answer, &mut out).is_err() || out.flush().is_err() {
-        return ExitCode::FAILURE;
-    }
-    ExitCode::SUCCESS
+    kastalia_worker::serve(|input| {
+        type Request = (Option<(Prepared, Option<String>)>, Files, String, Standard);
+        let (page, files, svg, standard) = postcard::from_bytes::<Request>(&input).ok()?;
+        drop(input);
+        let compiler = Compiler::new();
+        let answer = match page {
+            Some((page, entry)) => compiler.export(&page, &Template { files }, entry.as_deref(), standard),
+            None => compiler.figure(&svg, standard).map(|bytes| Pdf { bytes, problems: Vec::new() }),
+        };
+        postcard::to_stdvec(&answer).ok()
+    })
 }
 
 /* === Tests === */
@@ -191,9 +180,6 @@ mod tests {
 
     #[test]
     fn child() {
-        if std::env::var_os("KASTALIA_TYPST_CHILD").is_some() {
-            std::io::stdout().write_all(&[0]).unwrap();
-            std::process::exit(if serve() == ExitCode::SUCCESS { 0 } else { 1 });
-        }
+        kastalia_worker::test_child(serve);
     }
 }
