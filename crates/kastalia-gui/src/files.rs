@@ -67,14 +67,17 @@ const CAPTION_LINE: f32 = 26.;
 /// Where files are shown: the embed they are drawn in, if any, and the block that leads them.
 type ShownAt = (Option<NodeId>, NodeId);
 
+/// An image in the file store: its hash and its path.
+type Stored = (String, PathBuf);
+
 /* === Structs === */
 
 /// The files of the blocks shown: the width each masonry had when last laid out, by where it is
-/// shown, and the pixel size of each image, read from its header once per blob.
+/// shown, and the pixel size of each image, read from its header once per blob, in the background.
 #[derive(Default)]
 pub struct Attachments {
     widths: RefCell<HashMap<ShownAt, Rc<Cell<f32>>>>,
-    sizes: RefCell<HashMap<String, Option<(u32, u32)>>>,
+    sizes: Later<Stored, Option<(u32, u32)>>,
 }
 
 /// The Name and Caption dialog's fields, and the block and hash of the file they describe.
@@ -162,16 +165,20 @@ impl Attachments {
         self.widths.borrow_mut().entry((host, block)).or_default().clone()
     }
 
-    /// The width and height in pixels of the image stored at `path`, read from its header once
-    /// per blob; `None` when it does not read.
-    pub fn image_size(&self, hash: &str, path: &Path) -> Option<(u32, u32)> {
-        if let Some(size) = self.sizes.borrow().get(hash) {
-            return *size;
-        }
+    /// The width and height in pixels of the image stored at `path`; `None` while its header is read,
+    /// and `Some(None)` when it does not read.
+    pub fn image_size(&self, hash: &str, path: &Path) -> Option<Option<(u32, u32)>> {
+        self.sizes.get(&(hash.to_owned(), path.to_owned()))
+    }
+
+    /// Reads the headers of the images the last frame was missing.
+    pub fn start(&self, cx: &mut Context<Outliner>) {
         // Blobs Are Stored Without an Extension, So the Format Is Read From the Header.
-        let size = std::fs::File::open(path).ok().and_then(|file| kastalia_ink::picture_size(std::io::BufReader::new(file)));
-        self.sizes.borrow_mut().insert(hash.to_owned(), size);
-        size
+        let read = |(_, path): &Stored| {
+            let file = std::fs::File::open(path).ok()?;
+            kastalia_ink::picture_size(std::io::BufReader::new(file))
+        };
+        self.sizes.start(|this| &this.attachments.sizes, read, cx);
     }
 }
 
@@ -422,7 +429,7 @@ impl Outliner {
                     .step("Or delete the file and drop it in again."),
             );
         };
-        if shows_as_image(file) && self.attachments.image_size(&file.hash, &path).is_none() {
+        if shows_as_image(file) && self.attachments.image_size(&file.hash, &path) == Some(None) {
             return Some(
                 Problem::new("This Image Cannot Be Shown")
                     .detail(format!("{} ({}) does not read as an image.", file.name, file.media_type()))
@@ -451,13 +458,13 @@ impl Outliner {
     }
 
     /// The image `held` as a tile, `at` telling the files of a block apart: its picture as it shows with
-    /// its annotations, and its caption. `None` when its picture cannot be read.
+    /// its annotations, and its caption. `None` while its size is read, and when it cannot be.
     fn picture_tile(&self, at: usize, holder: Holder, held: &InlineFile, cx: &mut Context<Self>) -> Option<Tile> {
         let palette = self.palette;
         let scale = zoom(cx);
         let file = held.file.clone();
         let path = self.workspace.blobs().local_path(&file.hash).ok()?;
-        let pixels = self.attachments.image_size(&file.hash, &path)?;
+        let pixels = self.attachments.image_size(&file.hash, &path).flatten()?;
         let id = file.id;
         let block = holder.text();
         let selected = self.selected_now.contains(&holder.block());

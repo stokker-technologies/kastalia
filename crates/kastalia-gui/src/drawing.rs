@@ -73,6 +73,7 @@ use crate::board::{self, View};
 use crate::clipboard::{self, Copy};
 use crate::components::{HoverTools, ToolButton, h_stack, icon, v_stack};
 use crate::figure::{align_menu, figure_menu, justify, over};
+use crate::later::Later;
 use crate::page::{EDITOR_INSET_X, EDITOR_INSET_Y};
 use crate::theme::{Palette, SANS, ui, zoom};
 use kastalia_domain::NodeId;
@@ -166,6 +167,9 @@ const FRAME_GAP: f32 = 4.;
 /// The closed polygons of an item in canvas pixels, filled together, with their colour and opacity.
 type Contours = (Vec<Vec<(f32, f32)>>, Colour, f32);
 
+/// Where a canvas was when a path was built for it, its corner and its scale, and the path.
+type Painted = (Point<Pixels>, f32, Option<gpui_kit::Path<Pixels>>);
+
 /* === Structs === */
 
 /// A drawing ready to paint: how each of its items looks.
@@ -178,13 +182,19 @@ pub struct Inked {
     pub unread: Vec<usize>,
 }
 
+/// The filled polygons of a stroke or shape, and the path they were last painted as.
+#[derive(Debug)]
+struct Filled {
+    shape: Contours,
+    painted: RefCell<Option<Painted>>,
+}
+
 /// Drawings at rest, outlined once per text and kept while they are shown, and the pictures on
-/// them, decoded once per blob.
+/// them, decoded once per blob in the background.
 #[derive(Default)]
 pub struct Inks {
     inked: RefCell<HashMap<String, Rc<Inked>>>,
-    pictures: RefCell<HashMap<String, Option<Arc<RenderImage>>>>,
-    retired: RefCell<Vec<Arc<RenderImage>>>,
+    pictures: Later<String, Option<Arc<RenderImage>>>,
 }
 
 /// The image a sketch annotates: its blob and its size in pixels, which is the canvas's size.
@@ -340,7 +350,7 @@ struct Placement {
 #[derive(Clone, Debug)]
 enum Look {
     Picture,
-    Filled(Contours),
+    Filled(Rc<Filled>),
     Lines(Vec<Row>),
 }
 
@@ -369,6 +379,21 @@ impl Inked {
         Self { drawing, looks, unread }
     }
 
+    /// `drawing`, which comes from this one by adding, changing or removing items: the items they share
+    /// keep their looks, so the end of a stroke prepares only that stroke.
+    fn followed_by(&self, drawing: Drawing) -> Self {
+        let before = &self.drawing.items;
+        let removed = before.len().saturating_sub(drawing.items.len());
+        let mut at = 0;
+        let looks = drawing.items.iter().map(|item| {
+            let ahead = before.iter().skip(at).take(removed + 1).position(|before| before == item);
+            at += ahead.unwrap_or(0) + 1;
+            ahead.and_then(|_| self.looks.get(at - 1)).cloned().unwrap_or_else(|| Look::of(item))
+        });
+        let looks = looks.collect();
+        Self { drawing, looks, unread: Vec::new() }
+    }
+
     /// The same drawing with the item at `index` replaced, so a drag prepares only what it changes.
     fn with_item(&self, index: usize, item: Item) -> Self {
         let (mut drawing, mut looks) = (self.drawing.clone(), self.looks.clone());
@@ -382,8 +407,21 @@ impl Look {
     fn of(item: &Item) -> Self {
         match item {
             Item::Text(text) => Self::Lines(text.lines().into_iter().map(|line| Row::of(text, line)).collect()),
-            item => item.contours().map_or(Self::Picture, Self::Filled),
+            item => item.contours().map_or(Self::Picture, |shape| Self::Filled(Rc::new(Filled { shape, painted: RefCell::default() }))),
         }
+    }
+}
+
+impl Filled {
+    /// The path of the polygons on a canvas whose corner is at `origin`, `scale` window pixels to one of
+    /// its own, as `to_window` places them. It is kept until the canvas moves, so while one stroke is
+    /// drawn the others cost no more than a copy.
+    fn path(&self, origin: Point<Pixels>, scale: f32, to_window: impl Fn(f32, f32) -> Point<Pixels>) -> Option<gpui_kit::Path<Pixels>> {
+        let mut painted = self.painted.borrow_mut();
+        if painted.as_ref().is_none_or(|(at, size, _)| (*at, *size) != (origin, scale)) {
+            *painted = Some((origin, scale, path_of(&self.shape.0, to_window)));
+        }
+        painted.as_ref().and_then(|(_, _, path)| path.clone())
     }
 }
 
@@ -586,23 +624,21 @@ impl Inks {
         made
     }
 
-    /// The picture stored as `hash`, decoded for painting; `None` when it is missing or unreadable.
-    pub fn picture(&self, hash: &str, blobs: &dyn BlobStore) -> Option<Arc<RenderImage>> {
-        if let Some(found) = self.pictures.borrow().get(hash) {
-            return found.clone();
-        }
-        let decoded = blobs.get(hash).ok().and_then(|bytes| decode_picture(&bytes));
-        let mut pictures = self.pictures.borrow_mut();
-        if pictures.len() >= PICTURE_LIMIT {
-            self.retired.borrow_mut().extend(pictures.drain().filter_map(|(_, image)| image));
-        }
-        pictures.insert(hash.to_owned(), decoded.clone());
-        decoded
+    /// The picture stored as `hash`, decoded for painting; `None` while it is decoded, and `Some(None)`
+    /// when it is missing or unreadable.
+    pub fn picture(&self, hash: &str) -> Option<Option<Arc<RenderImage>>> {
+        self.pictures.get(&hash.to_owned())
     }
 
-    /// Frees the atlas space of pictures the cache let go of.
+    /// Decodes the pictures the last frame was missing, from `blobs`.
+    pub fn start(&self, blobs: Arc<dyn BlobStore>, cx: &mut Context<Outliner>) {
+        let decode = move |hash: &String| blobs.get(hash).ok().and_then(|bytes| decode_picture(&bytes));
+        self.pictures.start(|this| &this.inks.pictures, decode, cx);
+    }
+
+    /// Starts a frame, and frees the atlas space of pictures no longer shown.
     pub fn release(&self, window: &mut Window) {
-        for image in self.retired.borrow_mut().drain(..) {
+        for image in self.pictures.next_frame(PICTURE_LIMIT).into_iter().flatten() {
             window.drop_image(image).ok();
         }
     }
@@ -722,7 +758,7 @@ impl Outliner {
         match stored {
             Some(drawing) => {
                 if let Some(sketch) = &mut self.sketch {
-                    sketch.inked = Rc::new(Inked::new(drawing));
+                    sketch.inked = Rc::new(sketch.inked.followed_by(drawing));
                     sketch.selected = sketch.selected.filter(|&index| index < sketch.inked.drawing.items.len());
                     sketch.moving = None;
                     sketch.typing = None;
@@ -963,7 +999,7 @@ impl Outliner {
             board.set(view);
         }
         let block = sketch.block;
-        sketch.inked = Rc::new(Inked::new(drawing));
+        sketch.inked = Rc::new(sketch.inked.followed_by(drawing));
         let inked = sketch.inked.clone();
         let content = match sketch.image.clone() {
             Some(image) => self.annotated_text(block, &image.hash, &inked.drawing),
@@ -1708,14 +1744,13 @@ impl Outliner {
     }
 
     /// The decoded pictures of `drawing` and the selected one, for painting.
-    fn pictures(&self, drawing: &Drawing, sketch: Option<&Sketch>) -> Rc<Pictures> {
-        let blobs = self.workspace.blobs();
-        Rc::new(Pictures {
+    fn pictures(&self, drawing: &Drawing, sketch: Option<&Sketch>, cx: &mut Context<Self>) -> Rc<Pictures> {
+        let pictures = Pictures {
             images: drawing
                 .items
                 .iter()
                 .map(|item| match item {
-                    Item::Picture(picture) => self.inks.picture(&picture.hash, blobs),
+                    Item::Picture(picture) => self.inks.picture(&picture.hash).flatten(),
                     Item::Stroke(_) | Item::Shape(_) | Item::Text(_) => None,
                 })
                 .collect(),
@@ -1724,8 +1759,10 @@ impl Outliner {
             selecting: sketch.is_some_and(|sketch| sketch.brush == Brush::Select),
             typing: sketch.is_some_and(|sketch| sketch.brush == Brush::Text),
             annotates: sketch.is_some_and(|sketch| sketch.image.is_some()),
-            backdrop: sketch.and_then(|sketch| sketch.image.as_ref()).and_then(|image| self.inks.picture(&image.hash, blobs)),
-        })
+            backdrop: sketch.and_then(|sketch| sketch.image.as_ref()).and_then(|image| self.inks.picture(&image.hash).flatten()),
+        };
+        self.inks.start(self.workspace.blob_store(), cx);
+        Rc::new(pictures)
     }
 
     pub(crate) fn start_resize(&mut self, y: Pixels, cx: &mut Context<Self>) {
@@ -1776,7 +1813,7 @@ impl Outliner {
                 frame(&inked.drawing, cx)
                     .rounded_md()
                     .when(empty, |frame| frame.bg(palette.plate))
-                    .child(paint(self.pictures(&inked.drawing, None), inked, None, Vec::new(), palette, None, None))
+                    .child(paint(self.pictures(&inked.drawing, None, cx), inked, None, Vec::new(), palette, None, None))
                     .when(empty, |frame| {
                         frame.child(
                             div()
@@ -1850,7 +1887,7 @@ impl Outliner {
         let current = sketch.pending.iter().filter_map(Item::contours).collect();
         let hand = sketch.brush == Brush::Hand;
         let surface = div().id("whiteboard-surface").test_support().relative().flex_1().overflow_hidden().child(paint(
-            self.pictures(&sketch.inked.drawing, Some(sketch)),
+            self.pictures(&sketch.inked.drawing, Some(sketch), cx),
             sketch.inked.clone(),
             Some(cx.entity().downgrade()),
             current,
@@ -2028,7 +2065,7 @@ impl Outliner {
                         .border_color(palette.rule)
                         .bg(palette.plate.opacity(0.35))
                         .child(paint(
-                            self.pictures(&sketch.inked.drawing, Some(sketch)),
+                            self.pictures(&sketch.inked.drawing, Some(sketch), cx),
                             sketch.inked.clone(),
                             Some(cx.entity().downgrade()),
                             current,
@@ -2098,9 +2135,11 @@ fn paint_ink(
                 paint_text(window, text, lines, scale, annotates, palette, to_window, cx);
             });
         }
-        (_, Look::Filled(shape)) => {
-            on_grounds(window, bounds, image, reach.dilate(px(1.)), shape.1, palette, |window, annotates| {
-                paint_shape(window, shape, annotates, palette, to_window);
+        (_, Look::Filled(filled)) => {
+            let Some(path) = filled.path(to_window(0., 0.), scale, to_window) else { return };
+            let (_, colour, alpha) = &filled.shape;
+            on_grounds(window, bounds, image, reach.dilate(px(1.)), *colour, palette, |window, annotates| {
+                window.paint_path(path.clone(), ink(*colour, annotates, palette).opacity(*alpha));
             });
         }
         _ => {}
@@ -2160,11 +2199,8 @@ fn ink(colour: Colour, annotates: bool, palette: &Palette) -> Hsla {
     .into()
 }
 
-/// Fills one outlined shape, its canvas points placed by `to_window`.
-fn paint_shape(
-    window: &mut Window, (polygons, colour, alpha): &Contours, annotates: bool, palette: &Palette,
-    to_window: impl Fn(f32, f32) -> Point<Pixels>,
-) {
+/// The path that fills `polygons`, their canvas points placed by `to_window`.
+fn path_of(polygons: &[Vec<(f32, f32)>], to_window: impl Fn(f32, f32) -> Point<Pixels>) -> Option<gpui_kit::Path<Pixels>> {
     let mut path = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions { fill_rule: FillRule::NonZero }));
     for polygon in polygons {
         let mut corners = polygon.iter().map(|&(x, y)| to_window(x, y));
@@ -2175,9 +2211,7 @@ fn paint_shape(
         }
         path.close();
     }
-    if let Ok(path) = path.build() {
-        window.paint_path(path, ink(*colour, annotates, palette).opacity(*alpha));
-    }
+    path.build().ok()
 }
 
 /// Paints the `rows` of a text box with the app's text system, at the size and in the places the
@@ -2362,7 +2396,7 @@ fn arrange_menu(canvas: impl ContextMenuExt + IntoElement + 'static, outliner: W
 fn erase(sketch: &mut Sketch, at: Sample) {
     let mut drawing = sketch.inked.drawing.clone();
     if drawing.erase(at, ERASER_RADIUS * sketch.unit()) {
-        sketch.inked = Rc::new(Inked::new(drawing));
+        sketch.inked = Rc::new(sketch.inked.followed_by(drawing));
         sketch.erased = true;
         sketch.selected = None;
     }
@@ -2469,9 +2503,10 @@ fn paint(
                         _ => paint_ink(window, item, look, bounds, annotated, scale, &palette, to_window, cx),
                     }
                 }
-                for shape in &current {
-                    on_grounds(window, bounds, annotated, bounds, shape.1, &palette, |window, annotates| {
-                        paint_shape(window, shape, annotates, &palette, to_window);
+                for (polygons, colour, alpha) in &current {
+                    let Some(path) = path_of(polygons, to_window) else { continue };
+                    on_grounds(window, bounds, annotated, bounds, *colour, &palette, |window, annotates| {
+                        window.paint_path(path.clone(), ink(*colour, annotates, &palette).opacity(*alpha));
                     });
                 }
                 if let Some(item) = pictures.selected.filter(|_| pictures.hidden.is_none()).and_then(|index| inked.drawing.items.get(index))
@@ -2712,6 +2747,26 @@ mod tests {
         assert!(typing.text.spans.is_empty());
         typing.follow("a word!?", 6);
         assert_eq!(parts(&typing), ["word"]);
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_change_keeps_the_looks_of_the_other_items() {
+        let line = |at: usize| format!("pen ink 2 {at},1 {at},50");
+        let drawing = |lines: &[usize]| {
+            let lines: Vec<String> = lines.iter().map(|at| line(*at)).collect();
+            Drawing::parse(&format!("size 300 100\n{}", lines.join("\n")))
+        };
+        let same = |a: &Inked, at: usize, b: &Inked, to: usize| match (&a.looks[at], &b.looks[to]) {
+            (Look::Filled(a), Look::Filled(b)) => Rc::ptr_eq(a, b),
+            _ => false,
+        };
+        let first = Inked::new(drawing(&[1, 2, 3, 4]));
+        let added = first.followed_by(drawing(&[1, 2, 3, 4, 5]));
+        assert!((0..4).all(|at| same(&first, at, &added, at)));
+        let erased = added.followed_by(drawing(&[1, 3, 5]));
+        assert!(same(&added, 0, &erased, 0) && same(&added, 2, &erased, 1) && same(&added, 4, &erased, 2));
+        let changed = erased.followed_by(drawing(&[1, 9, 5]));
+        assert!(same(&erased, 0, &changed, 0) && !same(&erased, 1, &changed, 1) && same(&erased, 2, &changed, 2));
     }
 
     #[::core::prelude::v1::test]

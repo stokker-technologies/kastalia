@@ -663,13 +663,15 @@ impl Outliner {
             false => held,
         };
         let figures = self.render_figures(Holder::Text(id), host, &held, cx);
-        // Snippets the Block Was Missing Are Asked for Now, Off the UI Thread.
+        // What the Block Was Missing Is Asked for Now, Off the UI Thread.
         self.snippets.start(cx);
+        self.math.start(cx);
+        self.attachments.start(cx);
         // Find Matches Are Painted on the Rendered Text, and the Current One Is Scrolled To.
         let marks = self.find_marks(id, cx);
         let rendered = rendered.map(|rendered| rendered.map(|(body, scale, heading)| (body.mark(&marks), scale, heading)));
         let marker = hosts.is_empty().then(|| self.stream.marker(id)).flatten();
-        let problems = self.block_problems(&rendered, cx);
+        let problems = self.block_problems(id, &rendered, cx);
         let text = match rendered {
             Some(Ok((rendered, scale, heading))) => {
                 let text = self.render_text(id, rendered, scale, heading, cx).into_any_element();
@@ -858,7 +860,7 @@ impl Outliner {
 
     /// What keeps a block at rest from showing as written, each shown as an error card under it.
     /// A block being edited shows none: its editor and preview say what is wrong as it is typed.
-    fn block_problems(&self, rendered: &Option<Result<(Body, f32, bool), AtRest>>, cx: &mut Context<Self>) -> Vec<Problem> {
+    fn block_problems(&self, id: NodeId, rendered: &Option<Result<(Body, f32, bool), AtRest>>, cx: &mut Context<Self>) -> Vec<Problem> {
         let mut problems = Vec::new();
         match rendered {
             Some(Ok((Body::Segments(segments), _, _))) => {
@@ -887,7 +889,8 @@ impl Outliner {
             Some(Err(AtRest::Fenced(Fenced::Code { language, .. }))) if language == file_block::LANGUAGE => {
                 problems.extend(self.file_problem(None, cx));
             }
-            Some(Err(AtRest::Fenced(Fenced::Drawing(body)))) => {
+            // An Open Drawing Was Read Already, and Its Text Changes With Every Stroke.
+            Some(Err(AtRest::Fenced(Fenced::Drawing(body)))) if self.sketch.as_ref().is_none_or(|sketch| sketch.block != id) => {
                 let inked = self.inks.get(body);
                 if !inked.unread.is_empty() {
                     problems.push(Problem::drawing(&inked.unread));

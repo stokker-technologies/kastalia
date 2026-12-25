@@ -64,7 +64,7 @@ impl Outliner {
     /// are not on this device or do not read as an image.
     pub(crate) fn expand_image(&mut self, block: Option<NodeId>, file: File, window: &mut Window, cx: &mut Context<Self>) {
         let Ok(path) = self.workspace.blobs().local_path(&file.hash) else { return };
-        let Some((width, height)) = self.attachments.image_size(&file.hash, &path) else { return };
+        let Some((width, height)) = self.attachments.image_size(&file.hash, &path).flatten() else { return };
         self.commit_text(window, cx);
         self.stop_editing();
         self.close_diagram(cx);
@@ -102,13 +102,15 @@ impl Outliner {
     pub(crate) fn render_image_board(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let board = self.image_board.as_ref()?;
         let palette = self.palette;
-        let picture = self.inks.picture(&board.file.hash, self.workspace.blobs());
+        let picture = self.inks.picture(&board.file.hash);
+        self.inks.start(self.workspace.blob_store(), cx);
         let surface = div().id("image-board-surface").relative().flex_1().overflow_hidden();
         let block = board.block;
         let inked = block.and_then(|block| self.annotations(block, &board.file.hash));
         let surface = match picture {
-            Some(image) => surface.child(paint_image(image, inked, board.size, board.view.clone(), palette, cx.entity().downgrade())),
-            None => surface.child(
+            None => surface,
+            Some(Some(image)) => surface.child(paint_image(image, inked, board.size, board.view.clone(), palette, cx.entity().downgrade())),
+            Some(None) => surface.child(
                 div()
                     .absolute()
                     .inset_0()
