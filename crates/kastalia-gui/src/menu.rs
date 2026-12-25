@@ -258,17 +258,15 @@ impl Menus {
     /// and page commands, so these are offered by the command palette, by their keys and by the
     /// block's own toolbar and menus, never by the bar.
     pub fn block_commands() -> Vec<(String, String, Box<dyn gpui_kit::Action>)> {
-        #[cfg_attr(not(feature = "media"), allow(unused_mut))]
-        let mut commands: Vec<(&str, Box<dyn gpui_kit::Action>)> = vec![
+        let commands: Vec<(&str, Box<dyn gpui_kit::Action>)> = vec![
             ("Turn Block Into Page", Box::new(crate::restructure::TurnIntoPage)),
             ("Zoom Into Block", Box::new(ZoomIn)),
             ("Zoom Out of Block", Box::new(ZoomOut)),
             ("Export Drawing or Diagram as PNG", Box::new(crate::figure::ExportFigurePng)),
             ("Export Drawing or Diagram as SVG", Box::new(crate::figure::ExportFigureSvg)),
             ("Export Drawing or Diagram as PDF", Box::new(crate::figure::ExportFigurePdf)),
+            ("Insert Timestamp", Box::new(crate::media::InsertTimestamp)),
         ];
-        #[cfg(feature = "media")]
-        commands.push(("Insert Timestamp", Box::new(crate::media::InsertTimestamp)));
         commands.into_iter().map(|(title, action)| (title.to_owned(), "Block".to_owned(), action)).collect()
     }
 

@@ -1065,7 +1065,6 @@ impl Outliner {
 
     /// One styled text run of a block, mapping clicks back to the source.
     pub(crate) fn render_run(&self, id: NodeId, rendered: Rendered, preview: bool, cx: &mut Context<Self>) -> Div {
-        #[cfg(feature = "media")]
         let edit_host = self.edit_host;
         let styled = text::element(&rendered);
         let layout = styled.layout().clone();
@@ -1078,7 +1077,6 @@ impl Outliner {
             .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
                 let hit = hover_layout.index_for_position(event.position).ok().map(|index| hover_rendered.hit(index));
                 let over = match hit {
-                    #[cfg(feature = "media")]
                     Some(Hit::Timestamp(..)) => true,
                     Some(Hit::Caret(_)) | None => false,
                     _ => !preview,
@@ -1110,7 +1108,6 @@ impl Outliner {
                         },
                     };
                     match hit {
-                        #[cfg(feature = "media")]
                         Hit::Timestamp(millis, target) => {
                             window.prevent_default();
                             this.edit_host = edit_host;

@@ -233,7 +233,6 @@ impl Row {
 
 /// Opens the Settings dialog on the page it was last left on.
 pub fn open(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner>) {
-    #[cfg(any(feature = "whisper", feature = "translate-local"))]
     {
         let owner = outliner.clone();
         cx.defer(move |cx| {
@@ -453,19 +452,17 @@ fn appearance(entity: &Entity<Outliner>) -> SettingPage {
     )
     .description("Fill the window width.")
     .resets(reader(entity, false, |this, _| this.settings.wide_mode), writer(entity, |this, _, cx| this.set_wide_mode(false, cx)));
-    let page = page("Appearance").group(
-        SettingGroup::new()
-            .item(theme.managed("theme").item())
-            .item(text_size.managed("zoom").item())
-            .item(content_width.managed("content_width").item())
-            .item(wide_mode.managed("wide_mode").item()),
-    );
-    #[cfg(feature = "media")]
-    let page = page.group(playback(entity));
-    page
+    page("Appearance")
+        .group(
+            SettingGroup::new()
+                .item(theme.managed("theme").item())
+                .item(text_size.managed("zoom").item())
+                .item(content_width.managed("content_width").item())
+                .item(wide_mode.managed("wide_mode").item()),
+        )
+        .group(playback(entity))
 }
 
-#[cfg(feature = "media")]
 fn playback(entity: &Entity<Outliner>) -> SettingGroup {
     let outliner = entity.downgrade();
     let speed = Row::new("Default Speed", move |_, cx| {

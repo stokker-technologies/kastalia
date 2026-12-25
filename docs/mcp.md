@@ -88,7 +88,7 @@ or a write (`Access`), and the graph's owner decides (`Job::run` or `Job::declin
 
 ### Presence and Agent Edits
 
-Agents show in the open graph like collaborators (see [collaboration](collaboration.md#presence)):
+Agents show in the open graph like collaborators:
 each principal gets a name, badge and colour from its id (`agent:claude-code` is "Claude Code",
 "CC"). Agents write whole edits rather than keystrokes, so instead of faking typing, the agent's
 cursor, a caret and a name tag in its colour, slides onto the block it last changed and stays for

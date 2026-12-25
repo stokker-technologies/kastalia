@@ -600,8 +600,7 @@ built on it, and [docs/plugins.md](plugins.md) the plugin design that shares its
 
 ## Sharing From This Device
 
-The app can host a graph for invited peers without a server
-([docs/embedded-engine.md](embedded-engine.md)). `kastalia-storage` numbers host receipts
+The app can host a graph for invited peers without a server. `kastalia-storage` numbers host receipts
 in `host_receipts`; `kastalia-runtime`'s `Workspace::apply_remote` applies
 remote operations outside personal undo using versions and structural replay; `kastalia-transport` carries `kastalia.sync.v1` gRPC over iroh; `kastalia-engine::sync`
 holds the host service and runs an independent replica loop for each linked server account. In the app, the network runs on its own
@@ -806,10 +805,3 @@ built-in defaults.
 
 Installers own the installed pack, so reinstalling or updating restores the shipped files; themes
 meant to survive updates belong in the settings folder's `themes`.
-
-## Next Steps
-
-Card review and spaced repetition stay in Anki.
-
-- Group multi-step commands, such as split, into one undo step.
-- Add queries over properties and tags.
