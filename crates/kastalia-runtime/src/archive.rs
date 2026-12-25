@@ -230,15 +230,15 @@ pub fn restore(source: &Path, library: &Path, mut progress: impl FnMut(u64, u64)
         fs::remove_file(&staged).map_err(failed)?;
         for index in 0..zip.len() {
             let entry = zip.by_index(index).map_err(failed)?;
-            let Some(hash) = entry.name().strip_prefix(FILES).filter(|hash| kastalia_blobs::check(hash).is_ok()) else { continue };
-            let hash = hash.to_owned();
+            let name = entry.name().map_err(failed)?.into_owned();
+            let Some(hash) = name.strip_prefix(FILES).filter(|hash| kastalia_blobs::check(hash).is_ok()) else { continue };
             let counted = Counted {
                 inner: entry,
                 done: &mut done,
                 total,
                 progress: &mut progress,
             };
-            take_in(&blobs, counted, &hash)?;
+            take_in(&blobs, counted, hash)?;
         }
     }
     let mut missing = 0;
