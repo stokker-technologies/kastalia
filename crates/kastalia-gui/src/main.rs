@@ -62,6 +62,8 @@ mod graph_view;
 mod graphs;
 mod image_board;
 mod keymap;
+#[cfg(test)]
+mod lanes;
 mod layouts;
 mod lock;
 mod math;
