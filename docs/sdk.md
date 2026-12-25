@@ -46,9 +46,7 @@ or `KASTALIA_SERVE_TOKEN` gives one, and compared in constant time. The server l
 connections use TCP no-delay.
 
 The service is plain HTTP/2 without TLS, because it is local. Reaching a graph on another machine
-belongs to `kastalia-server` (see [sync](sync.md) and [server deployment](server-deployment.md)),
-which will serve the same API with TLS and OIDC, so the SDKs gain remote graphs by `url` and a token
-without changing shape.
+belongs to `kastalia-server` (see [sync](sync.md)).
 
 ## Principals and Undo
 
@@ -101,7 +99,7 @@ graph and the `local` principal; `INVALID_ARGUMENT`; `UNAVAILABLE` when the grap
 `UNAUTHENTICATED` without the token.
 
 The service streams changes rather than pushing over a bidirectional stream, so it also works
-behind gRPC-Web proxies, as [collaboration](collaboration.md) requires of the server.
+behind gRPC-Web proxies.
 
 ## Rust SDK
 
