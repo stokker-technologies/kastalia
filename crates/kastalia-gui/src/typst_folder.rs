@@ -422,20 +422,18 @@ impl From<TypstEditor> for Editor {
 
 /// What a pass changed that the person should look at.
 fn news(report: &Report) -> Option<String> {
-    if !report.conflicts.is_empty() {
-        return Some(format!(
-            "Typst files changed here and on another device. Your versions were kept beside them: {}.",
+    (!report.conflicts.is_empty()).then(|| {
+        format!(
+            "Typst files changed here and on another device. The newest versions are in place, and the older ones were kept beside them: {}.",
             report.conflicts.join(", ")
-        ));
-    }
-    (!report.superseded.is_empty())
-        .then(|| format!("Another device's version of these Typst files replaced yours: {}.", report.superseded.join(", ")))
+        )
+    })
 }
 
 /// What keeps files from syncing. Files still on their way are only worth a word when `overdue`.
 fn problem(report: &Report, overdue: bool) -> Option<String> {
-    if overdue && !report.pending_reasons.is_empty() {
-        let waiting: Vec<_> = report.pending_reasons.iter().map(|(path, why)| format!("{path} ({why})")).collect();
+    if overdue && !report.pending.is_empty() {
+        let waiting: Vec<_> = report.pending.iter().map(|(path, why)| format!("{path} ({why})")).collect();
         return Some(format!("These Typst files are not here yet: {}", waiting.join(", ")));
     }
     if !report.limited.is_empty() {
@@ -446,10 +444,6 @@ fn problem(report: &Report, overdue: bool) -> Option<String> {
             "You can only read this graph, so your changes to its Typst files stay on this device: {}",
             report.local_only.join(", ")
         ));
-    }
-    if !report.held.is_empty() {
-        let held: Vec<_> = report.held.iter().map(|(path, why)| format!("{} ({why})", path.display())).collect();
-        return Some(format!("Replaced Typst files could not go to the trash and were kept: {}", held.join(", ")));
     }
     (!report.skipped.is_empty()).then(|| format!("These Typst files do not sync: {}", report.skipped.join(", ")))
 }

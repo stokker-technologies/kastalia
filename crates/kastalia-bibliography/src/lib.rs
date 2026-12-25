@@ -22,7 +22,7 @@ pub use citation::{Citation, Cited, DEFAULT_STYLE, Form, Reference, Run, Style};
 pub use draft::{Draft, Field, FieldError, suggest_key};
 pub use hayagriva::types::EntryType;
 pub use snippet::cited_keys;
-pub use yaml::{Added, append, merge, source_keys};
+pub use yaml::{Added, append, source_keys};
 
 /* === Imports === */
 

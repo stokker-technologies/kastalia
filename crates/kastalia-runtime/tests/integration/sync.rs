@@ -470,71 +470,6 @@ fn shape(workspace: &Workspace) -> Graph {
 /* === Tests === */
 
 #[test]
-fn offline_bibliography_additions_merge_or_preserve_a_conflict() {
-    use kastalia_bibliography::Bibliography;
-    use std::fs;
-    for (seed, same_key) in [("", false), ("# Shared\nstart: {type: Book}\n", false), ("", true)] {
-        let dir = tempfile::tempdir().unwrap();
-        let user = dir.path().join("user");
-        let mut host = Workspace::open(dir.path().join("host.db")).unwrap();
-        host.start_hosting().unwrap();
-        let mut peer = join_into(&host, Workspace::open(dir.path().join("peer.db")).unwrap());
-        let a = dir.path().join("host.typst/bibliography.yml");
-        let b = dir.path().join("peer.typst/bibliography.yml");
-        for path in [&a, &b] {
-            fs::create_dir(path.parent().unwrap()).unwrap();
-        }
-        if !seed.is_empty() {
-            fs::write(&a, seed).unwrap();
-            host.sync_project(&user, false).unwrap();
-            peer.blobs().put(seed.as_bytes()).unwrap();
-            pull(&mut peer, &host);
-            peer.sync_project(&user, false).unwrap();
-        }
-        let left = format!("{seed}one: {{type: Book, title: First}} # left\n");
-        let key = if same_key { "one" } else { "two" };
-        let right = format!("{seed}{key}: {{type: Book, title: Second}} # right\n");
-        fs::write(&a, &left).unwrap();
-        fs::write(&b, &right).unwrap();
-        peer.blobs().put(left.as_bytes()).unwrap();
-        host.blobs().put(right.as_bytes()).unwrap();
-        host.sync_project(&user, false).unwrap();
-        peer.sync_project(&user, false).unwrap();
-        push(&mut peer, &mut host);
-        pull(&mut peer, &host);
-        let host_report = host.sync_project(&user, false).unwrap();
-        let peer_report = peer.sync_project(&user, false).unwrap();
-        if same_key {
-            let copies = [(&a, host_report), (&b, peer_report)]
-                .into_iter()
-                .flat_map(|(path, report)| {
-                    report.conflicts.into_iter().map(move |name| fs::read_to_string(path.with_file_name(name)).unwrap())
-                })
-                .collect::<Vec<_>>();
-            assert_eq!(copies.len(), 1);
-            assert_ne!(copies[0], fs::read_to_string(&a).unwrap());
-        } else {
-            assert!(host_report.conflicts.is_empty() && peer_report.conflicts.is_empty());
-            assert_eq!(host_report.published.len() + peer_report.published.len(), 1);
-            host.blobs().put(&fs::read(&b).unwrap()).unwrap();
-            peer.blobs().put(&fs::read(&a).unwrap()).unwrap();
-            push(&mut peer, &mut host);
-            pull(&mut peer, &host);
-            for ws in [&mut host, &mut peer] {
-                let report = ws.sync_project(&user, false).unwrap();
-                assert!(report.published.is_empty() && report.conflicts.is_empty());
-            }
-            let merged = fs::read_to_string(&a).unwrap();
-            assert!(merged.starts_with(seed) && merged.contains("# left") && merged.contains("# right"));
-            let library = Bibliography::read(&merged);
-            assert!(library.get("one").is_some() && library.get("two").is_some());
-        }
-        assert_eq!(fs::read(&a).unwrap(), fs::read(&b).unwrap());
-        assert_eq!(shape(&host), shape(&peer));
-    }
-}
-
-#[test]
 fn concurrent_project_registers() {
     use std::fs;
     let dir = tempfile::tempdir().unwrap();
@@ -564,10 +499,23 @@ fn concurrent_project_registers() {
         assert_eq!(shape(&host), shape(&peer));
         let left = host.sync_project(&dir.path().join("user"), false).unwrap();
         let right = peer.sync_project(&dir.path().join("user"), false).unwrap();
-        assert!(left.published.is_empty() && right.published.is_empty());
-        assert_eq!([left.superseded, right.superseded].concat(), ["lib.typ"]);
-        assert_eq!(fs::read(&a).ok(), fs::read(&b).ok());
-        assert!(theirs.is_none() || a.exists());
+        if theirs.is_some() {
+            // The Device Whose Version Lost Keeps It Beside the Winner.
+            assert!(left.published.is_empty() && right.published.is_empty());
+            let copies: Vec<_> =
+                left.conflicts.iter().map(|name| (&a, name)).chain(right.conflicts.iter().map(|name| (&b, name))).collect();
+            let [(lost, copy)] = copies[..] else { panic!("one conflict copy, not {copies:?}") };
+            let kept = fs::read_to_string(lost.with_file_name(copy)).unwrap();
+            assert!(kept == ours || Some(kept.as_str()) == theirs);
+            assert_ne!(kept.as_bytes(), fs::read(&a).unwrap());
+        } else {
+            // An Edit Beats a Deletion, Even a Later One.
+            push(&mut peer, &mut host);
+            pull(&mut peer, &host);
+            peer.sync_project(&dir.path().join("user"), false).unwrap();
+            assert_eq!(fs::read(&a).unwrap(), ours.as_bytes());
+        }
+        assert_eq!(fs::read(&a).unwrap(), fs::read(&b).unwrap());
     }
 }
 
@@ -589,7 +537,7 @@ fn project_replicas() {
     push(&mut peer, &mut host);
     pull(&mut peer, &host);
     assert_eq!(shape(&host), shape(&peer));
-    assert_eq!(peer.sync_project(&dir.path().join("user"), false).unwrap().pending, ["lib.typ"]);
+    assert_eq!(peer.sync_project(&dir.path().join("user"), false).unwrap().pending.keys().collect::<Vec<_>>(), ["lib.typ"]);
     host.blobs().put(b"other").unwrap();
     peer.blobs().put(b"first").unwrap();
     peer.sync_project(&dir.path().join("user"), false).unwrap();
@@ -603,7 +551,7 @@ fn project_replicas() {
     host.blobs().put(b"second").unwrap();
     push(&mut peer, &mut host);
     let report = host.sync_project(&dir.path().join("user"), false).unwrap();
-    assert!(report.superseded.is_empty());
+    assert!(report.conflicts.is_empty());
     assert_eq!(fs::read(a.join("lib.typ")).unwrap(), b"second");
 
     // A Local Save and an Incoming Save.
@@ -616,16 +564,24 @@ fn project_replicas() {
     assert_eq!(fs::read(b.join(&conflict)).unwrap(), b"local");
     assert_eq!(fs::read(b.join("lib.typ")).unwrap(), b"remote");
 
-    // An Incoming Delete Preserves an Unpublished Edit.
+    // An Unpublished Edit Beats an Incoming Delete.
     fs::remove_file(a.join("lib.typ")).unwrap();
     fs::write(b.join("lib.typ"), "saved").unwrap();
     host.sync_project(&dir.path().join("user"), false).unwrap();
     pull(&mut peer, &host);
-    let conflict = peer.sync_project(&dir.path().join("user"), false).unwrap().conflicts.remove(0);
-    assert_eq!(fs::read(b.join(&conflict)).unwrap(), b"saved");
-    assert!(!b.join("lib.typ").exists());
+    let report = peer.sync_project(&dir.path().join("user"), false).unwrap();
+    assert!(report.published.contains(&"lib.typ".into()) && report.conflicts.is_empty());
+    host.blobs().put(b"saved").unwrap();
+    push(&mut peer, &mut host);
+    host.sync_project(&dir.path().join("user"), false).unwrap();
+    assert_eq!(fs::read(a.join("lib.typ")).unwrap(), b"saved");
 
     // The Same File Register Can Be Reattached.
+    fs::remove_file(a.join("lib.typ")).unwrap();
+    host.sync_project(&dir.path().join("user"), false).unwrap();
+    pull(&mut peer, &host);
+    peer.sync_project(&dir.path().join("user"), false).unwrap();
+    assert!(!b.join("lib.typ").exists());
     fs::write(a.join("lib.typ"), "again").unwrap();
     host.sync_project(&dir.path().join("user"), false).unwrap();
     pull(&mut peer, &host);

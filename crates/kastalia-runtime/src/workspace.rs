@@ -234,7 +234,7 @@ pub struct Workspace {
     index: Index,
 
     pub(crate) source_keys: HashSet<String>,
-    pub(crate) project_backoff: Arc<std::sync::Mutex<crate::project::Backoff>>,
+    pub(crate) project_gate: Arc<std::sync::Mutex<()>>,
     revision: u64,
     /// The save a failed write left in memory.
     pending: Option<Save>,
@@ -384,7 +384,7 @@ impl Workspace {
             blobs: Arc::from(blobs),
             index,
             source_keys: HashSet::new(),
-            project_backoff: Arc::default(),
+            project_gate: Arc::default(),
             revision: 0,
             pending: None,
             background: None,

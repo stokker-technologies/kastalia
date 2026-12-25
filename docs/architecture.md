@@ -13,7 +13,7 @@ Kastalia is twenty-eight crates with dependencies pointing down the list, plus t
 | `kastalia-pdf` | PDF document workers, window rendering, bookmarks, positioned text, selection and search |
 | `kastalia-epub` | Reflowable EPUB books, canonical chapter text, styled blocks, resources, navigation and search |
 | `kastalia-voice` | [Speech synthesis and translation](voice.md), Google Cloud providers, the device clip cache and in-memory translations |
-| `kastalia-bibliography` | Hayagriva YAML, BibLaTeX import, source drafts, CSL citations, Typst citation selection and three-way merging by key |
+| `kastalia-bibliography` | Hayagriva YAML, BibLaTeX import, source drafts, CSL citations and Typst citation selection |
 | `kastalia-typst` | Typst project paths, portable file policy, bounded overlays, fingerprints, editor launch and directory watches |
 | `kastalia-spell` | Spell checking: which words of a block are prose, Hunspell dictionaries read with spellbook (English bundled, others downloaded on request), guesses, autocorrect and the personal word list |
 | `kastalia-math` | Typesetting `$math$` formulas with Typst into cached coverage masks, with the bundled New Computer Modern Math font |
