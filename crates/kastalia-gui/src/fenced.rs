@@ -38,7 +38,7 @@ use gpui_kit::*;
 // Local Imports
 use crate::app::{Caret, Outliner, key};
 use crate::board::{self, View};
-use crate::clipboard::{self, Copy};
+use crate::clipboard;
 use crate::components::{HoverTools, ToolButton, v_stack};
 use crate::diagram::{Shown, State};
 use crate::figure::{align_menu, figure_menu, justify};
@@ -201,24 +201,37 @@ impl Outliner {
 
     /// Puts the diagram `source` on the clipboard as an image, drawn larger than on screen.
     pub(crate) fn copy_diagram(&mut self, source: &str, cx: &mut Context<Self>) {
-        let copied = match self.diagrams.ready(source) {
-            Some(shown) => kastalia_diagram::png(&shown.svg, COPY_SCALE)
-                .map_err(|error| error.to_string())
-                .and_then(|png| clipboard::copy(Copy::Image { bytes: png, kind: "image/png".into() }, cx)),
-            None => Err("The diagram is not drawn yet.".to_owned()),
+        let svg = self.diagrams.ready(source).map(|shown| shown.svg);
+        let draw = move || {
+            let svg = svg.ok_or("The diagram is not drawn yet.")?;
+            kastalia_diagram::png(&svg, COPY_SCALE).map(|png| (png, "png".to_owned())).map_err(|error| error.to_string())
         };
-        match copied {
-            Ok(()) => self.inform("Copied the diagram."),
-            Err(error) => self.status = Some(error.into()),
-        }
-        cx.notify();
+        self.copy_picture("Copied the diagram.", draw, cx);
+    }
+
+    /// Copies the image `draw` makes on a worker, then says `told`.
+    pub(crate) fn copy_picture(
+        &mut self, told: impl Into<SharedString>, draw: impl FnOnce() -> Result<(Vec<u8>, String), String> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let (copying, told) = (clipboard::copy_image(draw, cx), told.into());
+        cx.spawn(async move |this, cx| {
+            let copied = copying.await;
+            this.update(cx, |this, cx| {
+                match copied {
+                    Ok(()) => this.inform(told),
+                    Err(error) => this.status = Some(error.into()),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub(crate) fn copy_text(&mut self, text: String, what: &str, cx: &mut Context<Self>) {
-        match clipboard::copy(Copy::Text(text), cx) {
-            Ok(()) => self.inform(format!("Copied the {what}.")),
-            Err(error) => self.status = Some(error.into()),
-        }
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.inform(format!("Copied the {what}."));
         cx.notify();
     }
 

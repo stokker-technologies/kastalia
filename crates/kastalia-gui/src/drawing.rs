@@ -70,7 +70,6 @@ use gpui_kit::*;
 // Local Imports
 use crate::app::{Caret, Outliner, key};
 use crate::board::{self, View};
-use crate::clipboard::{self, Copy};
 use crate::components::{HoverTools, ToolButton, h_stack, icon, v_stack};
 use crate::figure::{align_menu, figure_menu, justify, over};
 use crate::later::Later;
@@ -1011,15 +1010,26 @@ impl Outliner {
         cx.notify();
     }
 
-    /// Places the picture `bytes` on the open drawing, in the middle of what is shown, no larger
-    /// than its own size or most of the view, and selects it. The bytes go to the blob store first,
-    /// so the edit that places the picture only names them.
-    pub(crate) fn place_picture(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
-        if self.sketch.is_none() {
-            return;
-        }
-        let stored = store_picture(self.workspace.blobs(), bytes);
-        self.place_stored_picture(stored, cx);
+    /// Places the pictures `read` returns on the open drawing, each in the middle of what is shown, no
+    /// larger than its own size or most of the view, and selects the last. A worker puts their bytes in
+    /// the blob store first, so the edit that places a picture only names them.
+    fn place_pictures<I: IntoIterator<Item = Result<Vec<u8>, String>>>(
+        &mut self, read: impl FnOnce() -> I + Send + 'static, cx: &mut Context<Self>,
+    ) {
+        let Some(block) = self.sketch.as_ref().map(|sketch| sketch.block) else { return };
+        let (session, blobs) = (self.workspace.session(), self.workspace.blob_store());
+        let storing =
+            cx.background_spawn(async move { read().into_iter().map(|bytes| store_picture(blobs.as_ref(), &bytes?)).collect::<Vec<_>>() });
+        cx.spawn(async move |this, cx| {
+            let stored = storing.await;
+            this.update(cx, |this, cx| {
+                if session.belongs_to(&this.workspace) && this.sketch.as_ref().is_some_and(|sketch| sketch.block == block) {
+                    stored.into_iter().for_each(|picture| this.place_stored_picture(picture, cx));
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn place_stored_picture(&mut self, stored: Result<(String, (f32, f32)), String>, cx: &mut Context<Self>) {
@@ -1071,7 +1081,7 @@ impl Outliner {
             })
         });
         let Some(bytes) = image else { return false };
-        self.place_picture(&bytes, cx);
+        self.place_pictures(|| [Ok(bytes)], cx);
         true
     }
 
@@ -1085,18 +1095,8 @@ impl Outliner {
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else { return };
-            let Ok((session, blobs)) = this.update(cx, |this, _| (this.workspace.session(), this.workspace.blob_store())) else { return };
-            let read = move |path: PathBuf| match std::fs::read(&path) {
-                Ok(bytes) => store_picture(blobs.as_ref(), &bytes),
-                Err(error) => Err(format!("Cannot read {}: {error}", path.display())),
-            };
-            let stored = cx.background_spawn(async move { paths.into_iter().map(read).collect::<Vec<_>>() }).await;
-            this.update(cx, |this, cx| {
-                if session.belongs_to(&this.workspace) {
-                    stored.into_iter().for_each(|picture| this.place_stored_picture(picture, cx));
-                }
-            })
-            .ok();
+            let read = |path: PathBuf| std::fs::read(&path).map_err(|error| format!("Cannot read {}: {error}", path.display()));
+            this.update(cx, |this, cx| this.place_pictures(move || paths.into_iter().map(read), cx)).ok();
         })
         .detach();
     }
@@ -1773,23 +1773,14 @@ impl Outliner {
 
     /// Puts the drawing written as `body` on the clipboard as an image on the page's background.
     pub(crate) fn copy_drawing(&mut self, body: &str, cx: &mut Context<Self>) {
-        let palette = self.palette;
-        let drawing = Drawing::parse(body);
-        let blobs = self.workspace.blobs();
-        let copied = kastalia_ink::png(
-            &drawing,
-            COPY_SCALE,
-            |colour| rgb(colour_of(colour, &palette)),
-            Some(rgb(palette.ground)),
-            |hash| blobs.get(hash).ok(),
-        )
-        .ok_or_else(|| "The drawing could not be drawn.".to_owned())
-        .and_then(|png| clipboard::copy(Copy::Image { bytes: png, kind: "image/png".into() }, cx));
-        match copied {
-            Ok(()) => self.inform("Copied the drawing."),
-            Err(error) => self.status = Some(error.into()),
-        }
-        cx.notify();
+        let (palette, blobs, body) = (self.palette, self.workspace.blob_store(), body.to_owned());
+        let draw = move || {
+            let colour = |colour| rgb(colour_of(colour, &palette));
+            kastalia_ink::png(&Drawing::parse(&body), COPY_SCALE, colour, Some(rgb(palette.ground)), |hash| blobs.get(hash).ok())
+                .map(|png| (png, "png".to_owned()))
+                .ok_or_else(|| "The drawing could not be drawn.".to_owned())
+        };
+        self.copy_picture("Copied the drawing.", draw, cx);
     }
 
     /// A drawing block that is not being edited as text: at rest, or open for drawing. A drawing

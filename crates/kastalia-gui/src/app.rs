@@ -45,6 +45,7 @@ use crate::menu::{
 };
 use crate::settings::{self, Choice, Panel, Settings};
 use crate::slash::FileKind;
+use crate::switching::Doing;
 use crate::system::{self, Opening};
 use crate::theme::{self, Named, Palette};
 use kastalia_domain::file_block::{self, InlineFile};
@@ -119,8 +120,8 @@ pub struct Outliner {
     // The registered graphs; saved to the config directory when there is one.
     pub(crate) registry: Registry,
     pub(crate) secrets: Arc<dyn Secrets>,
-    // The graphs whose data is on its way to the trash, which cannot be opened or removed meanwhile.
-    deleting: Vec<String>,
+    /// The graphs being opened, closed or deleted.
+    pub(crate) busy: crate::switching::Busy,
     /// The files on their way into blocks.
     pub(crate) adding: Vec<crate::adding::Adding>,
     // The graph the Graphs view is editing the remote of.
@@ -510,7 +511,7 @@ impl Outliner {
             data_dir,
             registry,
             secrets,
-            deleting: Vec::new(),
+            busy: crate::switching::Busy::default(),
             add_mode: crate::add_graph::AddMode::Create,
             add_name,
             graph_filter,
@@ -811,19 +812,19 @@ impl Outliner {
             self.status = Some("Open another graph before deleting this one.".into());
             return cx.notify();
         }
-        if self.refuse_deleting(name, cx) {
+        if self.refuse_busy(name, cx) {
             return;
         }
         let Some(graph) = self.registry.get(name).cloned() else { return };
         let name = graph.name.clone();
-        self.deleting.push(name.clone());
+        self.busy.begin(&name, Doing::Deleting);
         self.inform(format!("Deleting {name}…"));
         cx.notify();
         let trashing = cx.background_spawn(async move { trash(&graph) });
         cx.spawn(async move |this, cx| {
             let result = trashing.await;
             this.update(cx, |this, cx| {
-                this.deleting.retain(|deleting| *deleting != name);
+                this.busy.end(&name, Doing::Deleting);
                 match result.and_then(|shared| Ok((this.registry.remove(&name)?, shared))) {
                     Ok((graph, shared)) => {
                         for remote in &graph.remotes {
@@ -850,16 +851,6 @@ impl Outliner {
             .ok();
         })
         .detach();
-    }
-
-    /// Whether `name` is being deleted, which the status line then says.
-    pub(crate) fn refuse_deleting(&mut self, name: &str, cx: &mut Context<Self>) -> bool {
-        let deleting = self.deleting.iter().any(|deleting| deleting.eq_ignore_ascii_case(name));
-        if deleting {
-            self.status = Some(format!("{name} is being deleted.").into());
-            cx.notify();
-        }
-        deleting
     }
 
     /// Shows a message that reports, not warns: in the status bar's quiet style.
@@ -891,7 +882,7 @@ impl Outliner {
 
     /// Forgets a graph; its database and files stay where they are.
     pub(crate) fn forget_graph(&mut self, name: &str, cx: &mut Context<Self>) {
-        if self.refuse_deleting(name, cx) {
+        if self.refuse_busy(name, cx) {
             return;
         }
         if name.eq_ignore_ascii_case(&self.graph_name) {
@@ -1408,20 +1399,9 @@ impl Outliner {
 
     /// Copies an attached image to the clipboard, as PNG, for pasting into chats and documents.
     pub(crate) fn copy_file(&mut self, file: &File, cx: &mut Context<Self>) {
-        let copied = self.workspace.blobs().get(&file.hash).map_err(|error| error.to_string()).and_then(|bytes| {
-            crate::clipboard::copy(
-                crate::clipboard::Copy::Image {
-                    bytes,
-                    kind: file.media_type().to_owned(),
-                },
-                cx,
-            )
-        });
-        match copied {
-            Ok(()) => self.inform(format!("Copied {}.", file.name)),
-            Err(error) => self.status = Some(error.into()),
-        }
-        cx.notify();
+        let (blobs, hash, kind) = (self.workspace.blob_store(), file.hash.clone(), file.media_type().to_owned());
+        let read = move || blobs.get(&hash).map(|bytes| (bytes, kind)).map_err(|error| error.to_string());
+        self.copy_picture(format!("Copied {}.", file.name), read, cx);
     }
 
     /// Saves a file to the Downloads folder under its own name, numbered when the name is taken.
@@ -1568,7 +1548,7 @@ impl Outliner {
 
     /// Converts the open graph to tags as their own kind: every page something tags becomes a tag,
     /// and `#` references to journal days become links. A backup is taken first when anything changes.
-    fn adopt_all_tags(&mut self) {
+    pub(crate) fn adopt_all_tags(&mut self) {
         let titles: Vec<String> = self.workspace.index().tags().into_iter().map(|(title, _)| title).collect();
         let workspace = &self.workspace;
         let Some(edit) = workspace.read(|graph| tag::adopt(graph, workspace.index(), titles.iter().map(String::as_str))) else { return };
@@ -1763,7 +1743,7 @@ impl Outliner {
     }
 
     /// Shows `route` without touching the back and forward history.
-    fn show(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn show(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_text(window, cx);
         self.notice = None;
         self.stop_editing();
@@ -1877,72 +1857,6 @@ impl Outliner {
         let result = self.workspace.apply(SetProperty { node, key, value: None });
         self.report(result);
         cx.notify();
-    }
-
-    /// Opens the registered graph named `name`, or registers a new one in its own folder.
-    pub(crate) fn switch_graph(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.refuse_deleting(name, cx) {
-            return;
-        }
-        if !self.ready_to_leave(window, cx) {
-            return;
-        }
-        let registered = match self.registry.get(name) {
-            Some(graph) => Ok(graph.clone()),
-            None => self.registry.create_in(name, &self.library()).cloned(),
-        };
-        let graph = match registered {
-            Ok(graph) => graph,
-            Err(error) => {
-                self.status = Some(format!("Cannot add the graph {name}: {error}").into());
-                cx.notify();
-                return;
-            }
-        };
-        self.save_registry();
-        let (name, path) = (graph.name.as_str(), graph.path.clone());
-        // The Open Graph Is Already Ours; Opening It Again Would Meet Its Own Writer Lock.
-        if self.workspace.path() == Some(path.as_path()) {
-            self.navigate(Route::Journals, window, cx);
-            return;
-        }
-        let mut workspace = match crate::open(path, Some(&graph.remotes)) {
-            Ok(workspace) => workspace,
-            Err(error) => {
-                self.status = Some(error.to_string().into());
-                return cx.notify();
-            }
-        };
-        if let Err(error) = workspace.today() {
-            self.status = Some(error.to_string().into());
-        }
-        // The Service and the Sync Run Calls on the Open Workspace, So They Stop Before the Graph Changes.
-        self.service = None;
-        self.peers.stop();
-        self.media.update(cx, |player, cx| player.close(cx));
-        // The Viewer's PDF and Highlights Belong to the Previous Graph.
-        self.pdf = Default::default();
-        let previous = std::mem::replace(&mut self.workspace, workspace);
-        if let Err(error) = previous.close() {
-            tracing::warn!(%error, "closing the previous graph");
-        }
-        // The Name Comes First: the Service Reads the Graph's Agent Approvals by It.
-        self.graph_name = name.to_owned();
-        self.settings.graph = Some(name.to_owned());
-        self.save_settings();
-        self.follow_typst_folders(cx);
-        self.serve(window, cx);
-        self.connect_peers(window, cx);
-        self.right.clear();
-        self.derived = Derived::default();
-        self.graph_board.refit();
-        self.stop_editing();
-        self.adopt_all_tags();
-        self.prune_journals();
-        // Pages of the Previous Graph Mean Nothing Here.
-        self.back.clear();
-        self.forward.clear();
-        self.show(Route::Journals, window, cx);
     }
 
     /// Enter: keeps the text before the caret and moves the rest into a new block below.
@@ -4671,7 +4585,7 @@ pub(crate) mod tests {
             assert!(asked.load(Ordering::SeqCst));
             outliner.read_with(cx, |this, _| {
                 assert_eq!(this.registry.get("Old").is_some(), fails, "a graph that cannot be deleted stays listed");
-                assert!(this.deleting.is_empty());
+                assert!(this.busy.is_empty());
                 assert_eq!(this.notice.as_deref() == Some("Gone."), !fails);
             });
         }

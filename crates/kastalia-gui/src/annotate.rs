@@ -35,7 +35,6 @@ use gpui_kit::*;
 // Local Imports
 use crate::app::Outliner;
 use crate::board::View;
-use crate::clipboard::{self, Copy};
 use crate::drawing::{Backdrop, Brush, Inked, Sketch};
 use kastalia_domain::edits::EditBlock;
 use kastalia_domain::{File, NodeId, file_block};
@@ -131,31 +130,15 @@ impl Outliner {
     /// in the background, else the file itself.
     pub(crate) fn copy_image(&mut self, block: Option<NodeId>, file: &File, cx: &mut Context<Self>) {
         let Some(inked) = block.and_then(|block| self.annotations(block, &file.hash)) else { return self.copy_file(file, cx) };
-        let bytes = match self.workspace.blobs().get(&file.hash) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                self.status = Some(error.to_string().into());
-                return cx.notify();
-            }
+        let (blobs, hash) = (self.workspace.blob_store(), file.hash.clone());
+        let (drawing, paper) = (inked.drawing.over(&hash), inked.drawing.paper());
+        let draw = move || {
+            let bytes = blobs.get(&hash).map_err(|error| error.to_string())?;
+            kastalia_ink::png(&drawing, 1., Colour::light, paper, |_| Some(bytes.clone()))
+                .map(|png| (png, "png".to_owned()))
+                .ok_or_else(|| "The annotated image could not be drawn.".to_owned())
         };
-        let (drawing, paper) = (inked.drawing.over(&file.hash), inked.drawing.paper());
-        let drawn = cx.background_spawn(async move { kastalia_ink::png(&drawing, 1., Colour::light, paper, |_| Some(bytes.clone())) });
-        let name = file.name.clone();
-        cx.spawn(async move |this, cx| {
-            let drawn = drawn.await;
-            this.update(cx, |this, cx| {
-                let copied = drawn
-                    .ok_or_else(|| "The annotated image could not be drawn.".to_owned())
-                    .and_then(|png| clipboard::copy(Copy::Image { bytes: png, kind: "image/png".into() }, cx));
-                match copied {
-                    Ok(()) => this.inform(format!("Copied {name} with its annotations.")),
-                    Err(error) => this.status = Some(error.into()),
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+        self.copy_picture(format!("Copied {} with its annotations.", file.name), draw, cx);
     }
 }
 
