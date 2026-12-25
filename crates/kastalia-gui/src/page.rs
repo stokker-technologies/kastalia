@@ -76,6 +76,14 @@ pub(crate) const EDITOR_INSET_Y: f32 = 8.;
 
 /* === Structs === */
 
+/// Which of the sections under a page are open.
+pub struct Sections {
+    linked: bool,
+    pub(crate) unlinked: bool,
+    tagged: bool,
+    child_pages: bool,
+}
+
 /// One word of a block laid out word by word, exactly as wide as its glyphs. Text elements round their
 /// width up to a whole pixel, which would add up along a line and shift it when editing starts.
 #[derive(IntoElement)]
@@ -91,6 +99,17 @@ struct Word {
 /* === Traits === */
 
 /* === Implementations === */
+
+impl Default for Sections {
+    fn default() -> Self {
+        Self {
+            linked: true,
+            unlinked: false,
+            tagged: true,
+            child_pages: true,
+        }
+    }
+}
 
 impl RenderOnce for Word {
     fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
@@ -505,11 +524,11 @@ impl Outliner {
         div().pt_12().child(
             v_stack()
                 .gap_2()
-                .child(Disclosure::new("child-pages", self.child_pages_open, heading).on_click(cx.listener(|this, _, _, cx| {
-                    this.child_pages_open = !this.child_pages_open;
+                .child(Disclosure::new("child-pages", self.sections.child_pages, heading).on_click(cx.listener(|this, _, _, cx| {
+                    this.sections.child_pages = !this.sections.child_pages;
                     cx.notify();
                 })))
-                .when(self.child_pages_open, |section| {
+                .when(self.sections.child_pages, |section| {
                     section.children(rows.into_iter().zip(titles).map(|((child, depth), title)| {
                         h_stack()
                             .id(("child-page", key(child)))
@@ -658,7 +677,7 @@ impl Outliner {
         // While Edited, the Block Takes the Size of the Text Typed, So a New Heading Grows at Once.
         let scale = if editing { crate::format::heading_scale(&self.editor.read(cx).value()) } else { scale };
         // The Pictures Follow the Text Being Typed Too, So One Goes the Moment Its File Does.
-        let held = match editing && self.coding.is_none() {
+        let held = match editing && self.code_box.open.is_none() {
             true => file_block::spans(&self.editor.read(cx).value()).into_iter().map(|(_, held)| held).collect(),
             false => held,
         };
@@ -689,9 +708,9 @@ impl Outliner {
                 let editor = div()
                     .relative()
                     .w_full()
-                    .when(self.coding.is_some(), |editor| editor.child(self.render_code_editor(cx)))
-                    .when(self.coding.is_none(), |editor| editor.child(self.render_editor(cx)))
-                    .when(self.coding.is_none(), |editor| {
+                    .when(self.code_box.open.is_some(), |editor| editor.child(self.render_code_editor(cx)))
+                    .when(self.code_box.open.is_none(), |editor| editor.child(self.render_editor(cx)))
+                    .when(self.code_box.open.is_none(), |editor| {
                         editor.child(deferred(div().absolute().top(px(-36.)).left_0().child(self.format_bar.clone())).with_priority(1))
                     })
                     .when_some(self.render_slash(cx), |editor, palette| {
@@ -893,8 +912,8 @@ impl Outliner {
                 problems.extend(self.file_problem(None, cx));
             }
             // An Open Drawing Was Read Already, and Its Text Changes With Every Stroke.
-            Some(Err(AtRest::Fenced(Fenced::Drawing(body)))) if self.sketch.as_ref().is_none_or(|sketch| sketch.block != id) => {
-                let inked = self.inks.get(body);
+            Some(Err(AtRest::Fenced(Fenced::Drawing(body)))) if self.drawing.sketch.as_ref().is_none_or(|sketch| sketch.block != id) => {
+                let inked = self.drawing.inks.get(body);
                 if !inked.unread.is_empty() {
                     problems.push(Problem::drawing(&inked.unread));
                 }
@@ -1146,9 +1165,9 @@ impl Outliner {
     /// Whether the pages of `listing` are shown under its title.
     pub(crate) fn listing_open(&self, listing: Listing) -> bool {
         match listing {
-            Listing::Tagged => self.tagged_open,
-            Listing::Linked => self.linked_open,
-            Listing::Unlinked => self.unlinked_open,
+            Listing::Tagged => self.sections.tagged,
+            Listing::Linked => self.sections.linked,
+            Listing::Unlinked => self.sections.unlinked,
         }
     }
 
@@ -1158,7 +1177,7 @@ impl Outliner {
         match listing {
             Listing::Tagged => self.derived.tagging(&self.workspace, page).1.clone(),
             Listing::Linked => self.derived.linked(&self.workspace, page),
-            Listing::Unlinked if self.unlinked_open => self.derived.unlinked(&self.workspace, page),
+            Listing::Unlinked if self.sections.unlinked => self.derived.unlinked(&self.workspace, page),
             Listing::Unlinked => Groups::default(),
         }
     }
@@ -1171,9 +1190,9 @@ impl Outliner {
         let title = |id: &'static str, title: String| Disclosure::new(id, open, title);
         let toggle = cx.listener(move |this, _: &ClickEvent, _, cx| {
             let open = match listing {
-                Listing::Tagged => &mut this.tagged_open,
-                Listing::Linked => &mut this.linked_open,
-                Listing::Unlinked => &mut this.unlinked_open,
+                Listing::Tagged => &mut this.sections.tagged,
+                Listing::Linked => &mut this.sections.linked,
+                Listing::Unlinked => &mut this.sections.unlinked,
             };
             *open = !*open;
             cx.notify();

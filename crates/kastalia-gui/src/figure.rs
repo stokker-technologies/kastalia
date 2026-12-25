@@ -206,7 +206,7 @@ impl Outliner {
         let selected = self.selected();
         let candidates = [
             self.diagram_board.as_ref().map(|board| board.block),
-            self.sketch.as_ref().map(|sketch| sketch.block),
+            self.drawing.sketch.as_ref().map(|sketch| sketch.block),
             self.editing,
             (selected.len() == 1).then(|| selected[0]),
         ];

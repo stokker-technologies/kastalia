@@ -327,7 +327,7 @@ impl Outliner {
                     .when(form.graphs.len() > crate::graphs::FILTER_FROM, |list| list.child(Input::new(&form.filter).small()))
                     .child(rows)
                     .child(field("New Graph"))
-                    .child(Input::new(&self.add_name).small())
+                    .child(Input::new(&self.graph_form.name).small())
             }
         };
         v_stack()
@@ -824,7 +824,7 @@ impl Outliner {
     /// Makes the graph named in Add Graph on the chosen server, and opens it.
     pub(crate) fn server_create_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = self.server.session.clone() else { return };
-        let name = self.add_name.read(cx).value().trim().to_owned();
+        let name = self.graph_form.name.read(cx).value().trim().to_owned();
         if name.is_empty() {
             return self.server_fail("Name the new graph.".into(), cx);
         }
@@ -835,7 +835,7 @@ impl Outliner {
             Ok((id, name))
         };
         self.server_call(false, creating, window, cx, |this, (id, name), window, cx| {
-            this.add_name.update(cx, |input, cx| input.set_value("", window, cx));
+            this.graph_form.name.update(cx, |input, cx| input.set_value("", window, cx));
             this.server_open_graph(id, name, window, cx);
         });
     }

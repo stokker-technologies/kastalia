@@ -22,6 +22,7 @@
 /* === Imports === */
 
 // Standard Library Imports
+use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
@@ -59,6 +60,16 @@ const GAP: f32 = 4.;
 
 /* === Structs === */
 
+/// The Typst calls in the edited text.
+#[derive(Default)]
+pub struct Calls {
+    /// The function name under the pointer, for its docs card.
+    pub(crate) docs: Option<CallDocs>,
+
+    /// The text whose calls are coloured, so they are coloured once per change.
+    pub(crate) marked: RefCell<String>,
+}
+
 /// The function name under the pointer in the editor, and whether its card shows yet.
 pub struct CallDocs {
     /// The name's bytes in the editor's text, `#` included.
@@ -75,12 +86,12 @@ impl Outliner {
     /// already marked.
     pub(crate) fn mark_calls(&self, cx: &mut App) {
         let value = self.editor.read(cx).value().to_string();
-        if *self.marked_calls.borrow() == value {
+        if *self.calls.marked.borrow() == value {
             return;
         }
         let decorations = decorations(&value, &self.palette);
         let files = files(&value);
-        self.marked_calls.replace(value);
+        self.calls.marked.replace(value);
         self.editor.update(cx, |editor, cx| {
             editor.set_decorations(decorations, cx);
             // Refused While Text Is Being Composed, Which Keeps the Files It Had; the Next Change Asks Again.
@@ -105,7 +116,7 @@ impl Outliner {
             self.close_call_docs(cx);
             return;
         };
-        if self.call_docs.as_ref().is_some_and(|current| current.range == range) {
+        if self.calls.docs.as_ref().is_some_and(|current| current.range == range) {
             return;
         }
         let Some(mut docs) = lookup(&name) else {
@@ -117,15 +128,15 @@ impl Outliner {
         let wait = cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(DELAY).await;
             this.update(cx, |this, cx| {
-                if let Some(current) = this.call_docs.as_mut() {
+                if let Some(current) = this.calls.docs.as_mut() {
                     current.shown = true;
                     cx.notify();
                 }
             })
             .ok();
         });
-        let was_shown = self.call_docs.as_ref().is_some_and(|current| current.shown);
-        self.call_docs = Some(CallDocs {
+        let was_shown = self.calls.docs.as_ref().is_some_and(|current| current.shown);
+        self.calls.docs = Some(CallDocs {
             range,
             docs: Rc::new(docs),
             shown: false,
@@ -138,7 +149,7 @@ impl Outliner {
 
     /// Closes the card, as typing, leaving the name or leaving the block does.
     pub(crate) fn close_call_docs(&mut self, cx: &mut Context<Self>) {
-        if self.call_docs.take().is_some_and(|current| current.shown) {
+        if self.calls.docs.take().is_some_and(|current| current.shown) {
             cx.notify();
         }
     }
@@ -146,7 +157,7 @@ impl Outliner {
     /// The card of the function name under the pointer, once it has rested there: under the name, or
     /// above it when the window has no room below, so it never covers the name it describes.
     pub(crate) fn render_call_docs(&self, viewport: Pixels, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let current = self.call_docs.as_ref().filter(|current| current.shown && self.editing.is_some())?;
+        let current = self.calls.docs.as_ref().filter(|current| current.shown && self.editing.is_some())?;
         let bounds = self.editor.read(cx).range_to_bounds(&current.range)?;
         let (corner, at) = if bounds.bottom() + px(GAP + HEIGHT) <= viewport {
             (Anchor::TopLeft, point(bounds.left(), bounds.bottom() + px(GAP)))

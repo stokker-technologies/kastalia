@@ -50,6 +50,19 @@ const WIDTH: f32 = 340.;
 
 /* === Structs === */
 
+/// The slash-command palette.
+#[derive(Default)]
+pub struct SlashPalette {
+    pub(crate) open: Option<Slash>,
+
+    /// The slash Escape closed it at.
+    pub(crate) dismissed: Option<usize>,
+    commands: Commands,
+
+    /// The commands with the graph's templates, read as the palette opened.
+    offered: Commands,
+}
+
 /// One command in the palette.
 #[derive(Clone, Debug)]
 pub struct Command {
@@ -611,19 +624,20 @@ impl Outliner {
         let found = (!in_fence).then(|| detect(value, cursor)).flatten();
         let typing = found.is_some();
         // The Graph's Templates Are Read Once as the Palette Opens, Not on Every Keystroke.
-        if typing && self.slash.is_none() {
+        if typing && self.slash.open.is_none() {
             let templates = self.workspace.read(|graph| graph.templates());
-            self.slash_commands = self
+            self.slash.offered = self
+                .slash
                 .commands
                 .with_templates(&templates)
                 .with_snippets(self.typst.project.snippets())
                 .with_cards(self.typst.project.cards())
                 .with_plugins(&self.plugins.commands);
         }
-        self.slash = match found {
-            Some((start, _)) if self.slash_dismissed == Some(start) => None,
-            Some((start, query)) if !self.slash_commands.matching(&query).is_empty() => {
-                let selected = match &self.slash {
+        self.slash.open = match found {
+            Some((start, _)) if self.slash.dismissed == Some(start) => None,
+            Some((start, query)) if !self.slash.offered.matching(&query).is_empty() => {
+                let selected = match &self.slash.open {
                     Some(open) if open.start == start && open.query == query => open.selected,
                     _ => 0,
                 };
@@ -632,14 +646,14 @@ impl Outliner {
             _ => None,
         };
         if !typing {
-            self.slash_dismissed = None;
+            self.slash.dismissed = None;
         }
     }
 
     /// Moves the palette's pick by `delta`, wrapping around; false when no palette is open.
     pub(crate) fn move_slash(&mut self, delta: isize, cx: &mut Context<Self>) -> bool {
-        let Some(slash) = &mut self.slash else { return false };
-        let count = self.slash_commands.matching(&slash.query).len() as isize;
+        let Some(slash) = &mut self.slash.open else { return false };
+        let count = self.slash.offered.matching(&slash.query).len() as isize;
         if count > 0 {
             slash.selected = (slash.selected as isize + delta).rem_euclid(count) as usize;
         }
@@ -649,17 +663,17 @@ impl Outliner {
 
     /// Closes the palette and keeps the slash as text; false when no palette is open.
     pub(crate) fn dismiss_slash(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(slash) = self.slash.take() else { return false };
-        self.slash_dismissed = Some(slash.start);
+        let Some(slash) = self.slash.open.take() else { return false };
+        self.slash.dismissed = Some(slash.start);
         cx.notify();
         true
     }
 
     /// Runs the picked command, or the one at `index`; false when no palette is open.
     pub(crate) fn run_slash(&mut self, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(slash) = self.slash.take() else { return false };
+        let Some(slash) = self.slash.open.take() else { return false };
         let Some(command) =
-            self.slash_commands.matching(&slash.query).get(index.unwrap_or(slash.selected)).map(|command| (*command).clone())
+            self.slash.offered.matching(&slash.query).get(index.unwrap_or(slash.selected)).map(|command| (*command).clone())
         else {
             return true;
         };
@@ -834,9 +848,9 @@ impl Outliner {
 
     /// The open palette, placed under the edited block.
     pub(crate) fn render_slash(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let slash = self.slash.as_ref()?;
+        let slash = self.slash.open.as_ref()?;
         let palette = self.palette;
-        let found = self.slash_commands.matching(&slash.query);
+        let found = self.slash.offered.matching(&slash.query);
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut group = None;
         for (index, command) in found.iter().enumerate() {

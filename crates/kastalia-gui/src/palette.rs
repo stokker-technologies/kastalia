@@ -173,7 +173,7 @@ impl Outliner {
         let action = command.action.boxed_clone();
         if action.partial_eq(&crate::media::InsertTimestamp) && self.editing.is_some() {
             self.palette_state.open = false;
-            let focus = if self.coding.is_some() { self.code.focus_handle(cx) } else { self.editor.focus_handle(cx) };
+            let focus = if self.code_box.open.is_some() { self.code_box.editor.focus_handle(cx) } else { self.editor.focus_handle(cx) };
             window.focus(&focus, cx);
             window.dispatch_action(action, cx);
             cx.notify();

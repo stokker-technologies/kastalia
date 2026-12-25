@@ -97,9 +97,9 @@ impl Outliner {
         let from = match (self.editing, self.selection) {
             (Some(block), _) => {
                 let all = |value: &str, range: std::ops::Range<usize>| value.is_empty() || (range.start == 0 && range.end >= value.len());
-                let whole = match self.coding.is_some() {
+                let whole = match self.code_box.open.is_some() {
                     true => {
-                        let code = self.code.read(cx);
+                        let code = self.code_box.editor.read(cx);
                         all(&code.value(), code.selected_range())
                     }
                     false => {
@@ -203,7 +203,7 @@ impl Outliner {
                     false => !value[cursor..].contains('\n'),
                 }
             };
-            if !at_edge || self.coding.is_some() {
+            if !at_edge || self.code_box.open.is_some() {
                 let action: Box<dyn Action> =
                     if delta < 0 { Box::new(gpui_kit::base::actions::SelectUp) } else { Box::new(gpui_kit::base::actions::SelectDown) };
                 window.dispatch_action(action, cx);
@@ -369,7 +369,7 @@ impl Outliner {
     /// Ctrl+V while editing: an outline on the clipboard becomes blocks; anything else is pasted as text.
     fn paste_outline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = cx.read_from_clipboard().and_then(|item| item.text());
-        let Some(block) = self.editing.filter(|_| self.coding.is_none() && !self.in_fence(cx)) else {
+        let Some(block) = self.editing.filter(|_| self.code_box.open.is_none() && !self.in_fence(cx)) else {
             window.dispatch_action(Box::new(input::Paste), cx);
             return;
         };

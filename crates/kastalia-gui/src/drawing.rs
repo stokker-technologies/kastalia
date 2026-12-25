@@ -83,6 +83,15 @@ const COPY_SCALE: f32 = 2.;
 
 /* === Structs === */
 
+/// The drawings at rest and the one open for drawing.
+pub(crate) struct Drawings {
+    pub(crate) inks: Inks,
+    pub(crate) sketch: Option<Sketch>,
+
+    /// The field a drawing's text boxes are typed in.
+    pub(crate) text_box: TextField,
+}
+
 /// The decoded pictures of a drawing, one per item (none for strokes), and the item selected.
 #[derive(Default)]
 struct Pictures {
@@ -120,6 +129,16 @@ struct Placement {
 
 /* === Implementations === */
 
+impl Drawings {
+    pub(crate) fn new(window: &mut Window, cx: &mut App) -> Self {
+        Self {
+            inks: Inks::default(),
+            sketch: None,
+            text_box: TextField::new(window, cx),
+        }
+    }
+}
+
 impl Outliner {
     /// Opens the drawing block `block` for drawing, leaving any block being edited.
     pub(crate) fn start_sketch(&mut self, block: NodeId, window: &mut Window, cx: &mut Context<Self>) {
@@ -127,8 +146,8 @@ impl Outliner {
         self.commit_text(window, cx);
         self.stop_editing();
         let Some(body) = self.drawing_body(block) else { return };
-        let (brush, colour) = self.sketch.as_ref().map_or((Brush::Pen, Colour::Ink), |sketch| (sketch.brush, sketch.colour));
-        self.sketch = Some(Sketch::new(block, Drawing::parse(&body), brush, colour, None));
+        let (brush, colour) = self.drawing.sketch.as_ref().map_or((Brush::Pen, Colour::Ink), |sketch| (sketch.brush, sketch.colour));
+        self.drawing.sketch = Some(Sketch::new(block, Drawing::parse(&body), brush, colour, None));
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -137,7 +156,7 @@ impl Outliner {
     /// none is open. Annotations have no place but the board, so they close with it.
     pub(crate) fn stop_sketch(&mut self, cx: &mut Context<Self>) -> bool {
         self.store_typing(cx);
-        if let Some(sketch) = self.sketch.as_mut().filter(|sketch| sketch.board.is_some() && sketch.image.is_none()) {
+        if let Some(sketch) = self.drawing.sketch.as_mut().filter(|sketch| sketch.board.is_some() && sketch.image.is_none()) {
             sketch.board = None;
             if sketch.brush == Brush::Hand {
                 sketch.brush = Brush::Pen;
@@ -145,7 +164,7 @@ impl Outliner {
             cx.notify();
             return true;
         }
-        let open = self.sketch.take().is_some();
+        let open = self.drawing.sketch.take().is_some();
         if open {
             cx.notify();
         }
@@ -154,14 +173,14 @@ impl Outliner {
 
     /// Opens the open drawing as a whiteboard over the whole window.
     pub(crate) fn expand_sketch(&mut self, cx: &mut Context<Self>) {
-        let Some(sketch) = &mut self.sketch else { return };
+        let Some(sketch) = &mut self.drawing.sketch else { return };
         sketch.board = Some(Rc::new(Cell::new(View::new())));
         cx.notify();
     }
 
     /// Zooms the whiteboard by `factor` around its middle, or fits the canvas to it with `None`.
     pub(crate) fn zoom_board(&mut self, factor: Option<f32>, cx: &mut Context<Self>) {
-        let Some(sketch) = &self.sketch else { return };
+        let Some(sketch) = &self.drawing.sketch else { return };
         let Some(board) = &sketch.board else { return };
         let mut view = board.get();
         view.step(factor, sketch.extent());
@@ -171,18 +190,18 @@ impl Outliner {
 
     /// Reads the open drawing again from its block, after undo or redo changed it.
     pub(crate) fn reload_sketch(&mut self) {
-        let Some(sketch) = &self.sketch else { return };
+        let Some(sketch) = &self.drawing.sketch else { return };
         let stored = match &sketch.image {
             Some(image) => self.annotations_on(sketch.block, image),
             None => self.drawing_body(sketch.block).map(|body| Drawing::parse(&body)),
         };
         match stored {
             Some(drawing) => {
-                if let Some(sketch) = &mut self.sketch {
+                if let Some(sketch) = &mut self.drawing.sketch {
                     sketch.follow(drawing);
                 }
             }
-            None => self.sketch = None,
+            None => self.drawing.sketch = None,
         }
     }
 
@@ -207,7 +226,7 @@ impl Outliner {
                 return;
             }
             self.sketch_drag(at, px(0.), even, cx);
-            if let Some(shape) = self.sketch.as_mut().and_then(Sketch::placed) {
+            if let Some(shape) = self.drawing.sketch.as_mut().and_then(Sketch::placed) {
                 shape.through.push(shape.to);
             }
         } else if !self.type_at(at, clicks, window, cx) {
@@ -217,14 +236,14 @@ impl Outliner {
 
     /// Whether a line or arrow is being drawn point by point.
     pub(crate) fn placing(&self) -> bool {
-        self.sketch.as_ref().is_some_and(|sketch| sketch.placing)
+        self.drawing.sketch.as_ref().is_some_and(|sketch| sketch.placing)
     }
 
     /// Ends the line or arrow being drawn point by point and stores it as one edit: as it is shown, up
     /// to the pointer, or with `shown` false only up to the last point clicked, for a pointer that left
     /// to press a button. One left without a second point is dropped. False when none is being drawn.
     pub(crate) fn finish_points(&mut self, shown: bool, cx: &mut Context<Self>) -> bool {
-        let Some(sketch) = self.sketch.as_mut().filter(|sketch| sketch.placing) else { return false };
+        let Some(sketch) = self.drawing.sketch.as_mut().filter(|sketch| sketch.placing) else { return false };
         let changed = sketch.finish_points(shown);
         self.sketch_changed(changed, cx);
         true
@@ -233,7 +252,7 @@ impl Outliner {
     /// Takes back the last point of the line or arrow being drawn point by point, and drops it with
     /// its first point.
     pub(crate) fn remove_point(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(shape) = self.sketch.as_mut().and_then(Sketch::placed) else { return false };
+        let Some(shape) = self.drawing.sketch.as_mut().and_then(Sketch::placed) else { return false };
         if shape.through.pop().is_none() {
             return self.drop_points(cx);
         }
@@ -243,28 +262,28 @@ impl Outliner {
 
     /// Drops the line or arrow being drawn point by point; false when none is.
     pub(crate) fn drop_points(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(sketch) = self.sketch.as_mut().filter(|sketch| sketch.placing) else { return false };
+        let Some(sketch) = self.drawing.sketch.as_mut().filter(|sketch| sketch.placing) else { return false };
         sketch.drop_points();
         cx.notify();
         true
     }
 
     pub(crate) fn sketch_press(&mut self, at: Sample, cx: &mut Context<Self>) {
-        let Some(sketch) = &mut self.sketch else { return };
+        let Some(sketch) = &mut self.drawing.sketch else { return };
         sketch.press(at);
         cx.notify();
     }
 
     /// Follows the pointer to `at`, `y` down the window; `even` as in `Sketch::drag`.
     pub(crate) fn sketch_drag(&mut self, at: Sample, y: Pixels, even: bool, cx: &mut Context<Self>) {
-        if self.sketch.as_mut().is_some_and(|sketch| sketch.drag(at, y, even)) {
+        if self.drawing.sketch.as_mut().is_some_and(|sketch| sketch.drag(at, y, even)) {
             cx.notify();
         }
     }
 
     /// Ends the gesture in progress and stores what it changed as one edit.
     pub(crate) fn sketch_release(&mut self, cx: &mut Context<Self>) {
-        let Some(sketch) = &mut self.sketch else { return };
+        let Some(sketch) = &mut self.drawing.sketch else { return };
         let changed = sketch.release();
         self.sketch_changed(changed, cx);
     }
@@ -279,7 +298,7 @@ impl Outliner {
 
     /// Stores the open drawing in its block, as one edit.
     fn store_sketch(&mut self, cx: &mut Context<Self>) {
-        let Some(sketch) = &self.sketch else { return };
+        let Some(sketch) = &self.drawing.sketch else { return };
         let (block, drawing) = (sketch.block, &sketch.inked.drawing);
         let content = match &sketch.image {
             Some(image) => self.annotated_text(block, &image.hash, drawing),
@@ -297,14 +316,14 @@ impl Outliner {
     fn place_pictures<I: IntoIterator<Item = Result<Vec<u8>, String>>>(
         &mut self, read: impl FnOnce() -> I + Send + 'static, cx: &mut Context<Self>,
     ) {
-        let Some(block) = self.sketch.as_ref().map(|sketch| sketch.block) else { return };
+        let Some(block) = self.drawing.sketch.as_ref().map(|sketch| sketch.block) else { return };
         let (session, blobs) = (self.workspace.session(), self.workspace.blob_store());
         let storing =
             cx.background_spawn(async move { read().into_iter().map(|bytes| store_picture(blobs.as_ref(), &bytes?)).collect::<Vec<_>>() });
         cx.spawn(async move |this, cx| {
             let stored = storing.await;
             this.update(cx, |this, cx| {
-                if session.belongs_to(&this.workspace) && this.sketch.as_ref().is_some_and(|sketch| sketch.block == block) {
+                if session.belongs_to(&this.workspace) && this.drawing.sketch.as_ref().is_some_and(|sketch| sketch.block == block) {
                     stored.into_iter().for_each(|picture| this.place_stored_picture(picture, cx));
                 }
             })
@@ -315,7 +334,7 @@ impl Outliner {
 
     fn place_stored_picture(&mut self, stored: Result<(String, (f32, f32)), String>, cx: &mut Context<Self>) {
         self.finish_points(false, cx);
-        let Some(sketch) = &mut self.sketch else { return };
+        let Some(sketch) = &mut self.drawing.sketch else { return };
         match stored {
             Ok((hash, size)) => {
                 sketch.place_picture(hash, size);
@@ -331,7 +350,7 @@ impl Outliner {
     /// Places the image on the clipboard on the open drawing; false when the clipboard holds none.
     pub(crate) fn paste_picture(&mut self, cx: &mut Context<Self>) -> bool {
         // Annotations Hold What Is Drawn on the Image, Not More Images.
-        if self.sketch.as_ref().is_some_and(|sketch| sketch.image.is_some()) {
+        if self.drawing.sketch.as_ref().is_some_and(|sketch| sketch.image.is_some()) {
             return false;
         }
         let image = cx.read_from_clipboard().and_then(|item| {
@@ -363,7 +382,7 @@ impl Outliner {
 
     /// Removes the selected picture or stroke from the open drawing; false when none is selected.
     pub(crate) fn delete_selected(&mut self, cx: &mut Context<Self>) -> bool {
-        let deleted = self.sketch.as_mut().is_some_and(Sketch::delete_selected);
+        let deleted = self.drawing.sketch.as_mut().is_some_and(Sketch::delete_selected);
         if deleted {
             self.store_sketch(cx);
         }
@@ -373,7 +392,7 @@ impl Outliner {
     /// Moves the selected picture or stroke along the open drawing's stacking order, as one edit
     /// when it moves; false when none is selected.
     pub(crate) fn arrange_selected(&mut self, arrange: Arrange, cx: &mut Context<Self>) -> bool {
-        let Some(changed) = self.sketch.as_mut().and_then(|sketch| sketch.arrange_selected(arrange)) else { return false };
+        let Some(changed) = self.drawing.sketch.as_mut().and_then(|sketch| sketch.arrange_selected(arrange)) else { return false };
         self.sketch_changed(changed, cx);
         true
     }
@@ -381,7 +400,7 @@ impl Outliner {
     /// Chooses `colour` for what is drawn next or for what is selected, which is one edit; see
     /// `Sketch::choose_colour`.
     pub(crate) fn choose_colour(&mut self, colour: Colour, cx: &mut Context<Self>) {
-        let Some(sketch) = &mut self.sketch else { return };
+        let Some(sketch) = &mut self.drawing.sketch else { return };
         let changed = sketch.choose_colour(colour);
         self.sketch_changed(changed, cx);
     }
@@ -389,7 +408,7 @@ impl Outliner {
     /// Sets the size of new text to `size`, in a tool's logical pixels, and of the selected text box,
     /// as one edit.
     pub(crate) fn choose_text_size(&mut self, size: f32, cx: &mut Context<Self>) {
-        let Some(sketch) = &mut self.sketch else { return };
+        let Some(sketch) = &mut self.drawing.sketch else { return };
         let changed = sketch.choose_text_size(size);
         self.sketch_changed(changed, cx);
     }
@@ -397,7 +416,7 @@ impl Outliner {
     /// Selects the picture or stroke under `at` in the open drawing, or nothing, as a right-click
     /// does before its menu opens.
     pub(crate) fn sketch_select_at(&mut self, at: Sample, cx: &mut Context<Self>) {
-        let Some(sketch) = &mut self.sketch else { return };
+        let Some(sketch) = &mut self.drawing.sketch else { return };
         sketch.select_at(at);
         cx.notify();
     }
@@ -408,7 +427,7 @@ impl Outliner {
     /// ends it and Delete or Backspace takes back its last point.
     pub(crate) fn sketch_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // The Text Box's Field Takes Its Own Keys.
-        if self.sketch.as_ref().is_none_or(|sketch| sketch.typing.is_some()) || self.editing.is_some() {
+        if self.drawing.sketch.as_ref().is_none_or(|sketch| sketch.typing.is_some()) || self.editing.is_some() {
             return;
         }
         let keystroke = &event.keystroke;
@@ -425,10 +444,13 @@ impl Outliner {
             Arrange::ALL.into_iter().find(|arrange| arrange.key() == keystroke.key).filter(|_| !modifiers.modified())
         {
             self.arrange_selected(arrange, cx)
-        } else if keystroke.key == "enter" && !modifiers.modified() && self.sketch.as_ref().is_some_and(|sketch| sketch.image.is_some()) {
+        } else if keystroke.key == "enter"
+            && !modifiers.modified()
+            && self.drawing.sketch.as_ref().is_some_and(|sketch| sketch.image.is_some())
+        {
             self.stop_sketch(cx)
         } else if keystroke.key == "enter" && !modifiers.modified() {
-            let block = self.sketch.take().map(|sketch| sketch.block);
+            let block = self.drawing.sketch.take().map(|sketch| sketch.block);
             block.inspect(|&block| self.insert_after(block, window, cx)).is_some()
         } else {
             false
@@ -445,7 +467,7 @@ impl Outliner {
                 .items
                 .iter()
                 .map(|item| match item {
-                    Item::Picture(picture) => self.inks.picture(&picture.hash).flatten(),
+                    Item::Picture(picture) => self.drawing.inks.picture(&picture.hash).flatten(),
                     Item::Stroke(_) | Item::Shape(_) | Item::Text(_) => None,
                 })
                 .collect(),
@@ -454,14 +476,14 @@ impl Outliner {
             selecting: sketch.is_some_and(|sketch| sketch.brush == Brush::Select),
             typing: sketch.is_some_and(|sketch| sketch.brush == Brush::Text),
             annotates: sketch.is_some_and(|sketch| sketch.image.is_some()),
-            backdrop: sketch.and_then(|sketch| sketch.image.as_ref()).and_then(|image| self.inks.picture(&image.hash).flatten()),
+            backdrop: sketch.and_then(|sketch| sketch.image.as_ref()).and_then(|image| self.drawing.inks.picture(&image.hash).flatten()),
         };
-        self.inks.start(self.workspace.blob_store(), cx);
+        self.drawing.inks.start(self.workspace.blob_store(), cx);
         Rc::new(pictures)
     }
 
     pub(crate) fn start_resize(&mut self, y: Pixels, cx: &mut Context<Self>) {
-        let Some(sketch) = &mut self.sketch else { return };
+        let Some(sketch) = &mut self.drawing.sketch else { return };
         sketch.start_resize(y);
         cx.notify();
     }
@@ -481,7 +503,7 @@ impl Outliner {
     /// A drawing block that is not being edited as text: at rest, or open for drawing. A drawing
     /// open on the whiteboard shows at rest in its block.
     pub(crate) fn render_drawing(&self, id: NodeId, body: String, cx: &mut Context<Self>) -> AnyElement {
-        match &self.sketch {
+        match &self.drawing.sketch {
             Some(sketch) if sketch.block == id && sketch.board.is_none() => self.render_sketch(id, sketch, cx),
             _ => self.render_drawing_at_rest(id, body, cx),
         }
@@ -489,7 +511,7 @@ impl Outliner {
 
     fn render_drawing_at_rest(&self, id: NodeId, body: String, cx: &mut Context<Self>) -> AnyElement {
         let palette = self.palette;
-        let inked = self.inks.get(&body);
+        let inked = self.drawing.inks.get(&body);
         let empty = inked.drawing.items.is_empty();
         let (copied, menu_body, outliner) = (body.clone(), body, cx.entity().downgrade());
         let align = self.figure_align(id);
@@ -567,7 +589,7 @@ impl Outliner {
 
     /// The open drawing as a whiteboard over the whole window, when it is on one.
     pub(crate) fn render_whiteboard(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let sketch = self.sketch.as_ref()?;
+        let sketch = self.drawing.sketch.as_ref()?;
         let board = sketch.board.clone()?;
         let palette = self.palette;
         let current = sketch.pending.iter().filter_map(Item::contours).collect();
@@ -603,7 +625,7 @@ impl Outliner {
             ToolButton::new(brush.icon(), brush.icon()).tooltip(brush.tooltip()).active(sketch.brush == brush).on_click(cx.listener(
                 move |this, _, window, cx| {
                     this.stop_typing(window, cx);
-                    if let Some(sketch) = &mut this.sketch {
+                    if let Some(sketch) = &mut this.drawing.sketch {
                         sketch.brush = brush;
                     }
                     cx.notify();
@@ -710,7 +732,7 @@ impl Outliner {
                 palette,
                 cx.listener(|this, _, window, cx| {
                     this.stop_typing(window, cx);
-                    this.sketch = None;
+                    this.drawing.sketch = None;
                     cx.notify();
                 }),
             ))
@@ -794,8 +816,9 @@ fn handle_cursor(handle: Handle) -> CursorStyle {
 /// stacking moves and Delete. With nothing under the pointer there is no menu.
 fn arrange_menu(canvas: impl ContextMenuExt + IntoElement + 'static, outliner: WeakEntity<Outliner>) -> impl IntoElement {
     canvas.context_menu(move |popup, _, cx| {
-        let selected =
-            outliner.upgrade().is_some_and(|outliner| outliner.read(cx).sketch.as_ref().is_some_and(|sketch| sketch.selected.is_some()));
+        let selected = outliner
+            .upgrade()
+            .is_some_and(|outliner| outliner.read(cx).drawing.sketch.as_ref().is_some_and(|sketch| sketch.selected.is_some()));
         if !selected {
             return popup;
         }

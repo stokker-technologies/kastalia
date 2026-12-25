@@ -22,7 +22,7 @@
 
 // Third Party Imports
 use gpui_kit::component::Sizable as _;
-use gpui_kit::component::input::Input;
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::*;
 
 // Local Imports
@@ -41,11 +41,26 @@ use kastalia_runtime::journal;
 
 /* === Structs === */
 
+/// The Make Template dialog: its name field and the block it names.
+pub struct TemplateForm {
+    pub(crate) name: Entity<InputState>,
+    pub(crate) target: Option<NodeId>,
+}
+
 /* === Enums === */
 
 /* === Traits === */
 
 /* === Implementations === */
+
+impl TemplateForm {
+    pub fn new(window: &mut Window, cx: &mut App) -> Self {
+        Self {
+            name: cx.new(|cx| InputState::new(window, cx).placeholder("Template name")),
+            target: None,
+        }
+    }
+}
 
 impl Outliner {
     /// Opens the Make Template dialog for `block`, its name field holding the block's first line.
@@ -56,8 +71,8 @@ impl Outliner {
             Some(current.unwrap_or_else(|| node.content.lines().next().unwrap_or_default().trim().chars().take(60).collect()))
         });
         let Some(suggested) = suggested else { return };
-        self.template_target = Some(block);
-        self.template_name.update(cx, |input, cx| input.set_value(suggested, window, cx));
+        self.template_form.target = Some(block);
+        self.template_form.name.update(cx, |input, cx| input.set_value(suggested, window, cx));
         let outliner = cx.entity().downgrade();
         let body = outliner.clone();
         crate::dialog::Form::new("Make Template", move |_, cx| {
@@ -66,7 +81,7 @@ impl Outliner {
         .body(move |_, cx| body.upgrade().map_or_else(|| div().into_any_element(), |this| this.read(cx).render_name_template(cx)))
         .action(crate::dialog::Confirm::primary("Make Template"))
         .open(window, cx);
-        self.template_name.update(cx, |input, cx| input.focus(window, cx));
+        self.template_form.name.update(cx, |input, cx| input.focus(window, cx));
     }
 
     fn render_name_template(&self, _: &App) -> AnyElement {
@@ -78,7 +93,7 @@ impl Outliner {
                     .text_size(ui(14.))
                     .child("The block's children become the template. Type / and its name, or /template, to insert it anywhere."),
             )
-            .child(Input::new(&self.template_name).small())
+            .child(Input::new(&self.template_form.name).small())
             .child(
                 div()
                     .text_size(ui(12.))
@@ -90,8 +105,8 @@ impl Outliner {
 
     /// Names the dialog's block as a template, or makes it a plain block again with an empty name.
     fn save_template_name(&mut self, cx: &mut Context<Self>) {
-        let Some(block) = self.template_target.take() else { return };
-        let name = self.template_name.read(cx).value().trim().to_owned();
+        let Some(block) = self.template_form.target.take() else { return };
+        let name = self.template_form.name.read(cx).value().trim().to_owned();
         self.set_template(block, (!name.is_empty()).then_some(name), cx);
     }
 

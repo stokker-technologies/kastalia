@@ -102,8 +102,8 @@ impl Outliner {
     pub(crate) fn render_image_board(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let board = self.image_board.as_ref()?;
         let palette = self.palette;
-        let picture = self.inks.picture(&board.file.hash);
-        self.inks.start(self.workspace.blob_store(), cx);
+        let picture = self.drawing.inks.picture(&board.file.hash);
+        self.drawing.inks.start(self.workspace.blob_store(), cx);
         let surface = div().id("image-board-surface").relative().flex_1().overflow_hidden();
         let block = board.block;
         let inked = block.and_then(|block| self.annotations(block, &board.file.hash));

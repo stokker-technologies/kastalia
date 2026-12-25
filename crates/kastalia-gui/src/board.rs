@@ -154,7 +154,9 @@ impl Default for View {
 impl Outliner {
     /// Whether a board covers the window: a drawing's whiteboard or a diagram in full screen.
     fn board_open(&self) -> bool {
-        self.sketch.as_ref().is_some_and(|sketch| sketch.board.is_some()) || self.diagram_board.is_some() || self.image_board.is_some()
+        self.drawing.sketch.as_ref().is_some_and(|sketch| sketch.board.is_some())
+            || self.diagram_board.is_some()
+            || self.image_board.is_some()
     }
 
     /// Puts the window in full screen while a board is open, and back when it closes, unless it was

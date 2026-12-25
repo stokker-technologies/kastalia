@@ -77,14 +77,21 @@ type Keys = (Option<u64>, Rc<Vec<String>>);
 
 /* === Structs === */
 
-/// The answers of the query blocks drawn lately, and each table's sort and rows shown.
-#[derive(Default)]
+/// The answers of the query blocks drawn lately, each table's sort and rows shown, and what is being
+/// edited of them.
 pub struct Queries {
     answers: RefCell<HashMap<NodeId, Rc<Answer>>>,
     keys: RefCell<Option<Keys>>,
     /// A table's sort chosen by a header click: the column and whether descending.
     sorts: RefCell<HashMap<NodeId, (usize, bool)>>,
     shown: RefCell<HashMap<NodeId, usize>>,
+
+    /// The edited query's completion list.
+    pub(crate) suggest: Option<Suggest>,
+
+    /// The field a table cell is edited in, and the cell while one is.
+    pub(crate) cell: Entity<InputState>,
+    editing: Option<CellEdit>,
 }
 
 /// What a query block's text asks for and what it found.
@@ -135,6 +142,18 @@ struct QueryHighlighter {
 /* === Implementations === */
 
 impl Queries {
+    pub fn new(window: &mut Window, cx: &mut App) -> Self {
+        Self {
+            answers: RefCell::default(),
+            keys: RefCell::default(),
+            sorts: RefCell::default(),
+            shown: RefCell::default(),
+            suggest: None,
+            cell: cx.new(|cx| InputState::new(window, cx)),
+            editing: None,
+        }
+    }
+
     /// The answer last computed for `block`, if any, without running anything.
     pub fn cached(&self, block: NodeId) -> Option<Rc<Answer>> {
         self.answers.borrow().get(&block).cloned()
@@ -183,21 +202,6 @@ impl InputHighlighter for QueryHighlighter {
 }
 
 impl Outliner {
-    /// The code editor query blocks are edited in: the code box's, with the query highlighter.
-    pub(crate) fn query_code_editor(window: &mut Window, cx: &mut Context<Self>) -> Entity<EditorState> {
-        cx.new(|cx| {
-            let mut editor = EditorState::new(window, cx).line_number(false).folding(false);
-            editor.set_highlighter_factory(highlighter_factory(), cx);
-            editor.set_highlighter(query::LANGUAGE, cx);
-            editor
-        })
-    }
-
-    /// The field a table cell is edited in.
-    pub(crate) fn query_cell_field(window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
-        cx.new(|cx| InputState::new(window, cx))
-    }
-
     /// The answer for the query block `block` holding `body`: kept while the graph, the text and the
     /// day stay the same, run again otherwise.
     pub(crate) fn query_answer(&self, block: NodeId, body: &str) -> Rc<Answer> {
@@ -264,14 +268,14 @@ impl Outliner {
     /// Follows the query being edited: problems underlined, suggestions offered.
     pub(crate) fn query_changed(&mut self, cx: &mut Context<Self>) {
         let (body, cursor) = {
-            let code = self.code.read(cx);
+            let code = self.code_box.editor.read(cx);
             (code.value().to_string(), code.cursor())
         };
         let parsed = query::parse(&body);
         let mut problems = parsed.problems;
         problems.extend(query::check(&parsed.statement, &self.property_keys()));
         let rope = Rope::from(body.as_str());
-        self.code.update(cx, |code, cx| {
+        self.code_box.editor.update(cx, |code, cx| {
             if let Some(diagnostics) = code.diagnostics_mut() {
                 diagnostics.reset(&rope);
                 for problem in &problems {
@@ -349,20 +353,20 @@ impl Outliner {
         };
         let (range, items) = items;
         if items.is_empty() {
-            self.query_suggest = None;
+            self.queries.suggest = None;
             return;
         }
-        let selected = match &self.query_suggest {
+        let selected = match &self.queries.suggest {
             Some(open) if open.range.start == range.start => open.selected.min(items.len() - 1),
             _ => 0,
         };
-        self.query_suggest = Some(Suggest { range, items, selected });
+        self.queries.suggest = Some(Suggest { range, items, selected });
     }
 
     /// Keys the completion list takes before the code box: Up, Down, Enter, Tab and Escape. True
     /// when the list took the key.
     pub(crate) fn query_suggest_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(open) = &mut self.query_suggest else { return false };
+        let Some(open) = &mut self.queries.suggest else { return false };
         let count = open.items.len();
         match key {
             "up" => open.selected = (open.selected + count - 1) % count,
@@ -371,7 +375,7 @@ impl Outliner {
                 let index = open.selected;
                 self.pick_query_suggest(index, window, cx);
             }
-            "escape" => self.query_suggest = None,
+            "escape" => self.queries.suggest = None,
             _ => return false,
         }
         cx.notify();
@@ -380,22 +384,22 @@ impl Outliner {
 
     /// Writes the suggestion at `index` over what it completes.
     fn pick_query_suggest(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(open) = self.query_suggest.take() else { return };
+        let Some(open) = self.queries.suggest.take() else { return };
         let Some(item) = open.items.get(index) else { return };
         let caret = open.range.start + item.insert.len();
         let text = item.insert.clone();
-        self.code.update(cx, |code, cx| {
+        self.code_box.editor.update(cx, |code, cx| {
             code.set_selected_range(open.range.clone(), cx);
             code.replace(text, window, cx);
             code.set_selected_range(caret..caret, cx);
         });
-        self.query_suggest = None;
+        self.queries.suggest = None;
         self.mirror_code(window, cx);
     }
 
     /// The completion list under the code box.
     pub(crate) fn render_query_suggest(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let open = self.query_suggest.as_ref()?;
+        let open = self.queries.suggest.as_ref()?;
         let palette = self.palette;
         let rows = open.items.iter().enumerate().map(|(index, item)| {
             let glyph = match item.hint {
@@ -735,11 +739,12 @@ impl Outliner {
             .text_size(ui(13.))
             .line_height(line_px(cx));
         let editing = self
-            .query_cell_edit
+            .queries
+            .editing
             .as_ref()
             .is_some_and(|edit| edit.block == block && edit.node == node && Field::Property(edit.key.clone()) == *field);
         if editing {
-            return cell.child(Input::new(&self.query_cell).small().appearance(false)).into_any_element();
+            return cell.child(Input::new(&self.queries.cell).small().appearance(false)).into_any_element();
         }
         match field {
             Field::Title => {
@@ -808,8 +813,8 @@ impl Outliner {
     /// Starts editing a table cell, its text in the cell's field.
     fn edit_query_cell(&mut self, edit: CellEdit, value: String, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_query_cell(window, cx);
-        self.query_cell_edit = Some(edit);
-        self.query_cell.update(cx, |field, cx| {
+        self.queries.editing = Some(edit);
+        self.queries.cell.update(cx, |field, cx| {
             field.set_value(value, window, cx);
             field.focus(window, cx);
         });
@@ -827,8 +832,8 @@ impl Outliner {
     /// Writes the edited cell as the node's property, typed like the value it replaces; an empty
     /// cell removes the property.
     fn commit_query_cell(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(edit) = self.query_cell_edit.take() else { return };
-        let typed = self.query_cell.read(cx).value().trim().to_owned();
+        let Some(edit) = self.queries.editing.take() else { return };
+        let typed = self.queries.cell.read(cx).value().trim().to_owned();
         let current = self.workspace.read(|graph| graph.node(edit.node).and_then(|node| node.properties.get(&edit.key).cloned()));
         if current.as_ref().map(|property| property.value.as_str()) == Some(typed.as_str()) || (current.is_none() && typed.is_empty()) {
             return cx.notify();
@@ -841,6 +846,16 @@ impl Outliner {
 }
 
 /* === Public Functions === */
+
+/// The code box's editor for queries, with their highlighter.
+pub(crate) fn code_editor(window: &mut Window, cx: &mut App) -> Entity<EditorState> {
+    cx.new(|cx| {
+        let mut editor = EditorState::new(window, cx).line_number(false).folding(false);
+        editor.set_highlighter_factory(highlighter_factory(), cx);
+        editor.set_highlighter(query::LANGUAGE, cx);
+        editor
+    })
+}
 
 /// The factory that gives the query code box its highlighter.
 pub fn highlighter_factory() -> InputHighlighterFactory {

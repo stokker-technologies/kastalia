@@ -64,6 +64,17 @@ const SHARP_SIDE: f32 = 4096.;
 
 /* === Structs === */
 
+/// The preview under a D2 block being edited.
+#[derive(Default)]
+pub struct DiagramPreview {
+    /// The source it shows, which follows the editor once typing pauses.
+    pub(crate) source: Option<String>,
+    redraw: Option<Task<()>>,
+
+    /// The diagram drawn last, shown while the next one is drawn.
+    last: RefCell<Option<Shown>>,
+}
+
 /// A diagram shown over the whole window: its block, the source it showed last, and the view.
 pub struct DiagramBoard {
     pub block: NodeId,
@@ -139,14 +150,14 @@ impl Outliner {
     /// The editor of a D2 block with the diagram of its text below it.
     pub(crate) fn render_diagram_editor(&self, editor: AnyElement, cx: &mut Context<Self>) -> AnyElement {
         // A Query's Results Follow Its Text Under the Code Box as It Is Typed.
-        if let (Some(block), Some(coding)) = (self.editing, &self.coding)
+        if let (Some(block), Some(coding)) = (self.editing, &self.code_box.open)
             && coding.language == kastalia_domain::query::LANGUAGE
         {
-            let body = self.code.read(cx).value().to_string();
+            let body = self.code_box.editor.read(cx).value().to_string();
             let results = self.render_query(block, &body, true, cx);
             return v_stack().w_full().gap_1().child(editor).child(results).into_any_element();
         }
-        let Some(source) = self.preview.clone() else { return editor };
+        let Some(source) = self.diagram_preview.source.clone() else { return editor };
         let align = self.editing.map(|block| self.figure_align(block)).unwrap_or_default();
         let preview = justify(div().flex().w_full(), align).child(self.render_preview(&source, cx));
         v_stack().w_full().gap_2().child(editor).child(preview).into_any_element()
@@ -167,20 +178,20 @@ impl Outliner {
         self.follow_slash(&value, cursor.min(value.len()), in_fence);
         self.follow_completion(&value, cursor.min(value.len()), in_fence);
         let BlockType::Diagram(source) = kind else {
-            self.preview = None;
-            self.preview_task = None;
+            self.diagram_preview.source = None;
+            self.diagram_preview.redraw = None;
             return;
         };
         let source = source.to_owned();
-        if self.preview.is_none() {
-            self.preview = Some(source);
+        if self.diagram_preview.source.is_none() {
+            self.diagram_preview.source = Some(source);
             cx.notify();
             return;
         }
-        self.preview_task = Some(cx.spawn(async move |this, cx| {
+        self.diagram_preview.redraw = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(PREVIEW_DELAY).await;
             this.update(cx, |this, cx| {
-                this.preview = Some(source);
+                this.diagram_preview.source = Some(source);
                 cx.notify();
             })
             .ok();
@@ -436,18 +447,18 @@ impl Outliner {
         }
         match self.diagrams.state(source, cx) {
             State::Ready(shown) => {
-                self.last_preview.replace(Some(shown.clone()));
+                self.diagram_preview.last.replace(Some(shown.clone()));
                 self.diagram_image(&shown, cx).into_any_element()
             }
             // The Last Diagram Stays While the Next One Is Drawn, So the Preview Does Not Flicker.
-            State::Pending => match self.last_preview.borrow().clone() {
+            State::Pending => match self.diagram_preview.last.borrow().clone() {
                 Some(shown) => self.diagram_image(&shown, cx).opacity(0.6).into_any_element(),
                 None => placeholder("Drawing the diagram…", cx).into_any_element(),
             },
             State::Failed(message) => v_stack()
                 .w_full()
                 .gap_1()
-                .children(self.last_preview.borrow().clone().map(|shown| self.diagram_image(&shown, cx).opacity(0.4)))
+                .children(self.diagram_preview.last.borrow().clone().map(|shown| self.diagram_image(&shown, cx).opacity(0.4)))
                 .child(div().text_size(ui(13.)).text_color(palette.danger).child(message))
                 .into_any_element(),
         }

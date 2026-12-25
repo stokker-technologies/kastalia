@@ -623,7 +623,7 @@ each. What the replica only notes for itself, such as receipts, its cursor and k
 
 | Module | Owns |
 | --- | --- |
-| `app` | The `Outliner` view state, actions, key bindings and every command that commits an edit |
+| `app` | The `Outliner`, actions, key bindings and every command that commits an edit. `Outliner` holds one struct for each feature, which the feature's own module defines, and loose fields only for what most modules use |
 | `sidebar` | Graph switcher, finder, navigation, favorites, recent pages and the create button |
 | `page` | Page, journal and reference rendering |
 | `stream` | The main column as a list of items (a page's head, each block, each referencing page) that lays out and draws only the ones in view, keeps the focused one drawn, and scrolls to a block |

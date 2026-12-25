@@ -495,7 +495,7 @@ impl Outliner {
     }
 
     pub(crate) fn on_insert_timestamp(&mut self, _: &InsertTimestamp, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editing.is_none() || self.code_language.focus_handle(cx).is_focused(window) {
+        if self.editing.is_none() || self.code_box.language.focus_handle(cx).is_focused(window) {
             return;
         }
         if !self.insert_timestamp(self.editor.read(cx).selected_range(), window, cx) {
@@ -509,8 +509,8 @@ impl Outliner {
         let Some(block) = self.editing else { return false };
         let Some(loaded) = self.media.read(cx).loaded.as_ref().filter(|l| l.state != State::Failed) else { return false };
         let at = loaded.player.position();
-        if self.coding.is_some() {
-            self.code.update(cx, |code, cx| code.replace(time(at), window, cx));
+        if self.code_box.open.is_some() {
+            self.code_box.editor.update(cx, |code, cx| code.replace(time(at), window, cx));
             self.mirror_code(window, cx);
         } else {
             let id = loaded.track.block;
@@ -1286,7 +1286,7 @@ mod tests {
         act(window, cx, |window, cx| view.update(cx, |this, cx| this.edit(block, Caret::End, window, cx)));
         act(window, cx, |window, cx| window.press(&secondary("shift-t"), cx));
         view.read_with(cx, |this, cx| {
-            assert_eq!(this.code.read(cx).value().as_ref(), "x1:10");
+            assert_eq!(this.code_box.editor.read(cx).value().as_ref(), "x1:10");
             assert_eq!(this.editor.read(cx).value().as_ref(), "```text\nx1:10\n```");
         });
     }

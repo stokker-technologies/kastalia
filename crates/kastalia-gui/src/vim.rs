@@ -49,7 +49,7 @@ impl Outliner {
     /// Whether the outliner is in Vim's Normal mode: Vim mode on and no block, title, sketch or
     /// diagram being edited.
     pub(crate) fn vim_normal(&self) -> bool {
-        self.settings.editor.vim && self.editing.is_none() && self.renaming.is_none() && self.sketch.is_none()
+        self.settings.editor.vim && self.editing.is_none() && self.renaming.is_none() && self.drawing.sketch.is_none()
     }
 
     /// Turns Vim mode on or off, from the menu, the palette, a key or Settings.

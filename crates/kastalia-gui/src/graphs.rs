@@ -20,7 +20,7 @@
 
 // Third Party Imports
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::Input;
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::tooltip::Tooltip;
@@ -62,6 +62,18 @@ const MENU: f32 = 28.;
 /* === Type Aliases === */
 
 /* === Structs === */
+
+/// The Graphs view and its Remove Graph dialog.
+pub struct GraphsView {
+    /// The filter line, shown once the list is long.
+    pub(crate) filter: Entity<InputState>,
+
+    /// The graph name typed to confirm deleting it.
+    confirm: Entity<InputState>,
+
+    /// How the dialog removes its graph.
+    removal: Removal,
+}
 
 /// Somewhere graphs are kept: this device or a server account.
 #[derive(Clone, Debug, Default)]
@@ -105,6 +117,16 @@ enum Kept {
 
 /* === Implementations === */
 
+impl GraphsView {
+    pub fn new(window: &mut Window, cx: &mut App) -> Self {
+        Self {
+            filter: cx.new(|cx| InputState::new(window, cx).placeholder("Filter graphs by name")),
+            confirm: cx.new(|cx| InputState::new(window, cx).placeholder("Graph name")),
+            removal: Removal::default(),
+        }
+    }
+}
+
 impl Place {
     /// How much is used there, such as `6 GiB / 128 GiB`: the limit shows only where there is one.
     fn room(&self) -> String {
@@ -121,7 +143,7 @@ impl Outliner {
         let palette = self.palette;
         let total = self.registry.graphs.len();
         let places = self.places();
-        let filter = Input::new(&self.graph_filter).small();
+        let filter = Input::new(&self.graphs.filter).small();
         let filtered = total > FILTER_FROM || self.server.facts.values().any(|facts| facts.graphs.len() > FILTER_FROM);
         let only = places.len() == 1;
         let sections: Vec<_> = places.into_iter().enumerate().map(|(index, place)| self.render_place(index, place, only, cx)).collect();
@@ -181,7 +203,7 @@ impl Outliner {
     /// The graphs of a place whose names hold the filter's text: those here first, then the ones that
     /// are only on the server.
     fn kept_in(&self, key: Option<&(String, String)>, cx: &App) -> Vec<Kept> {
-        let filter = self.graph_filter.read(cx).value();
+        let filter = self.graphs.filter.read(cx).value();
         let here = self.shown_graphs(cx).into_iter().filter(|(_, graph)| match key {
             None => !self.is_kept_elsewhere(graph),
             Some((url, account)) => {
@@ -200,7 +222,7 @@ impl Outliner {
 
     /// The registered graphs whose names hold the filter's text, with their places in the registry.
     pub(crate) fn shown_graphs(&self, cx: &App) -> Vec<(usize, kastalia_registry::Graph)> {
-        let filter = self.graph_filter.read(cx).value();
+        let filter = self.graphs.filter.read(cx).value();
         self.registry
             .graphs
             .iter()
@@ -226,7 +248,7 @@ impl Outliner {
                 range.map(|row| this.render_kept(row, &kept[row], key.as_ref(), cx)).collect::<Vec<_>>()
             }),
         )
-        .empty(match (self.graph_filter.read(cx).value().is_empty(), place.logged_out) {
+        .empty(match (self.graphs.filter.read(cx).value().is_empty(), place.logged_out) {
             (false, _) => "No graph matches the filter.",
             (true, true) => "Log in to see the graphs on this server.",
             (true, false) => "No graphs yet.",
@@ -480,15 +502,15 @@ impl Outliner {
     /// Asks for a new name for the graph `name`.
     pub(crate) fn open_rename_graph(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(graph) = self.registry.get(name).cloned() else { return };
-        self.add_error = None;
-        self.add_name.update(cx, |input, cx| input.set_value(graph.name.clone(), window, cx));
+        self.graph_form.error = None;
+        self.graph_form.name.update(cx, |input, cx| input.set_value(graph.name.clone(), window, cx));
         let outliner = cx.entity().downgrade();
         let (body, confirm, run) = (outliner.clone(), outliner.clone(), outliner);
         let (old, body_name) = (graph.name.clone(), graph.name.clone());
         let synced = (!graph.remotes.is_empty()).then(|| graph.remotes.iter().map(Remote::host).collect::<Vec<_>>().join(", "));
         crate::dialog::Form::new("Rename Graph", move |window, cx| {
             run.update(cx, |this, cx| {
-                let to = this.add_name.read(cx).value().trim().to_owned();
+                let to = this.graph_form.name.read(cx).value().trim().to_owned();
                 if this.rename_graph(&old, &to, cx) {
                     window.close_dialog(cx);
                 }
@@ -508,21 +530,21 @@ impl Outliner {
             v_stack()
                 .gap_2()
                 .text_size(ui(14.))
-                .child(Input::new(&this.add_name).small())
+                .child(Input::new(&this.graph_form.name).small())
                 .child(div().text_size(ui(12.)).text_color(palette.faint).child(note))
-                .when_some(this.add_error.clone(), |body, error| {
+                .when_some(this.graph_form.error.clone(), |body, error| {
                     body.child(div().text_size(ui(13.)).text_color(palette.danger).child(error))
                 })
                 .into_any_element()
         })
         .confirm(move |cx| {
             let this = confirm.upgrade()?;
-            let empty = this.read(cx).add_name.read(cx).value().trim().is_empty();
+            let empty = this.read(cx).graph_form.name.read(cx).value().trim().is_empty();
             Some(crate::dialog::Confirm::primary("Rename").enabled(!empty))
         })
         .keep_open()
         .open(window, cx);
-        self.add_name.update(cx, |input, cx| input.focus(window, cx));
+        self.graph_form.name.update(cx, |input, cx| input.focus(window, cx));
     }
 
     /// Renames the graph `name` to `to`, with everything kept under its name: its sign-ins, its
@@ -537,7 +559,7 @@ impl Outliner {
         let renamed = match self.registry.rename(name, to, !open) {
             Ok(graph) => graph.clone(),
             Err(error) => {
-                self.add_error = Some(error.to_string());
+                self.graph_form.error = Some(error.to_string());
                 cx.notify();
                 return false;
             }
@@ -578,7 +600,7 @@ impl Outliner {
         }
         self.save_registry();
         self.save_settings();
-        self.add_error = None;
+        self.graph_form.error = None;
         self.inform(format!("Renamed {was} to {}.", renamed.name));
         cx.notify();
         true
@@ -622,8 +644,8 @@ impl Outliner {
     /// deleted everywhere. Only the permanent choice asks for the graph's name. Removing the open
     /// graph opens the default graph, or another one, first.
     pub(crate) fn confirm_remove(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.delete_confirm.update(cx, |input, cx| input.set_value("", window, cx));
-        self.removal = Removal::default();
+        self.graphs.confirm.update(cx, |input, cx| input.set_value("", window, cx));
+        self.graphs.removal = Removal::default();
         let servers =
             self.registry.get(name).into_iter().flat_map(|g| &g.remotes).filter(|r| r.is_server()).map(Remote::host).collect::<Vec<_>>();
         let server = (!servers.is_empty()).then(|| servers.join(", "));
@@ -633,7 +655,7 @@ impl Outliner {
         let (name, confirm_name, run_name) = (name.to_owned(), name.to_owned(), name.to_owned());
         crate::dialog::Form::new("Remove Graph", move |window, cx| {
             run.update(cx, |this, cx| {
-                let (name, removal) = (run_name.clone(), this.removal);
+                let (name, removal) = (run_name.clone(), this.graphs.removal);
                 this.leave_graph(&run_name, window, cx, move |this, window, cx| match (removal, synced) {
                     (Removal::Keep, false) => this.forget_graph(&name, cx),
                     (Removal::Destroy, false) => this.delete_graph(&name, format!("Deleted {name}; its data is in the trash."), cx),
@@ -653,10 +675,10 @@ impl Outliner {
             let this = confirm.upgrade()?;
             let this = this.read(cx);
             let (keep, destroy) = Removal::labels(synced);
-            Some(match this.removal {
+            Some(match this.graphs.removal {
                 Removal::Keep => crate::dialog::Confirm::primary(keep),
                 Removal::Destroy => {
-                    crate::dialog::Confirm::danger(destroy).enabled(this.delete_confirm.read(cx).value().trim() == confirm_name)
+                    crate::dialog::Confirm::danger(destroy).enabled(this.graphs.confirm.read(cx).value().trim() == confirm_name)
                 }
             })
         })
@@ -673,7 +695,7 @@ impl Outliner {
     fn render_remove(&self, name: &str, server: Option<&str>, outliner: WeakEntity<Self>, _: &App) -> AnyElement {
         let palette = self.palette;
         let multiple = self.registry.get(name).is_some_and(|g| g.remotes.len() > 1);
-        let removal = self.removal;
+        let removal = self.graphs.removal;
         let (keep, destroy) = Removal::labels(server.is_some());
         let (keep_text, destroy_text) = match server {
             None => (
@@ -714,9 +736,9 @@ impl Outliner {
                         let removal = if *index == Removal::Destroy as usize { Removal::Destroy } else { Removal::Keep };
                         choose
                             .update(cx, |this, cx| {
-                                this.removal = removal;
+                                this.graphs.removal = removal;
                                 if removal == Removal::Destroy {
-                                    this.delete_confirm.update(cx, |input, cx| input.focus(window, cx));
+                                    this.graphs.confirm.update(cx, |input, cx| input.focus(window, cx));
                                 }
                                 cx.notify();
                             })
@@ -728,7 +750,7 @@ impl Outliner {
                     v_stack()
                         .gap_1()
                         .child(div().text_size(ui(13.)).child(format!("Type {name} to confirm.")))
-                        .child(Input::new(&self.delete_confirm).small()),
+                        .child(Input::new(&self.graphs.confirm).small()),
                 )
             })
             .into_any_element()
