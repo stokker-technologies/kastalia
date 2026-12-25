@@ -121,6 +121,8 @@ pub struct Outliner {
     pub(crate) secrets: Arc<dyn Secrets>,
     // The graphs whose data is on its way to the trash, which cannot be opened or removed meanwhile.
     deleting: Vec<String>,
+    /// The files on their way into blocks.
+    pub(crate) adding: Vec<crate::adding::Adding>,
     // The graph the Graphs view is editing the remote of.
     // The Add Graph dialog's state.
     pub(crate) add_mode: crate::add_graph::AddMode,
@@ -558,6 +560,7 @@ impl Outliner {
             editing_start: String::new(),
             autosave: None,
             unsaved_warned: false,
+            adding: Vec::new(),
             backups: None,
             backed_up: None,
             editor,
@@ -1268,8 +1271,8 @@ impl Outliner {
 
     /* --- Commands --- */
 
-    /// Adds the files at `paths` to `block`, in one undoable edit, and reports how many came in: at the
-    /// caret when the block is being edited, else after its text. A block that takes no files in its
+    /// Adds the files at `paths` to `block` in the background, in one undoable edit, and reports how many
+    /// came in: at the caret when the block is being edited, else after its text. A block that takes no files in its
     /// text, such as code, gets them as blocks beside it.
     pub(crate) fn attach_paths(&mut self, block: NodeId, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
         self.attach_picks(block, paths, FileKind::Any, window, cx);
@@ -1288,7 +1291,7 @@ impl Outliner {
             if kind == FileKind::Any
                 || path.file_name().is_some_and(|name| kastalia_runtime::mime(&name.to_string_lossy()).starts_with(prefix))
             {
-                files.push(path);
+                files.push(path.clone());
             } else {
                 skipped = true;
             }
@@ -1302,9 +1305,6 @@ impl Outliner {
             });
             return cx.notify();
         }
-        if !self.place_at_caret(block, window, cx, |workspace, at| workspace.place_file_paths(block, at, &files)) {
-            return cx.notify();
-        }
         let added = files.len();
         let noun = if added == 1 { "file" } else { "files" };
         let mut message = format!("Added {added} {noun}.");
@@ -1314,31 +1314,7 @@ impl Outliner {
         } else if files.len() < paths.len() {
             message.push_str(" Folders are not added.");
         }
-        self.inform(message);
-        cx.notify();
-    }
-
-    /// Runs `place`, which puts files in `block`'s text at the given byte, or at its end for `None`, and
-    /// returns the byte after them. While the block is edited they go where the caret is, in place of
-    /// the selection, and the caret goes after them. Returns whether the files came in.
-    fn place_at_caret(
-        &mut self, block: NodeId, window: &mut Window, cx: &mut Context<Self>,
-        place: impl FnOnce(&mut Workspace, Option<usize>) -> Result<Option<usize>>,
-    ) -> bool {
-        let editing = self.editing == Some(block) && self.coding.is_none();
-        if editing && !self.editor.read(cx).selected_range().is_empty() {
-            self.editor.update(cx, |editor, cx| editor.replace("", window, cx));
-        }
-        self.commit_text(window, cx);
-        let at = editing.then(|| self.editor.read(cx).cursor());
-        let placed = place(&mut self.workspace, at);
-        let Some(end) = self.report(placed) else { return false };
-        match end {
-            Some(end) if editing => self.edit(block, Caret::At(end), window, cx),
-            Some(_) => {}
-            None => self.collapse_open(block),
-        }
-        true
+        self.add_paths(block, files, message, window, cx);
     }
 
     /// Adds the image on the clipboard to `block` where the caret is; false when the clipboard holds
@@ -1351,18 +1327,10 @@ impl Outliner {
             })
         });
         let Some((bytes, extension)) = image else { return false };
-        let (bytes, extension) = match crate::clipboard::pasted_image(bytes, &extension) {
-            Ok(stored) => stored,
-            Err(error) => {
-                self.status = Some(error.into());
-                cx.notify();
-                return true;
-            }
-        };
         let offset = time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC);
         let now = time::OffsetDateTime::now_utc().to_offset(offset);
         let name = format!(
-            "Pasted Image {}-{:02}-{:02} {:02}.{:02}.{:02}.{extension}",
+            "Pasted Image {}-{:02}-{:02} {:02}.{:02}.{:02}",
             now.year(),
             u8::from(now.month()),
             now.day(),
@@ -1370,15 +1338,18 @@ impl Outliner {
             now.minute(),
             now.second()
         );
-        if self.place_at_caret(block, window, cx, |workspace, at| workspace.place_files(block, at, &[(name, bytes)])) {
-            self.inform("Added the image.".to_owned());
-        }
-        cx.notify();
+        let (label, total) = (name.clone(), bytes.len() as u64);
+        let store = move |blobs: &dyn kastalia_runtime::BlobStore, _: &crate::adding::Copying| {
+            let (bytes, extension) = crate::clipboard::pasted_image(bytes, &extension)?;
+            let stored = kastalia_runtime::store_bytes(blobs, &format!("{name}.{extension}"), &bytes);
+            stored.map(|file| vec![file]).map_err(|error| format!("Cannot add the image: {error}"))
+        };
+        self.add_with(block, label, total, "Added the image.".to_owned(), store, window, cx);
         true
     }
 
     /// Opens a collapsed block, so files just added under it show.
-    fn collapse_open(&mut self, block: NodeId) {
+    pub(crate) fn collapse_open(&mut self, block: NodeId) {
         let collapsed = self.workspace.read(|graph| graph.node(block).is_some_and(|node| node.collapsed));
         if collapsed {
             let result = self.workspace.apply(kastalia_domain::SetCollapsed { block, collapsed: false });
@@ -1393,22 +1364,37 @@ impl Outliner {
     }
 
     fn open_file_with(&mut self, file: &File, opener: impl FnOnce(&std::path::Path) -> Opening + Send + 'static, cx: &mut Context<Self>) {
-        let path = match self.workspace.open_copy(file) {
-            Ok(path) => path,
-            Err(error) => {
-                self.status = Some(format!("Cannot open {}: {error}", file.name).into());
-                return cx.notify();
-            }
-        };
+        let (blobs, held) = (self.workspace.blob_store(), file.clone());
+        // Copying a Large File Takes As Long As the Disk Does.
+        let opening = cx.background_spawn(async move { kastalia_runtime::open_copy(blobs.as_ref(), &held).map(|path| opener(&path)) });
+        let waiting = self.wait_for(file, "Opening", cx);
         let file = file.clone();
-        Self::open_path(path, opener, cx, move |this, opened, cx| {
-            match opened {
-                Opening::Done => this.status = None,
-                Opening::NoApp => return this.download_file(&file, cx),
-                Opening::Failed => this.status = Some(format!("The system could not open {}.", file.name).into()),
-            }
-            cx.notify();
-        });
+        cx.spawn(async move |this, cx| {
+            let opened = opening.await;
+            this.update(cx, |this, cx| {
+                this.notice.take_if(|notice| Some(&*notice) == waiting.as_ref());
+                match opened {
+                    Ok(Opening::Done) => this.status = None,
+                    Ok(Opening::NoApp) => return this.download_file(&file, cx),
+                    Ok(Opening::Failed) => this.status = Some(format!("The system could not open {}.", file.name).into()),
+                    Err(error) => this.status = Some(format!("Cannot open {}: {error}", file.name).into()),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Says that a file large enough to take a while is being worked on, and returns what it said.
+    fn wait_for(&mut self, file: &File, doing: &str, cx: &mut Context<Self>) -> Option<SharedString> {
+        const LARGE: u64 = 64 * 1024 * 1024;
+        if file.size < LARGE {
+            return None;
+        }
+        self.inform(format!("{doing} {}…", file.name));
+        cx.notify();
+        self.notice.clone()
     }
 
     /// Runs `opener` on `path` away from the main thread, then hands what it did to `then`. Windows
@@ -1426,7 +1412,6 @@ impl Outliner {
         .detach();
     }
 
-    /// Saves a file to the Downloads folder under its own name, numbered when the name is taken.
     /// Copies an attached image to the clipboard, as PNG, for pasting into chats and documents.
     pub(crate) fn copy_file(&mut self, file: &File, cx: &mut Context<Self>) {
         let copied = self.workspace.blobs().get(&file.hash).map_err(|error| error.to_string()).and_then(|bytes| {
@@ -1445,12 +1430,24 @@ impl Outliner {
         cx.notify();
     }
 
+    /// Saves a file to the Downloads folder under its own name, numbered when the name is taken.
     pub(crate) fn download_file(&mut self, file: &File, cx: &mut Context<Self>) {
-        match self.workspace.export(file, &system::downloads()) {
-            Ok(path) => self.inform(format!("Saved to {}.", path.display())),
-            Err(error) => self.status = Some(format!("Cannot download {}: {error}", file.name).into()),
-        }
-        cx.notify();
+        let (blobs, file) = (self.workspace.blob_store(), file.clone());
+        self.wait_for(&file, "Saving", cx);
+        let name = file.name.clone();
+        let saving = cx.background_spawn(async move { kastalia_runtime::export_file(blobs.as_ref(), &file, &system::downloads()) });
+        cx.spawn(async move |this, cx| {
+            let saved = saving.await;
+            this.update(cx, |this, cx| {
+                match saved {
+                    Ok(path) => this.inform(format!("Saved to {}.", path.display())),
+                    Err(error) => this.status = Some(format!("Cannot download {name}: {error}").into()),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Detaches a file from `block`; its bytes stay in the blob store, so an undo brings it back.
@@ -1492,6 +1489,10 @@ impl Outliner {
     /// first attempt is refused with a warning; a second one goes ahead and drops them.
     pub(crate) fn ready_to_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.stop_typing(window, cx);
+        if !self.leave_adding() {
+            cx.notify();
+            return false;
+        }
         let committed = self.commit_text(window, cx);
         let written = self.workspace.save_pending();
         if committed && written.is_ok() && self.workspace.is_saved() {
@@ -4638,9 +4639,9 @@ pub(crate) mod tests {
             this.workspace.read(|graph| graph.node(today).unwrap().children[0])
         });
         for (kind, expected, wrong) in [(FileKind::Audio, ["one.OGG", "four.flac"], 1), (FileKind::Video, ["two.mp4", "five.mov"], 0)] {
+            act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.attach_picks(block, &paths, kind, window, cx)));
             act(window, cx, |window, cx| {
                 outliner.update(cx, |this, cx| {
-                    this.attach_picks(block, &paths, kind, window, cx);
                     assert!(this.notice.as_ref().unwrap().contains("File (/file)"));
                     this.attach_picks(block, std::slice::from_ref(&paths[wrong]), kind, window, cx);
                     assert!(this.notice.as_ref().unwrap().contains("No files were added."));

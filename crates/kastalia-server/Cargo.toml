@@ -49,6 +49,9 @@ sha2 = { workspace = true }
 time = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
 
+# Filesystem
+tempfile = { workspace = true, default-features = true }
+
 # Serialization
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -80,7 +83,6 @@ tower = { workspace = true }
 kastalia-engine = { workspace = true }
 kastalia-transport = { workspace = true, features = ["tunnel"] }
 rusqlite = { workspace = true }
-tempfile = { workspace = true, default-features = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 # === Test Targets === #

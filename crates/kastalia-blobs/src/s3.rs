@@ -16,6 +16,7 @@
 /* === Imports === */
 
 // Standard Library Imports
+use std::io::{Read, Write};
 use std::path::PathBuf;
 
 // Third Party Imports
@@ -150,6 +151,20 @@ impl BlobStore for S3 {
             self.runtime.block_on(self.bucket.put(&key, PutPayload::from(bytes.to_vec()))).map_err(remote)?;
         }
         Ok(hash)
+    }
+
+    fn put_from(&self, reader: &mut dyn Read, expected: Option<&str>) -> Result<(String, u64)> {
+        let (hash, size) = self.cache.put_from(reader, expected)?;
+        if !self.remote_has(&hash)? {
+            let bytes = self.cache.get(&hash)?;
+            self.runtime.block_on(self.bucket.put(&self.key(&hash)?, PutPayload::from(bytes))).map_err(remote)?;
+        }
+        Ok((hash, size))
+    }
+
+    fn copy_to(&self, hash: &str, writer: &mut dyn Write) -> Result<u64> {
+        self.fetch(hash)?;
+        self.cache.copy_to(hash, writer)
     }
 
     fn repair(&self, bytes: &[u8]) -> Result<String> {

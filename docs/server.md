@@ -134,8 +134,10 @@ links keep their progress. Conflicting operation identities still stop the affec
 link. Peer and agent names are display labels only.
 
 A healthy stream checks the role and receipt head every 30 seconds. Due work retries
-locally every five seconds. File transfers run separately from log traffic. Each blob
-request gets 30 seconds plus one second per 64 KiB, bounded by the message limit.
+locally every five seconds. File transfers run separately from log traffic, in parts of
+8 MiB, each of which gets 30 seconds plus one second per 64 KiB. An upload that was cut off goes on
+where it stopped. A proxy in front of the server must let request bodies of 9 MB through. Unfinished
+files count towards the owner's storage.
 
 Deleting a graph moves its folder to `deleted/`, from where an operator can still recover it.
 

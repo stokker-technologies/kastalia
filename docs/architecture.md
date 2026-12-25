@@ -152,7 +152,8 @@ backlinks are derived, not stored as edits.
 
 A file is an inline element of a block's text: one `#file("blob:<sha-256>", name: …, size: …)` call
 that says everything about it (`kastalia_domain::file_block`, [storage](storage.md#inline-markup)). Adding
-one stores the bytes in the blob store first, then edits the text, so splitting, joining, copying
+one stores the bytes in the blob store first, on a worker so the window stays free however large it is
+(`kastalia-gui`'s `adding`), then edits the text, so splitting, joining, copying
 and pasting text move its files with nothing else to keep in step. A block shows its files in place
 as cards, and its pictures and players under the text; the editor holds each call as one unit that
 the caret passes and Backspace removes whole. Annotating or captioning an image changes only the

@@ -53,6 +53,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
@@ -978,17 +979,20 @@ impl Outliner {
     /// than its own size or most of the view, and selects it. The bytes go to the blob store first,
     /// so the edit that places the picture only names them.
     pub(crate) fn place_picture(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        if self.sketch.is_none() {
+            return;
+        }
+        let stored = store_picture(self.workspace.blobs(), bytes);
+        self.place_stored_picture(stored, cx);
+    }
+
+    fn place_stored_picture(&mut self, stored: Result<(String, (f32, f32)), String>, cx: &mut Context<Self>) {
         self.finish_points(false, cx);
         let Some(sketch) = &self.sketch else { return };
-        let Some((width, height)) = picture_size(bytes) else {
-            self.status = Some("That image could not be read.".into());
-            cx.notify();
-            return;
-        };
-        let hash = match self.workspace.blobs().put(bytes) {
-            Ok(hash) => hash,
+        let (hash, (width, height)) = match stored {
+            Ok(stored) => stored,
             Err(error) => {
-                self.status = Some(format!("Cannot store the image: {error}").into());
+                self.status = Some(error.into());
                 cx.notify();
                 return;
             }
@@ -1045,14 +1049,16 @@ impl Outliner {
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else { return };
+            let Ok((session, blobs)) = this.update(cx, |this, _| (this.workspace.session(), this.workspace.blob_store())) else { return };
+            let read = move |path: PathBuf| match std::fs::read(&path) {
+                Ok(bytes) => store_picture(blobs.as_ref(), &bytes),
+                Err(error) => Err(format!("Cannot read {}: {error}", path.display())),
+            };
+            let stored = cx.background_spawn(async move { paths.into_iter().map(read).collect::<Vec<_>>() }).await;
             this.update(cx, |this, cx| {
-                for path in paths {
-                    match std::fs::read(&path) {
-                        Ok(bytes) => this.place_picture(&bytes, cx),
-                        Err(error) => this.status = Some(format!("Cannot read {}: {error}", path.display()).into()),
-                    }
+                if session.belongs_to(&this.workspace) {
+                    stored.into_iter().for_each(|picture| this.place_stored_picture(picture, cx));
                 }
-                cx.notify();
             })
             .ok();
         })
@@ -2585,6 +2591,13 @@ fn extent(inked: &Inked, annotates: bool) -> (f32, f32, f32, f32) {
     let mut points = inked.drawing.items.iter().map(Item::bounds).flat_map(|(left, top, right, bottom)| [(left, top), (right, bottom)]);
     let Some((x, y)) = points.next() else { return (0., 0., inked.drawing.width, inked.drawing.height) };
     points.fold((x, y, x, y), |(left, top, right, bottom), (x, y)| (left.min(x), top.min(y), right.max(x), bottom.max(y)))
+}
+
+/// Puts a picture in the file store, once it reads as one, and returns its hash and its size in pixels.
+fn store_picture(blobs: &dyn kastalia_runtime::BlobStore, bytes: &[u8]) -> Result<(String, (f32, f32)), String> {
+    let size = picture_size(bytes).ok_or("That image could not be read.")?;
+    let hash = blobs.put(bytes).map_err(|error| format!("Cannot store the image: {error}"))?;
+    Ok((hash, size))
 }
 
 /// A picture's size in pixels, read from its header without decoding it.
