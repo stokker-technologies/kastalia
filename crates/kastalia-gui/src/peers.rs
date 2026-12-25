@@ -390,16 +390,9 @@ impl Outliner {
 
     /// A queue for the sync's jobs, run on this window's thread in order, like an agent's calls.
     fn pump_sync_jobs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Host {
-        let (host, mut jobs) = Host::channel();
+        let (host, jobs) = Host::channel();
         self.peers.tasks.push(cx.spawn_in(window, async move |this, cx| {
-            while let Some(job) = jobs.next().await {
-                if crate::service::settled(&this, cx).await.is_none() {
-                    break;
-                }
-                if this.update_in(cx, |this, _, cx| this.run_outside(job, kastalia_engine::sync::PRINCIPAL, cx)).is_err() {
-                    break;
-                }
-            }
+            crate::service::pump(&this, jobs, cx, |this, job, _, cx| this.run_outside(job, kastalia_engine::sync::PRINCIPAL, cx)).await;
         }));
         host
     }

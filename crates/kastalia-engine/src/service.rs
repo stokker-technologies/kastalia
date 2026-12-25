@@ -38,8 +38,8 @@ use crate::host::{Access, Outcome};
 /// The request header that names the caller's principal.
 pub const PRINCIPAL_HEADER: &str = "x-kastalia-principal";
 
-/// The most changes one watch message carries.
-const WATCH_PAGE: usize = 1_000;
+/// The most rows of the change log one call reads and one watch message carries.
+const CHANGES_PAGE: usize = 1_000;
 
 /// The most of an exported file one message carries.
 #[cfg(feature = "export")]
@@ -323,13 +323,17 @@ impl GraphService for GraphServer {
     }
 
     async fn list_changes(&self, request: Request<pb::ListChangesRequest>) -> CallResult<pb::ListChangesResponse> {
-        let after = request.get_ref().after;
-        self.call(&request, move |graph| {
-            Ok(pb::ListChangesResponse {
-                changes: graph.changes_since(after)?.iter().map(convert::change).collect(),
-            })
-        })
-        .await
+        let mut after = request.get_ref().after;
+        let mut changes = Vec::new();
+        // A Page a Call, So a Long Log Does Not Hold Up the Graph's Owner.
+        loop {
+            let (page, last) = self.call(&request, move |graph| graph.changes_page(after, CHANGES_PAGE)).await?.into_inner();
+            changes.extend(page.iter().map(convert::change));
+            if last == after {
+                return Ok(Response::new(pb::ListChangesResponse { changes }));
+            }
+            after = last;
+        }
     }
 
     async fn watch_changes(&self, request: Request<pb::WatchChangesRequest>) -> CallResult<Self::WatchChangesStream> {
@@ -346,28 +350,31 @@ impl GraphService for GraphServer {
                 let found = host
                     .run(principal.clone(), Access::Read, move |graph| {
                         graph.refresh()?;
-                        graph.changes_since(after)
+                        graph.changes_page(after, CHANGES_PAGE)
                     })
                     .await;
-                let changes = match found {
+                let page = match found {
                     None | Some(Outcome::Declined) => Err(Status::unavailable("the graph is closed")),
                     Some(Outcome::Ran(result)) => result.map_err(status),
                 };
-                let changes = match changes {
-                    Ok(changes) => changes,
+                let (changes, last) = match page {
+                    Ok(page) => page,
                     Err(error) => {
                         let _ = sender.send(Err(error)).await;
                         return;
                     }
                 };
-                after = changes.last().map_or(after, |change| change.seq);
-                for page in changes.chunks(WATCH_PAGE) {
+                if !changes.is_empty() {
                     let message = pb::WatchChangesResponse {
-                        changes: page.iter().map(convert::change).collect(),
+                        changes: changes.iter().map(convert::change).collect(),
                     };
                     if sender.send(Ok(message)).await.is_err() {
                         return;
                     }
+                }
+                if last > after {
+                    after = last;
+                    continue;
                 }
                 tokio::select! {
                     woke = changed.changed() => if woke.is_err() { return },

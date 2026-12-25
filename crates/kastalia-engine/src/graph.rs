@@ -549,9 +549,17 @@ impl<'w> Graph<'w> {
 
     /// Changes logged after sequence number `after`, oldest first. Pass 0 for the whole log.
     pub fn changes_since(&self, after: i64) -> Result<Vec<Change>> {
-        let changes = self.store().changes_since(after)?;
-        Ok(self
-            .view(|graph| changes.into_iter().map(change).filter(|change| !change.node.is_some_and(|id| graph.is_project(id))).collect()))
+        self.changes_page(after, usize::MAX).map(|(changes, _)| changes)
+    }
+
+    /// The changes among the next `limit` rows of the log after `after`, and the sequence number the
+    /// next page starts after, which stays `after` at the end of the log.
+    pub fn changes_page(&self, after: i64, limit: usize) -> Result<(Vec<Change>, i64)> {
+        let rows = self.store().changes_after(after, limit)?;
+        let last = rows.last().map_or(after, |row| row.seq);
+        let changes =
+            self.view(|graph| rows.into_iter().map(change).filter(|change| !change.node.is_some_and(|id| graph.is_project(id))).collect());
+        Ok((changes, last))
     }
 
     // --- Editing ---

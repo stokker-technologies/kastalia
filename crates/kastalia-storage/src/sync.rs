@@ -22,10 +22,11 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 // Third Party Imports
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params};
 
 // Local Imports
 use crate::error::Result;
+use crate::schema;
 use crate::store::{ChangeRecord, Store, decode_property, parse_id};
 use kastalia_domain::{
     CreateNode, DeleteNode, File, FileId, Kind, NodeId, Op, PlaceNode, SetFile, SetFold, SetText, SetTitle, SetValue, UndeleteNode,
@@ -63,8 +64,8 @@ pub struct Envelope {
     pub server_seq: Option<i64>,
 }
 
-/// A read-only view of a graph's change log beside its writer, for reading what is still to
-/// send off the writer's thread. It never loads the graph.
+/// A view of a graph's change log beside its writer, for reading what is still to send off the
+/// writer's thread. It never loads the graph and never writes the log, only a replica's [`LinkState`].
 pub struct Log {
     connection: Connection,
     pending: BTreeMap<i64, Pending>,
@@ -79,7 +80,187 @@ struct Pending {
     ranges: Vec<(i64, i64)>,
 }
 
+/* === Traits === */
+
+mod sealed {
+    /// Keeps the connection itself inside this crate.
+    pub trait Database {
+        fn connection(&self) -> &rusqlite::Connection;
+    }
+}
+
+/// What a graph's database remembers about the servers it follows: its keys, how far each link has
+/// come and which operations its server has. The [`Store`] and a replica's own [`Log`] both offer it,
+/// so a replica keeps it up to date without the thread that owns the graph.
+pub trait LinkState: sealed::Database {
+    /// The graph's end-to-end encryption keys this replica holds, by epoch. They live beside the
+    /// plaintext graph they open, never on a server.
+    fn graph_keys(&self) -> Result<Vec<(u32, Vec<u8>)>> {
+        let mut query = self.connection().prepare("SELECT key, value FROM sync_state WHERE key LIKE 'graph_key:%'")?;
+        let rows = query.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let mut keys = Vec::new();
+        for row in rows {
+            let (name, value) = row?;
+            let epoch = name.strip_prefix("graph_key:").and_then(|epoch| epoch.parse().ok());
+            if let (Some(epoch), Some(bytes)) = (epoch, from_hex(&value)) {
+                keys.push((epoch, bytes));
+            }
+        }
+        keys.sort_by_key(|(epoch, _)| *epoch);
+        Ok(keys)
+    }
+
+    /// What this replica remembers about the graph's owner and members on the server of `link`.
+    fn pin(&self, link: i64) -> Result<Option<Vec<u8>>> {
+        let value: Option<String> = self
+            .connection()
+            .query_row("SELECT value FROM sync_state WHERE key = ?1", [format!("pin/{link}")], |row| row.get(0))
+            .optional()?;
+        Ok(value.and_then(|value| from_hex(&value)))
+    }
+
+    fn set_pin(&mut self, link: i64, pin: &[u8]) -> Result<()> {
+        self.connection().execute(
+            "INSERT INTO sync_state (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            params![format!("pin/{link}"), to_hex(pin)],
+        )?;
+        Ok(())
+    }
+
+    /// Keeps graph keys this replica learned. A held epoch keeps its first key.
+    fn add_graph_keys(&mut self, keys: &[(u32, Vec<u8>)]) -> Result<()> {
+        let tx = write(self.connection())?;
+        for (epoch, key) in keys {
+            tx.execute(
+                "INSERT OR IGNORE INTO sync_state (key, value) VALUES (?1, ?2)",
+                params![format!("graph_key:{epoch}"), to_hex(key)],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Whether `link` still follows `graph`, which this database holds, as `account`.
+    fn matches_link(&self, link: i64, graph: NodeId, account: &str) -> Result<bool> {
+        Ok(self.connection().query_row(
+            "SELECT EXISTS(SELECT 1 FROM sync_links WHERE link=?1 AND account=?2 AND graph=?3 AND status<>'disconnected'
+                AND graph=(SELECT value FROM meta WHERE key='graph_id'))",
+            params![link, account, graph.to_string()],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// A restored host can reuse receipt numbers. Forget only the affected link's
+    /// receipts, keeping originals and the private snapshot until its cut is reached.
+    fn connected(&mut self, link: i64, generation: &str, head: i64, role: &str, name: &str) -> Result<bool> {
+        let tx = write(self.connection())?;
+        let reset: bool = tx.query_row(
+            "SELECT (generation<>'' AND generation<>?2) OR cursor>?3
+                OR EXISTS (SELECT 1 FROM sync_acks WHERE link=?1 AND server_seq>?3)
+             FROM sync_links WHERE link=?1",
+            params![link, generation, head],
+            |row| row.get(0),
+        )?;
+        if reset {
+            forget_receipts(&tx, link)?;
+        }
+        tx.execute(
+            "UPDATE sync_links SET generation=?2,role=?3,host_name=?4 WHERE link=?1
+            AND (generation<>?2 OR role<>?3 OR host_name<>?4)",
+            params![link, generation, role, name],
+        )?;
+        tx.commit()?;
+        Ok(reset)
+    }
+
+    /// The last operation received without a gap before it, as `(device, counter, seq)`. `None` before
+    /// the first one, or when it came with a snapshot and so has no receipt.
+    fn last_receipt(&self, link: i64) -> Result<Option<(NodeId, i64, i64)>> {
+        let found: Option<(String, i64, i64)> = self
+            .connection()
+            .query_row(
+                "SELECT a.device,a.counter,a.server_seq FROM sync_links l JOIN sync_acks a ON a.link=l.link AND a.server_seq=l.cursor
+                 WHERE l.link=?1",
+                [link],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        Ok(found.and_then(|(device, counter, seq)| Some((NodeId::parse(&device)?, counter, seq))))
+    }
+
+    /// Starts the link over: it reads the host's log from the start and offers what is missing there.
+    fn forget_receipts(&mut self, link: i64) -> Result<()> {
+        let tx = write(self.connection())?;
+        forget_receipts(&tx, link)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Keep a receipt watermark even when the last operation of a pull was withheld.
+    fn wait_for_blobs(&mut self, link: i64, through: i64) -> Result<()> {
+        self.connection().execute(
+            "INSERT INTO sync_state(key,value) VALUES('blob_wait/'||?1,?2)
+             ON CONFLICT(key) DO UPDATE SET value=?2 WHERE CAST(value AS INTEGER)<?2",
+            params![link, through],
+        )?;
+        Ok(())
+    }
+
+    fn cursor(&self, link: i64) -> Result<i64> {
+        Ok(self.connection().query_row("SELECT cursor FROM sync_links WHERE link=?1", [link], |r| r.get(0))?)
+    }
+
+    fn park(&mut self, link: i64, refusals: &[(NodeId, i64, String)], retry_at: i64) -> Result<()> {
+        let tx = write(self.connection())?;
+        for (device, counter, reason) in refusals {
+            tx.execute(
+                "INSERT OR REPLACE INTO sync_refusals SELECT ?1,?2,?3,?4,?5 WHERE NOT EXISTS
+                (SELECT 1 FROM sync_acks WHERE link=?1 AND device=?2 AND counter=?3)",
+                params![link, device.to_string(), counter, reason, retry_at],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Records the sequence numbers the host gave this replica's pushed operations, as
+    /// `(device, counter, seq)`. It leaves the cursor, because operations sequenced before them may
+    /// not have been pulled yet.
+    fn acknowledge(&mut self, link: i64, acks: &[(NodeId, i64, i64)]) -> Result<()> {
+        let transaction = write(self.connection())?;
+        for (device, counter, seq) in acks {
+            if !transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM changes WHERE device=?1 AND counter=?2)",
+                params![device.to_string(), counter],
+                |r| r.get::<_, bool>(0),
+            )? {
+                return Err(crate::Error::Conflict(*device, *counter));
+            }
+            validate_receipt(&transaction, link, *device, *counter, *seq)?;
+            receipt(&transaction, link, *device, *counter, *seq)?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+}
+
 /* === Implementations === */
+
+impl sealed::Database for Store {
+    fn connection(&self) -> &Connection {
+        &self.connection
+    }
+}
+
+impl LinkState for Store {}
+
+impl sealed::Database for Log {
+    fn connection(&self) -> &Connection {
+        &self.connection
+    }
+}
+
+impl LinkState for Log {}
 
 impl From<ChangeRecord> for Envelope {
     fn from(record: ChangeRecord) -> Self {
@@ -127,7 +308,7 @@ impl Store {
     /// rejoining, and its id is never reused by a different account. The link to this device's own
     /// server is not the registry's, so it stays as it is.
     pub fn reconcile_links(&mut self, entries: &[(&str, &str)]) -> Result<Vec<i64>> {
-        let tx = self.connection.transaction()?;
+        let tx = write(&self.connection)?;
         let mut links = Vec::new();
         for &(server, account) in entries {
             let unique = entries.iter().all(|&(url, other)| url != server || other == account);
@@ -144,53 +325,6 @@ impl Store {
         }
         tx.commit()?;
         Ok(links)
-    }
-
-    /// The graph's end-to-end encryption keys this replica holds, by epoch. They live beside the
-    /// plaintext graph they open, never on a server.
-    pub fn graph_keys(&self) -> Result<Vec<(u32, Vec<u8>)>> {
-        let mut query = self.connection.prepare("SELECT key, value FROM sync_state WHERE key LIKE 'graph_key:%'")?;
-        let rows = query.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-        let mut keys = Vec::new();
-        for row in rows {
-            let (name, value) = row?;
-            let epoch = name.strip_prefix("graph_key:").and_then(|epoch| epoch.parse().ok());
-            if let (Some(epoch), Some(bytes)) = (epoch, from_hex(&value)) {
-                keys.push((epoch, bytes));
-            }
-        }
-        keys.sort_by_key(|(epoch, _)| *epoch);
-        Ok(keys)
-    }
-
-    /// What this replica remembers about the graph's owner and members on the server of `link`.
-    pub fn pin(&self, link: i64) -> Result<Option<Vec<u8>>> {
-        let value: Option<String> = self
-            .connection
-            .query_row("SELECT value FROM sync_state WHERE key = ?1", [format!("pin/{link}")], |row| row.get(0))
-            .optional()?;
-        Ok(value.and_then(|value| from_hex(&value)))
-    }
-
-    pub fn set_pin(&mut self, link: i64, pin: &[u8]) -> Result<()> {
-        self.connection.execute(
-            "INSERT INTO sync_state (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-            params![format!("pin/{link}"), to_hex(pin)],
-        )?;
-        Ok(())
-    }
-
-    /// Keeps graph keys this replica learned. A held epoch keeps its first key.
-    pub fn add_graph_keys(&mut self, keys: &[(u32, Vec<u8>)]) -> Result<()> {
-        let tx = self.connection.transaction()?;
-        for (epoch, key) in keys {
-            tx.execute(
-                "INSERT OR IGNORE INTO sync_state (key, value) VALUES (?1, ?2)",
-                params![format!("graph_key:{epoch}"), to_hex(key)],
-            )?;
-        }
-        tx.commit()?;
-        Ok(())
     }
 
     /// Local graphs are writable. Replicas need an active link with a confirmed editing role.
@@ -214,7 +348,7 @@ impl Store {
 
     /// Join or publish a single destination without touching the other links.
     pub fn add_link(&mut self, server: &str, account: &str) -> Result<i64> {
-        let tx = self.connection.transaction()?;
+        let tx = write(&self.connection)?;
         let link = bind(&tx, self.graph_id, server, account, false)?;
         tx.commit()?;
         Ok(link)
@@ -245,72 +379,8 @@ impl Store {
         Ok(self.connection.query_row("SELECT role FROM sync_links WHERE link=?1", [link], |r| r.get(0))?)
     }
 
-    pub fn matches_link(&self, link: i64, account: &str) -> Result<bool> {
-        Ok(self.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sync_links WHERE link=?1 AND account=?2 AND graph=?3 AND status<>'disconnected')",
-            params![link, account, self.graph_id.to_string()],
-            |r| r.get(0),
-        )?)
-    }
-
     pub fn generation(&self, link: i64) -> Result<String> {
         Ok(self.connection.query_row("SELECT generation FROM sync_links WHERE link=?1", [link], |r| r.get(0))?)
-    }
-
-    /// A restored host can reuse receipt numbers. Forget only the affected link's
-    /// receipts, keeping originals and the private snapshot until its cut is reached.
-    pub fn connected(&mut self, link: i64, generation: &str, head: i64, role: &str, name: &str) -> Result<bool> {
-        let tx = self.connection.transaction()?;
-        let reset: bool = tx.query_row(
-            "SELECT (generation<>'' AND generation<>?2) OR cursor>?3
-                OR EXISTS (SELECT 1 FROM sync_acks WHERE link=?1 AND server_seq>?3)
-             FROM sync_links WHERE link=?1",
-            params![link, generation, head],
-            |row| row.get(0),
-        )?;
-        if reset {
-            forget_receipts(&tx, link)?;
-        }
-        tx.execute(
-            "UPDATE sync_links SET generation=?2,role=?3,host_name=?4 WHERE link=?1
-            AND (generation<>?2 OR role<>?3 OR host_name<>?4)",
-            params![link, generation, role, name],
-        )?;
-        tx.commit()?;
-        Ok(reset)
-    }
-
-    /// The last operation received without a gap before it, as `(device, counter, seq)`. `None` before
-    /// the first one, or when it came with a snapshot and so has no receipt.
-    pub fn last_receipt(&self, link: i64) -> Result<Option<(NodeId, i64, i64)>> {
-        let found: Option<(String, i64, i64)> = self
-            .connection
-            .query_row(
-                "SELECT a.device,a.counter,a.server_seq FROM sync_links l JOIN sync_acks a ON a.link=l.link AND a.server_seq=l.cursor
-                 WHERE l.link=?1",
-                [link],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()?;
-        Ok(found.and_then(|(device, counter, seq)| Some((NodeId::parse(&device)?, counter, seq))))
-    }
-
-    /// Starts the link over: it reads the host's log from the start and offers what is missing there.
-    pub fn forget_receipts(&mut self, link: i64) -> Result<()> {
-        let tx = self.connection.transaction()?;
-        forget_receipts(&tx, link)?;
-        tx.commit()?;
-        Ok(())
-    }
-
-    /// Keep a receipt watermark even when the last operation of a pull was withheld.
-    pub fn wait_for_blobs(&mut self, link: i64, through: i64) -> Result<()> {
-        self.connection.execute(
-            "INSERT INTO sync_state(key,value) VALUES('blob_wait/'||?1,?2)
-             ON CONFLICT(key) DO UPDATE SET value=?2 WHERE CAST(value AS INTEGER)<?2",
-            params![link, through],
-        )?;
-        Ok(())
     }
 
     pub fn awaiting_blobs(&self) -> Result<bool> {
@@ -326,47 +396,12 @@ impl Store {
         self.counter
     }
 
-    pub fn cursor(&self, link: i64) -> Result<i64> {
-        Ok(self.connection.query_row("SELECT cursor FROM sync_links WHERE link=?1", [link], |r| r.get(0))?)
-    }
-
     pub fn link_head(&self, link: i64) -> Result<i64> {
         Ok(self.connection.query_row("SELECT coalesce(max(server_seq),0) FROM sync_acks WHERE link=?1", [link], |r| r.get(0))?)
     }
 
     pub fn unsent(&self, link: i64, limit: usize) -> Result<Vec<Envelope>> {
         outbox(&self.connection, link, 0, i64::MAX, limit).map(|(ops, _)| ops)
-    }
-
-    pub fn park(&mut self, link: i64, refusals: &[(NodeId, i64, String)], retry_at: i64) -> Result<()> {
-        let tx = self.connection.transaction()?;
-        for (device, counter, reason) in refusals {
-            tx.execute(
-                "INSERT OR REPLACE INTO sync_refusals SELECT ?1,?2,?3,?4,?5 WHERE NOT EXISTS
-                (SELECT 1 FROM sync_acks WHERE link=?1 AND device=?2 AND counter=?3)",
-                params![link, device.to_string(), counter, reason, retry_at],
-            )?;
-        }
-        tx.commit()?;
-        Ok(())
-    }
-
-    /// Records the sequence numbers the host gave this replica's operations.
-    pub fn acknowledge(&mut self, link: i64, acks: &[(NodeId, i64, i64)]) -> Result<()> {
-        let transaction = self.connection.transaction()?;
-        for (device, counter, seq) in acks {
-            if !transaction.query_row(
-                "SELECT EXISTS(SELECT 1 FROM changes WHERE device=?1 AND counter=?2)",
-                params![device.to_string(), counter],
-                |r| r.get::<_, bool>(0),
-            )? {
-                return Err(crate::Error::Conflict(*device, *counter));
-            }
-            validate_receipt(&transaction, link, *device, *counter, *seq)?;
-            receipt(&transaction, link, *device, *counter, *seq)?;
-        }
-        transaction.commit()?;
-        Ok(())
     }
 
     /// The number the server of `link` gave an operation, once it has it.
@@ -422,6 +457,12 @@ fn bind(tx: &Transaction<'_>, graph: NodeId, server: &str, account: &str, migrat
     Ok(tx.last_insert_rowid())
 }
 
+/// Starts a transaction that writes. More than one connection writes a graph, so it takes its turn
+/// before it reads: one that read first is refused when another commits in between.
+fn write(connection: &Connection) -> Result<Transaction<'_>> {
+    Ok(Transaction::new_unchecked(connection, TransactionBehavior::Immediate)?)
+}
+
 fn forget_receipts(tx: &Transaction<'_>, link: i64) -> Result<()> {
     tx.execute("DELETE FROM sync_acks WHERE link=?1", [link])?;
     tx.execute("DELETE FROM sync_refusals WHERE link=?1", [link])?;
@@ -472,6 +513,14 @@ impl Log {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
         connection.busy_timeout(std::time::Duration::from_secs(5))?;
+        Ok(Self { connection, pending: BTreeMap::new() })
+    }
+
+    /// Opens the log of the graph database at `path` for a replica, which also writes its
+    /// [`LinkState`].
+    pub fn open_for_replica(path: impl AsRef<Path>) -> Result<Self> {
+        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        schema::prepare(&connection)?;
         Ok(Self { connection, pending: BTreeMap::new() })
     }
 
@@ -921,6 +970,39 @@ mod tests {
         assert!(store.connected(b, "second", 0, "editor", "new").unwrap());
         assert!(log.refusal(b).unwrap().is_none());
         assert_eq!(log.pending(b).unwrap(), 103);
+    }
+
+    #[test]
+    fn a_replica_keeps_its_own_books_beside_the_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("graph.db");
+        let mut store = Store::open(&path).unwrap();
+        let link = store.add_link("first", "account").unwrap();
+        let mut log = Log::open_for_replica(&path).unwrap();
+        assert!(log.matches_link(link, store.graph_id(), "account").unwrap());
+        assert!(!log.matches_link(link, NodeId::generate(), "account").unwrap());
+        log.connected(link, "one", 0, "editor", "host").unwrap();
+        log.set_pin(link, b"pin").unwrap();
+        assert_eq!((store.generation(link).unwrap().as_str(), store.pin(link).unwrap()), ("one", Some(b"pin".to_vec())));
+
+        let mut graph = Graph::default();
+        let (page, block) = (NodeId::generate(), NodeId::generate());
+        commit(
+            &mut store,
+            &mut graph,
+            CreatePage {
+                page,
+                title: "Notes".into(),
+                journal: None,
+                block,
+            },
+        );
+        let sent = log.unsent_after(link, 0, 10).unwrap().0;
+        log.acknowledge(link, &[(sent[0].device, sent[0].counter, 1)]).unwrap();
+        log.park(link, &[(sent[1].device, sent[1].counter, "wait".into())], i64::MAX).unwrap();
+        assert_eq!(store.sequence_of(link, sent[0].device, sent[0].counter).unwrap(), Some(1));
+        assert!(store.unsent(link, 10).unwrap().is_empty());
+        assert!(Log::open(&path).unwrap().set_pin(link, b"other").is_err(), "a plain log only reads");
     }
 
     #[test]

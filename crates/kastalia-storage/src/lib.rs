@@ -33,7 +33,7 @@ pub use batch::{Batch, Save, Written};
 pub use error::{Error, Result};
 pub use layout::GraphLayout;
 pub use store::{Cause, ChangeRecord, Context, Store};
-pub use sync::{Envelope, Log, decode_op};
+pub use sync::{Envelope, LinkState, Log, decode_op};
 pub use writer::{Progress, Writer};
 
 /* === Imports === */

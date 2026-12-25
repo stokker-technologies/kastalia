@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use kastalia_domain::{NodeId, plugin::SettingKey};
 use kastalia_engine::{Graph, Host, Outline, model::BlockInfo};
 use kastalia_protocol::plugin::v1::{AnkiNote, BadgeState, InvokeCommandRequest, Severity, Surface};
-use kastalia_runtime::Workspace;
+use kastalia_runtime::{LinkState as _, Workspace};
 use tempfile::TempDir;
 use zip::write::SimpleFileOptions;
 

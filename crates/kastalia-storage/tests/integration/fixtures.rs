@@ -30,7 +30,7 @@ use super::fixture_graph::{BORROWING, CODE, CONTENTS, DELETED, FILE, JOURNAL, LI
 use kastalia_domain::merge::{Field, Hlc};
 use kastalia_domain::{EditBlock, NodeId, Op, PropertyKind, SetText};
 use kastalia_storage::schema::{MINIMUM, VERSION};
-use kastalia_storage::{Cause, ChangeRecord, Context, Envelope, Store};
+use kastalia_storage::{Cause, ChangeRecord, Context, Envelope, LinkState as _, Store};
 
 /* === Constants === */
 
