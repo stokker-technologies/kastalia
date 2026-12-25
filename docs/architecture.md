@@ -605,12 +605,15 @@ built on it, and [docs/plugins.md](plugins.md) the plugin design that shares its
 
 ## Sharing From This Device
 
-The app can host a graph for invited peers without a server. `kastalia-storage` numbers host receipts
-in `host_receipts`; `kastalia-runtime`'s `Workspace::apply_remote` applies
-remote operations outside personal undo using versions and structural replay; `kastalia-transport` carries `kastalia.sync.v1` gRPC over iroh; `kastalia-engine::sync`
-holds the host service and runs an independent replica loop for each linked server account. In the app, the network runs on its own
-Tokio runtime and every graph change arrives as a job on the window's thread, so the edit path is
-unchanged.
+Sharing a graph from this device is syncing it with a server that happens to run in the app. The app
+embeds `kastalia-server`, puts the graph on it under the person's own account, follows it there with
+the same replica loop as any other server, and serves the server through an iroh tunnel
+(`kastalia-transport`), whose address the share links carry. So there is one sync service, in
+`kastalia-server`, which relays sealed operations, and one client, in `kastalia-engine::sync`, with an
+independent loop for each server a graph is on. `kastalia-runtime`'s `Workspace::apply_remote` applies
+remote operations outside personal undo using versions and structural replay. In the app, the network
+runs on its own Tokio runtime and every graph change arrives as a job on the window's thread, so the
+edit path is unchanged.
 
 ## GUI
 

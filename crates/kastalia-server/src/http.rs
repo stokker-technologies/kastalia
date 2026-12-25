@@ -71,7 +71,7 @@ impl Server {
         });
         // gRPC-Web Wraps Only the Services: It Refuses Every Other HTTP/1 Request.
         let services = self
-            .sync_router()
+            .relays()
             .routes()
             .add_service(AccountServiceServer::new(Accounts::new(self.clone())))
             .into_axum_router()
@@ -122,8 +122,6 @@ impl Server {
         // Without No-Delay, Replies Larger Than One Segment Wait on Delayed Acks.
         let listener = listener.tap_io(|stream| drop(stream.set_nodelay(true)));
         axum::serve(listener, self.router()).with_graceful_shutdown(signal).await?;
-        let server = self.clone();
-        tokio::task::spawn_blocking(move || server.close(Duration::from_secs(10))).await.map_err(std::io::Error::other)?;
         Ok(())
     }
 }

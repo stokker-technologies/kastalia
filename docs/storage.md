@@ -311,10 +311,11 @@ The version 2 log, which listed touched nodes per commit, is kept unchanged as `
   field, key and member. It includes removals. `movements` holds outline and namespace
   history in version order, including skipped moves. `contributions` indexes the update
   time of each node by its current page.
-- `sync_state.role` records hosting. `host_receipts` numbers accepted originals once per
-  host. These numbers order downloads only.
+- `sync_state.role` and `host_receipts` are from versions that shared a graph from its own database.
+  Opening such a graph moves it to the app's own server.
 - `sync_links` holds server, account, graph, generation, role, host name, status, contiguous
-  cursor and any legacy snapshot cut. Each server account has its own row. `sync_acks` maps
+  cursor and any legacy snapshot cut. Each server account has its own row, and the app's own
+  server is called `this-device`. `sync_acks` maps
   original ids to that link's receipts. A push acknowledgement alone leaves the cursor
   unchanged. `sync_refusals` can park an operation per link. Each log reader tracks
   the still-pending ranges of local sequence numbers and the last position scanned.
@@ -322,7 +323,6 @@ The version 2 log, which listed touched nodes per commit, is kept unchanged as `
   receipts so readers discard stale ranges, even when the generation stays the same.
 - `deferred` holds future envelopes outside the accepted log until their physical clock
   is within five minutes. A pull can advance once these bytes and its receipt are durable.
-  A hosting graph assigns no receipt until admission.
 
 ## Typst Projects
 

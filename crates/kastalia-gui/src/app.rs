@@ -823,7 +823,14 @@ impl Outliner {
         self.busy.begin(&name, Doing::Deleting);
         self.inform(format!("Deleting {name}…"));
         cx.notify();
-        let trashing = cx.background_spawn(async move { trash(&graph) });
+        let trashing = cx.background_spawn(async move {
+            let id = kastalia_engine::sync::graph_at(&graph.path).ok();
+            let shared = trash(&graph)?;
+            if let Some(id) = id {
+                crate::service::delete_shared(id);
+            }
+            Ok::<_, kastalia_registry::Error>(shared)
+        });
         cx.spawn(async move |this, cx| {
             let result = trashing.await;
             this.update(cx, |this, cx| {

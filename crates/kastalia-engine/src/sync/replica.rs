@@ -34,9 +34,8 @@ use tokio_stream::StreamExt as _;
 use crate::error::{Error, Result};
 use crate::host::{Access, Host, Outcome};
 use crate::sync::account::Identity;
-use crate::sync::convert::{envelope_from_pb, envelope_to_pb, role_from_pb};
+use crate::sync::convert::{envelope_from_pb, role_from_pb};
 use crate::sync::sealed::{self, ENCRYPTION_HEADER, MEMBERS_HEADER, Place, SEALED, Sealer};
-use crate::sync::service::{Presence, presence_from_pb};
 use crate::sync::sharing::{self, Pin};
 use crate::sync::transfer::{Moving, recover, upload};
 use crate::sync::{PRINCIPAL, Role};
@@ -84,20 +83,35 @@ pub struct ReplicaOptions {
     /// The replica's database, whose log is watched for local edits.
     pub database: PathBuf,
 
-    /// The account and device keys, which a server that relays sealed operations requires.
+    /// The account and device keys, without which the server's copy does not open.
     pub identity: Option<Arc<Identity>>,
 }
 
-/// A session's options with the sealer for its graph, when the server relays sealed operations.
+/// Where someone is on a graph.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Presence {
+    /// Their device, which tells their cursors apart, and what the graph's members call them.
+    pub device: String,
+    pub name: String,
+
+    /// The page they are on and the block they are editing; empty when none.
+    pub page: String,
+    pub block: String,
+
+    /// False when they left.
+    pub online: bool,
+}
+
+/// A session's options with the sealer for its graph.
 #[derive(Clone)]
 pub(super) struct Link {
     options: ReplicaOptions,
 
     /// Swapped for a new one when the graph gains a key, such as after a member's removal.
-    sealer: Option<Arc<RwLock<Arc<Sealer>>>>,
+    sealer: Arc<RwLock<Arc<Sealer>>>,
 }
 
-/// What [`open_sealed`] found for a graph whose server stores only sealed operations.
+/// What [`open_sealed`] found for a graph.
 struct Opened {
     sealer: Arc<Sealer>,
     name: String,
@@ -198,21 +212,19 @@ impl Deref for Link {
 }
 
 impl Link {
-    fn new(options: ReplicaOptions, sealer: Option<Arc<Sealer>>) -> Self {
+    fn new(options: ReplicaOptions, sealer: Arc<Sealer>) -> Self {
         Self {
             options,
-            sealer: sealer.map(|sealer| Arc::new(RwLock::new(sealer))),
+            sealer: Arc::new(RwLock::new(sealer)),
         }
     }
 
-    pub(super) fn sealer(&self) -> Option<Arc<Sealer>> {
-        self.sealer.as_ref().map(|sealer| Arc::clone(&sealer.read().expect("sealer lock")))
+    pub(super) fn sealer(&self) -> Arc<Sealer> {
+        Arc::clone(&self.sealer.read().expect("sealer lock"))
     }
 
     fn replace_sealer(&self, next: Arc<Sealer>) {
-        if let Some(sealer) = &self.sealer {
-            *sealer.write().expect("sealer lock") = next;
-        }
+        *self.sealer.write().expect("sealer lock") = next;
     }
 }
 
@@ -274,16 +286,16 @@ impl Status {
 
 /// Builds the replica of `graph`, which a `kastalia-server` hosts for the signed-in account, in
 /// `folder` (as `graph.db` and `files`) from the server's log. The folder must not hold a graph.
-/// `identity` is required when the server relays sealed operations.
+/// Without the account's keys in `identity` the graph does not open.
 pub async fn join_server(server: &ServerAddress, graph: NodeId, folder: &Path, identity: Option<Arc<Identity>>) -> Result<Joined> {
     let database = folder.join(DATABASE);
     if database.exists() {
         return Err(Error::Invalid(format!("{} already holds a graph", folder.display())));
     }
     let mut client = server_client(server)?;
-    let state = hello(&mut client, server, graph).await?;
+    let state = hello(&mut client, graph).await?;
     let opened = open_sealed(server, identity.as_deref(), &state, None, &[]).await?;
-    let graph_name = opened.as_ref().map_or_else(|| state.graph_name.clone(), |opened| opened.name.clone());
+    let graph_name = opened.name.clone();
     let link = build(&mut client, server.clone(), &database, state.clone(), identity, opened).await?;
     Ok(Joined {
         link,
@@ -297,7 +309,7 @@ pub async fn join_server(server: &ServerAddress, graph: NodeId, folder: &Path, i
 
 /// Published replicas retain all originals and can follow additional servers.
 pub fn publishable(store: &kastalia_storage::Store) -> Result<NodeId> {
-    if store.is_hosting() {
+    if store.is_hosting() || store.is_shared_here()? {
         return Err(Error::Invalid("stop sharing from this device before publishing".into()));
     }
     Ok(store.graph_id())
@@ -306,17 +318,12 @@ pub fn publishable(store: &kastalia_storage::Store) -> Result<NodeId> {
 /// The authenticated account and receipt log returned by the host.
 #[derive(Clone)]
 pub struct FollowState {
-    server: String,
     pub account: String,
     graph: NodeId,
     generation: String,
     head: i64,
-    graph_name: String,
     host_name: String,
     pub role: Role,
-
-    /// Whether the server stores only sealed operations.
-    pub sealed: bool,
 
     /// The server's mark of the graph's members; see [`MEMBERS_HEADER`].
     members: String,
@@ -324,27 +331,60 @@ pub struct FollowState {
 
 impl FollowState {
     fn connect(&self, store: &mut kastalia_storage::Store, link: i64) -> Result<bool> {
-        if self.graph != store.graph_id() || !store.matches_link(link, &self.server, &self.account)? {
-            return Err(Error::Denied("The server, account or graph does not match this link.".into()));
+        if self.graph != store.graph_id() || !store.matches_link(link, &self.account)? {
+            return Err(Error::Denied("The account or graph does not match this link.".into()));
         }
         Ok(store.connected(link, &self.generation, self.head, self.role.as_str(), &self.host_name)?)
     }
 
-    pub fn install(&self, store: &mut kastalia_storage::Store) -> Result<i64> {
-        if self.graph != store.graph_id() {
-            return Err(Error::Invalid("the graph id changed".into()));
-        }
-        let link = store.add_link(&self.server, &self.account)?;
+    /// Makes the graph follow the server at `url`.
+    pub fn install(&self, store: &mut kastalia_storage::Store, url: &str) -> Result<i64> {
+        self.check(store)?;
+        let link = store.add_link(url, &self.account)?;
         self.connect(store, link)?;
         Ok(link)
+    }
+
+    /// Makes the graph follow this device's own server, which shares it from here.
+    pub fn install_here(&self, store: &mut kastalia_storage::Store) -> Result<i64> {
+        self.check(store)?;
+        let link = store.share_here(&self.account)?;
+        self.connect(store, link)?;
+        Ok(link)
+    }
+
+    fn check(&self, store: &kastalia_storage::Store) -> Result<()> {
+        match self.graph == store.graph_id() {
+            true => Ok(()),
+            false => Err(Error::Invalid("the graph id changed".into())),
+        }
     }
 }
 
 pub async fn follow_state(server: &ServerAddress, graph: NodeId) -> Result<FollowState> {
-    hello(&mut server_client(server)?, server, graph).await
+    hello(&mut server_client(server)?, graph).await
 }
 
-async fn hello(client: &mut Client, server: &ServerAddress, graph: NodeId) -> Result<FollowState> {
+/// Puts the graph `graph` called `name` on `server` for the account of `identity`, a person called
+/// `owner_name`, unless an earlier attempt did, and returns what this device needs to follow it.
+pub async fn put_online(server: &ServerAddress, identity: &Identity, graph: NodeId, name: &str, owner_name: &str) -> Result<FollowState> {
+    let id = graph.to_string();
+    let known = async || Ok::<_, Error>(sharing::graphs_on(server, identity).await?.iter().any(|listed| listed.id == id));
+    // An Attempt Running Beside This One May Win.
+    if !known().await?
+        && let Err(error) = sharing::publish(server, identity, &id, name, owner_name).await
+        && !known().await?
+    {
+        return Err(error);
+    }
+    let state = follow_state(server, graph).await?;
+    if state.account != identity.id || state.role != Role::Owner {
+        return Err(Error::Denied("Log in as the owner of this graph on that server.".into()));
+    }
+    Ok(state)
+}
+
+async fn hello(client: &mut Client, graph: NodeId) -> Result<FollowState> {
     let response = timed(client.hello(pb::HelloRequest { graph: graph.to_string() })).await.map_err(hello_status)?;
     let header = |key: &'static str| {
         response
@@ -357,20 +397,19 @@ async fn hello(client: &mut Client, server: &ServerAddress, graph: NodeId) -> Re
     };
     let account = header("kastalia-account")?;
     let generation = header("kastalia-generation")?;
-    let sealed = response.metadata().get(ENCRYPTION_HEADER).and_then(|value| value.to_str().ok()) == Some(SEALED);
+    if header(ENCRYPTION_HEADER)? != SEALED {
+        return Err(Error::Denied("The server does not keep this graph encrypted.".into()));
+    }
     let members = header(MEMBERS_HEADER).unwrap_or_default();
     let hello = response.into_inner();
     let role = role_from_pb(hello.role).ok_or_else(|| Error::Denied("The server granted no role.".into()))?;
     Ok(FollowState {
-        server: server.url.clone(),
         account,
         graph,
         generation,
         head: hello.head,
-        graph_name: hello.graph_name,
         host_name: hello.host_name,
         role,
-        sealed,
         members,
     })
 }
@@ -380,10 +419,10 @@ pub fn publishable_at(database: &Path) -> Result<NodeId> {
     publishable(&kastalia_storage::Store::open_read_only(database)?)
 }
 
-/// Add a destination while the graph is closed.
-pub fn set_follow_state(database: &Path, state: &FollowState) -> Result<i64> {
+/// Makes the closed graph at `database` follow the server at `url`.
+pub fn set_follow_state(database: &Path, url: &str, state: &FollowState) -> Result<i64> {
     let mut workspace = Workspace::open(database)?;
-    let link = state.install(workspace.store_mut())?;
+    let link = state.install(workspace.store_mut(), url)?;
     workspace.close()?;
     Ok(link)
 }
@@ -393,8 +432,7 @@ pub fn set_follow_state(database: &Path, state: &FollowState) -> Result<i64> {
 /// Writes a new replica of `graph` at `database` from the host's log and the files it
 /// references, with the sync state `values` that say whom it follows.
 async fn build(
-    client: &mut Client, server: ServerAddress, database: &Path, values: FollowState, identity: Option<Arc<Identity>>,
-    opened: Option<Opened>,
+    client: &mut Client, server: ServerAddress, database: &Path, values: FollowState, identity: Option<Arc<Identity>>, opened: Opened,
 ) -> Result<i64> {
     // Keep the workspace and its executor on a blocking thread, including failed joins.
     let target = database.to_path_buf();
@@ -413,11 +451,9 @@ async fn build(
         })?;
         let mut workspace = Workspace::open(&target)?;
         workspace.store_mut().adopt_graph_id(graph)?;
-        let link = values.install(workspace.store_mut())?;
-        if let Some(opened) = &opened {
-            workspace.store_mut().add_graph_keys(&opened.sealer.stored_keys())?;
-            workspace.store_mut().set_pin(link, &opened.pin.to_bytes())?;
-        }
+        let link = values.install(workspace.store_mut(), &server.url)?;
+        workspace.store_mut().add_graph_keys(&opened.sealer.stored_keys())?;
+        workspace.store_mut().set_pin(link, &opened.pin.to_bytes())?;
         let options = Link::new(
             ReplicaOptions {
                 check_interval: None,
@@ -428,7 +464,7 @@ async fn build(
                 sources: Vec::new(),
                 identity,
             },
-            opened.map(|opened| opened.sealer),
+            opened.sealer,
         );
         let mut after = 0;
         let mut missing = Vec::new();
@@ -443,7 +479,7 @@ async fn build(
                 .into_inner();
             // Page past a missing attachment without crossing its durable cursor
             // gap. Subscribe retries it and can still deliver all later operations.
-            let envelopes = sequenced(options.sealer().as_deref(), page.ops)?;
+            let envelopes = sequenced(&options.sealer(), page.ops)?;
             let cursor = envelopes.last().and_then(|e| e.server_seq).unwrap_or(after);
             let (ready, unavailable) = handle.block_on(available(&options, &files, envelopes))?;
             if let Some(seq) = unavailable.iter().filter_map(|e| e.server_seq).max() {
@@ -542,47 +578,37 @@ fn apply_superseded(workspace: &mut Workspace, link: i64, missing: Vec<Envelope>
 
 /// The operations of a page of the host's sequenced log. A malformed one, or one without its
 /// sequence number, refuses the whole page, so the replica never logs it as its own outbox.
-/// With a `sealer`, every operation must be sealed, and is opened first; without one, none may be.
-fn sequenced(sealer: Option<&Sealer>, ops: Vec<pb::Envelope>) -> Result<Vec<Envelope>> {
+fn sequenced(sealer: &Sealer, ops: Vec<pb::Envelope>) -> Result<Vec<Envelope>> {
     ops.into_iter()
         .map(|op| {
-            let op = match (sealer, op.sealed.is_empty()) {
-                (Some(sealer), false) => sealer.open(op)?,
-                (None, true) => op,
-                (Some(_), true) => return Err(Error::Sync("the server sent an operation that is not encrypted".into())),
-                (None, false) => return Err(Error::Sync("the server sent an encrypted operation this replica cannot open".into())),
-            };
-            envelope_from_pb(op)
+            envelope_from_pb(sealer.open(op)?)
                 .filter(|envelope| envelope.server_seq.is_some())
                 .ok_or_else(|| Error::Sync("the host sent a malformed operation".into()))
         })
         .collect()
 }
 
-/// Checks who the graph's members are on a server that relays sealed operations and opens its keys, or
-/// `None` for a server that does not. The owner's device also takes in whoever joined since. `held`
-/// are the keys the replica has already, and `pin` is what it remembers of the graph.
+/// Checks who the graph's members are and opens its keys. The owner's device also takes in whoever
+/// joined since. `held` are the keys the replica has already, and `pin` is what it remembers of the
+/// graph.
 async fn open_sealed(
     server: &ServerAddress, identity: Option<&Identity>, state: &FollowState, pin: Option<&Pin>, held: &[kastalia_crypto::GraphKey],
-) -> Result<Option<Opened>> {
-    if !state.sealed {
-        return Ok(None);
-    }
+) -> Result<Opened> {
     let identity = identity.filter(|identity| identity.id == state.account).ok_or_else(|| Error::Denied(sealed::LOCKED.into()))?;
     let id = state.graph.to_string();
     let shared = match state.role {
         Role::Owner => sharing::settle(server, identity, &id, pin, held).await?,
         _ => sharing::read(server, identity, &id, pin, held).await?,
     };
-    Ok(Some(Opened {
+    Ok(Opened {
         sealer: Arc::new(Sealer::of(state.graph, &shared, held, &identity.device_key)?),
         name: shared.name,
         pin: shared.pin,
-    }))
+    })
 }
 
 /// Opens the graph with what the replica holds and keeps what it learned; see [`open_sealed`].
-async fn open_replica(host: &Host, options: &ReplicaOptions, state: &FollowState) -> Result<Option<Arc<Sealer>>> {
+async fn open_replica(host: &Host, options: &ReplicaOptions, state: &FollowState) -> Result<Arc<Sealer>> {
     let link = options.link;
     let (held, pin) = run(host, move |graph| {
         let store = graph.workspace_mut()?.store();
@@ -590,9 +616,7 @@ async fn open_replica(host: &Host, options: &ReplicaOptions, state: &FollowState
     })
     .await?;
     let (held, pin) = (sealed::keys_from_store(held), pin.and_then(|pin| Pin::from_bytes(&pin)));
-    let Some(opened) = open_sealed(&options.server, options.identity.as_deref(), state, pin.as_ref(), &held).await? else {
-        return Ok(None);
-    };
+    let opened = open_sealed(&options.server, options.identity.as_deref(), state, pin.as_ref(), &held).await?;
     let (keys, pin) = (opened.sealer.stored_keys(), opened.pin.to_bytes());
     run(host, move |graph| {
         let store = graph.workspace_mut()?.store_mut();
@@ -600,7 +624,7 @@ async fn open_replica(host: &Host, options: &ReplicaOptions, state: &FollowState
         Ok(store.set_pin(link, &pin)?)
     })
     .await?;
-    Ok(Some(opened.sealer))
+    Ok(opened.sealer)
 }
 
 /// Whether the host gave the number of the last operation this replica received to another one. That
@@ -667,7 +691,7 @@ async fn session(
     let graph = options.graph.to_string();
     let mut client = server_client(&options.server)?;
     let link = options.link;
-    let state = hello(&mut client, &options.server, options.graph).await?;
+    let state = hello(&mut client, options.graph).await?;
     let sealer = open_replica(host, options, &state).await?;
     let mut members = state.members.clone();
     let options = &Link::new(options.clone(), sealer);
@@ -759,12 +783,10 @@ async fn session(
                 send = true;
             }
             _ = check.tick() => {
-                let fresh = hello(&mut client, &options.server, options.graph).await?;
+                let fresh = hello(&mut client, options.graph).await?;
                 // Someone Joined, Left or Has New Keys, so the Graph May Have Moved to a New Key.
                 if fresh.members != members {
-                    if let Some(sealer) = open_replica(host, options, &fresh).await? {
-                        options.replace_sealer(sealer);
-                    }
+                    options.replace_sealer(open_replica(host, options, &fresh).await?);
                     fresh.members.clone_into(&mut members);
                 }
                 let head = fresh.head;
@@ -793,7 +815,7 @@ async fn session(
                         send = true;
                     }
                     Some(pb::subscribe_response::Event::Presence(event)) => {
-                        if let Some(event) = place_of(options.sealer().as_deref(), presence_from_pb(event)) {
+                        if let Some(event) = place_of(&options.sealer(), event) {
                             let _ = presence.send(event);
                         }
                     }
@@ -805,18 +827,9 @@ async fn session(
                     return Ok(());
                 }
                 let (page, block) = *places.borrow_and_update();
-                let request = match options.sealer() {
-                    Some(sealer) => pb::PresentRequest {
-                        graph: graph.clone(),
-                        sealed: sealer.seal_place((page, block))?,
-                        ..pb::PresentRequest::default()
-                    },
-                    None => pb::PresentRequest {
-                        graph: graph.clone(),
-                        page: page.map(|id| id.to_string()).unwrap_or_default(),
-                        block: block.map(|id| id.to_string()).unwrap_or_default(),
-                        ..pb::PresentRequest::default()
-                    },
+                let request = pb::PresentRequest {
+                    graph: graph.clone(),
+                    sealed: options.sealer().seal_place((page, block))?,
                 };
                 timed(client.present(request)).await.map_err(self::status)?;
             }
@@ -830,20 +843,19 @@ async fn session(
     }
 }
 
-/// Where someone is on a graph, opened and named when the server only relays it. `None` when it does
-/// not open, such as before this replica has the graph's newest key.
-fn place_of(sealer: Option<&Sealer>, presence: Presence) -> Option<Presence> {
-    let Some(sealer) = sealer else { return Some(presence) };
+/// Where someone is on a graph, opened and named. `None` when it does not open, such as before this
+/// replica has the graph's newest key.
+fn place_of(sealer: &Sealer, presence: pb::Presence) -> Option<Presence> {
     let (page, block) = match presence.sealed.is_empty() {
         true => (String::new(), String::new()),
         false => sealer.open_place(&presence.sealed)?,
     };
     Some(Presence {
         name: sealer.name_of(&presence.account),
+        device: presence.device,
+        online: presence.online,
         page,
         block,
-        sealed: Vec::new(),
-        ..presence
     })
 }
 
@@ -962,7 +974,7 @@ impl Transfers {
 
     async fn receive(&mut self, host: &Host, options: &Link, files: &Folder, ops: Vec<pb::Envelope>) -> Result<i64> {
         let mut last = 0;
-        for e in sequenced(options.sealer().as_deref(), ops)? {
+        for e in sequenced(&options.sealer(), ops)? {
             let seq = e.server_seq.expect("sequenced operation");
             last = last.max(seq);
             if let Some(old) = self.waiting.get(&seq)
@@ -1095,10 +1107,7 @@ async fn push(client: &mut Client, host: &Host, options: &Link, files: &Folder, 
             }
             let request = pb::PushRequest {
                 graph: options.graph.to_string(),
-                ops: match &options.sealer() {
-                    Some(sealer) => batch.iter().map(|e| sealer.seal(e)).collect::<Result<_>>()?,
-                    None => batch.iter().map(|e| envelope_to_pb(e)).collect(),
-                },
+                ops: batch.iter().map(|e| options.sealer().seal(e)).collect::<Result<_>>()?,
             };
             let response = match timed(client.push(request)).await {
                 Ok(response) => response.into_inner(),
@@ -1120,7 +1129,7 @@ async fn push(client: &mut Client, host: &Host, options: &Link, files: &Folder, 
                     // Recheck a revoked or downgraded account once before
                     // isolating per-operation refusals in a partly valid page.
                     if error.code() == tonic::Code::PermissionDenied && batch.len() == ready.len() {
-                        let fresh = hello(client, &options.server, options.graph).await?;
+                        let fresh = hello(client, options.graph).await?;
                         if !fresh.role.can_edit() {
                             return Err(status(error));
                         }
@@ -1179,18 +1188,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_page_with_a_malformed_or_unsequenced_operation_is_refused() {
-        let op = |device: String, seq: i64| pb::Envelope {
-            device,
+    fn a_page_with_an_unsealed_or_unsequenced_operation_is_refused() {
+        let device = kastalia_crypto::DeviceKey::generate().unwrap();
+        let keys = vec![kastalia_crypto::GraphKey::generate(1).unwrap()];
+        let sealer = Sealer::new(NodeId::generate(), keys, 1, &device).unwrap();
+        let envelope = Envelope {
+            device: NodeId::generate(),
             counter: 1,
-            op: Some(kastalia_protocol::model::v1::Op::default()),
-            seq,
-            ..pb::Envelope::default()
+            hlc: 1,
+            at: 1,
+            actor: "Ana".into(),
+            cause: "edit".into(),
+            edit: "insert_block".into(),
+            batch: 1,
+            op: kastalia_protocol::model::v1::Op::default(),
+            server_seq: None,
         };
-        let device = NodeId::generate().to_string();
-        assert_eq!(sequenced(None, vec![op(device.clone(), 7)]).unwrap()[0].server_seq, Some(7));
-        assert!(sequenced(None, vec![op(device.clone(), 7), op("not an id".into(), 8)]).is_err());
-        assert!(sequenced(None, vec![op(device, 0)]).is_err(), "an unsequenced operation would join the outbox");
+        let sealed = |seq: i64| pb::Envelope { seq, ..sealer.seal(&envelope).unwrap() };
+        assert_eq!(sequenced(&sealer, vec![sealed(7)]).unwrap()[0].server_seq, Some(7));
+        assert!(sequenced(&sealer, vec![sealed(0)]).is_err(), "an unsequenced operation would join the outbox");
+        let clear = pb::Envelope {
+            seq: 8,
+            ..crate::sync::convert::envelope_to_pb(&envelope)
+        };
+        assert!(sequenced(&sealer, vec![sealed(7), clear]).is_err());
     }
 
     #[test]

@@ -188,13 +188,20 @@ impl ServerSession {
     pub(crate) fn key(&self) -> (String, String) {
         (self.url.clone(), self.account.clone())
     }
+
+    /// What a graph's link to this account is stored under: the server's address and the account.
+    pub(crate) fn link(&self) -> (String, String) {
+        let here = crate::service::is_this_device(&self.url);
+        let server = if here { kastalia_engine::sync::THIS_DEVICE.to_owned() } else { self.url.clone() };
+        (server, self.account.clone())
+    }
 }
 
 impl Outliner {
     /// The app's own server as a session, so it is called like any other: signed in as the person
     /// whose device this is. `None` when the app runs without a server.
     pub(crate) fn this_device(&self) -> Option<ServerSession> {
-        let embedded = crate::service::embedded_shown(&self.data_dir, &self.library())?;
+        let embedded = crate::service::embedded_shown(&self.data_dir)?;
         let name = self.display_name();
         if let Err(error) = embedded.sign_in_owner(&name) {
             tracing::warn!(%error, "cannot sign in to this device's server");

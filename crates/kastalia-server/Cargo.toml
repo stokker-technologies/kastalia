@@ -33,7 +33,6 @@ kastalia-domain = { workspace = true }
 kastalia-engine = { workspace = true }
 kastalia-mcp = { workspace = true }
 kastalia-protocol = { workspace = true }
-kastalia-runtime = { workspace = true }
 kastalia-storage = { workspace = true }
 
 # Error Handling

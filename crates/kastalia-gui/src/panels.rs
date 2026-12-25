@@ -287,7 +287,7 @@ impl Outliner {
     fn render_pairing(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
         let folder = self.workspace.path().and_then(Path::parent).map(Path::to_path_buf);
-        let server = crate::service::embedded_shown(&self.data_dir, &self.library()).map(|embedded| &embedded.server);
+        let server = crate::service::embedded_shown(&self.data_dir).map(|embedded| &embedded.server);
         let url = server.and_then(|server| server.mcp_url());
         let paired = server.and_then(|server| server.paired_agents().ok()).unwrap_or_default();
         let fresh = self.agent_token.clone().zip(url.clone()).map(|((principal, token), url)| (principal, Pairing::http(&url, &token)));

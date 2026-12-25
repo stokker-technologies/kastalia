@@ -405,9 +405,8 @@ impl Outliner {
         });
         let size = on_server.map_or_else(|| self.server.sizes.get(&graph.path).copied().unwrap_or(0), |on_server| on_server.size);
         let detail = self.where_else(graph, key, current, on_server.is_some_and(|on_server| on_server.role != Role::Owner));
-        let held = current.then(|| self.workspace.store().graph_keys().is_ok_and(|keys| !keys.is_empty()));
         let mut row = ListRow::new(row, graph.name.clone()).detail(detail).leading(star);
-        if let Some(badge) = crate::security::encryption_badge(("graph-encrypted", index), graph, held, &palette) {
+        if let Some(badge) = crate::security::encryption_badge(("graph-encrypted", index), graph, &palette) {
             row = row.trailing(badge);
         }
         div()

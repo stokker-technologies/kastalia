@@ -295,7 +295,7 @@ impl ServerSettings {
 impl Outliner {
     /// The app's own server, when the app runs one.
     fn embedded(&self) -> Option<&'static crate::service::Embedded> {
-        crate::service::embedded_shown(&self.data_dir, &self.library())
+        crate::service::embedded_shown(&self.data_dir)
     }
 
     /// Every server the page can show: This Device first, then the accounts signed in.

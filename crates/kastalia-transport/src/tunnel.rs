@@ -328,19 +328,9 @@ mod tests {
         async fn hello(&self, request: tonic::Request<sync::HelloRequest>) -> Result<tonic::Response<sync::HelloResponse>, tonic::Status> {
             let token = request.metadata().get("authorization").and_then(|value| value.to_str().ok()).unwrap_or_default().to_owned();
             Ok(tonic::Response::new(sync::HelloResponse {
-                graph_name: format!("{}|{token}", request.into_inner().graph),
+                host_name: format!("{}|{token}", request.into_inner().graph),
                 ..Default::default()
             }))
-        }
-
-        async fn join(&self, _: tonic::Request<sync::JoinRequest>) -> Result<tonic::Response<sync::JoinResponse>, tonic::Status> {
-            Err(tonic::Status::unimplemented("join"))
-        }
-
-        async fn get_snapshot(
-            &self, _: tonic::Request<sync::GetSnapshotRequest>,
-        ) -> Result<tonic::Response<sync::GetSnapshotResponse>, tonic::Status> {
-            Err(tonic::Status::unimplemented("snapshot"))
         }
 
         async fn push(&self, _: tonic::Request<sync::PushRequest>) -> Result<tonic::Response<sync::PushResponse>, tonic::Status> {
@@ -401,7 +391,7 @@ mod tests {
         let transport = crate::web::tunnel(move || std::future::ready(Ok(std::sync::Arc::clone(&guest))), addr, "secret").unwrap();
         let mut client = sync::sync_service_client::SyncServiceClient::new(transport);
         let answer = client.hello(sync::HelloRequest { graph: "g".into() }).await.unwrap().into_inner();
-        assert_eq!(answer.graph_name, "g|Bearer secret");
+        assert_eq!(answer.host_name, "g|Bearer secret");
         assert!(crate::web::parse_tunnel("https://example.com").is_none());
     }
 }

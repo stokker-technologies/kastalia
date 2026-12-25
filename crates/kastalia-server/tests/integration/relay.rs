@@ -458,7 +458,7 @@ async fn wrapped(path: PathBuf, url: String, wrap: impl FnOnce(axum::Router) -> 
             })
             .await
             .unwrap();
-        tokio::task::spawn_blocking(move || server.close(Duration::from_secs(10))).await.unwrap();
+        server.stop_serving();
     });
     Running { url, stop: Some(stop), task: Some(task) }
 }
