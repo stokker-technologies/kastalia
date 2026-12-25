@@ -67,7 +67,7 @@ struct Registers {
 
 /// Net row changes for one batch. None removes a row. Accepted originals include losers,
 /// waiting writes and skipped moves, and can be read by version with Merge::operation.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Delta {
     pub nodes: BTreeSet<NodeId>,
     pub subtrees: BTreeSet<NodeId>,

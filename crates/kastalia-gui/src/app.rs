@@ -211,7 +211,7 @@ pub struct Outliner {
     /// The pending save of the edited block's text, restarted by every change.
     autosave: Option<Task<()>>,
     /// Set once leaving was refused because edits could not be saved, so a second try goes ahead.
-    unsaved_warned: bool,
+    pub(crate) unsaved_warned: bool,
     /// The loop that backs up the open graph, and the graph and revision it last checked.
     pub(crate) backups: Option<Task<()>>,
     pub(crate) backed_up: Option<(PathBuf, u64)>,
@@ -1585,6 +1585,9 @@ impl Outliner {
     /// Takes a backup of the open graph before tags are converted; false, with a problem shown, when
     /// it failed, so nothing is converted without one.
     fn backup_before_converting(&mut self) -> bool {
+        if self.workspace.save_pending().is_err() {
+            return false;
+        }
         if let Some(path) = self.workspace.path().map(Path::to_path_buf)
             && let Err(error) = crate::backups::take_now(&path)
         {

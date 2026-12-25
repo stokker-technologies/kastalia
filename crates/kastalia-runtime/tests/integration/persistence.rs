@@ -124,6 +124,108 @@ fn a_write_that_fails_is_stored_with_the_next_one() {
 }
 
 #[test]
+fn edits_never_wait_for_a_busy_disk() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.db");
+    let mut workspace = Workspace::open(&path).unwrap();
+    let page = workspace.page("Rust").unwrap();
+    let first = workspace.read(|graph| graph.node(page).unwrap().children[0]);
+    workspace.save_in_background().unwrap();
+
+    // Holding the Write Lock Stands in for a Disk That Does Not Answer.
+    let disk = rusqlite::Connection::open(&path).unwrap();
+    disk.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let started = std::time::Instant::now();
+    let mut last = first;
+    for turn in 0..50 {
+        let content = format!("line {turn}");
+        workspace.apply(EditBlock { block: last, content }).unwrap();
+        let block = workspace.allocate();
+        let order = workspace.read(|graph| graph.order_at(page, turn + 1, None));
+        let content = String::new();
+        workspace.apply(InsertBlock { block, parent: page, order, content }).unwrap();
+        last = block;
+    }
+    assert!(workspace.undo().unwrap(), "undo works on edits the disk has not seen");
+    assert!(workspace.redo().unwrap());
+    assert!(started.elapsed() < std::time::Duration::from_secs(4), "an edit waited for the disk");
+    assert!(!workspace.is_settled());
+    let seen: i64 = disk.query_row("SELECT count(*) FROM blocks", [], |row| row.get(0)).unwrap();
+    assert_eq!(seen, 1, "nothing is stored yet");
+
+    disk.execute_batch("COMMIT").unwrap();
+    let settling = workspace.settling();
+    let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    assert!(runtime.block_on(settling.wait()));
+    workspace.collect_saved();
+    let (served, times) = (workspace.read(kastalia_domain::Graph::clone), workspace.stamp(page));
+    workspace.close().unwrap();
+
+    let reopened = Workspace::open(&path).unwrap();
+    assert_eq!(reopened.read(kastalia_domain::Graph::clone), served);
+    assert_eq!(reopened.stamp(page), times);
+    reopened.close().unwrap();
+}
+
+#[test]
+fn a_failed_background_write_keeps_every_edit_until_the_disk_takes_them() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.db");
+    let mut workspace = Workspace::open(&path).unwrap();
+    let page = workspace.page("Rust").unwrap();
+    let first = workspace.read(|graph| graph.node(page).unwrap().children[0]);
+    workspace.save_in_background().unwrap();
+
+    let disk = rusqlite::Connection::open(&path).unwrap();
+    disk.execute_batch("CREATE TRIGGER full BEFORE INSERT ON changes BEGIN SELECT RAISE(ABORT, 'disk full'); END").unwrap();
+    for content in ["ownership", "borrowing"] {
+        workspace.apply(EditBlock { block: first, content: content.into() }).unwrap();
+    }
+    assert!(workspace.save_pending().is_err());
+    assert!(!workspace.is_saved());
+    assert!(workspace.save_problem().unwrap().contains("disk full"));
+    assert!(workspace.is_settled(), "a call from outside must not wait for a disk that refuses");
+
+    disk.execute_batch("DROP TRIGGER full").unwrap();
+    workspace.save_pending().unwrap();
+    assert!(workspace.is_saved());
+    let written: i64 = disk.query_row("SELECT count(*) FROM changes WHERE op='text'", [], |row| row.get(0)).unwrap();
+    assert_eq!(written, 2, "both edits are in the log");
+    drop(disk);
+
+    // Closing Writes What Still Waits.
+    workspace
+        .apply(EditBlock {
+            block: first,
+            content: "lifetimes".into(),
+        })
+        .unwrap();
+    workspace.close().unwrap();
+    let reopened = Workspace::open(&path).unwrap();
+    assert_eq!(reopened.read(|graph| graph.node(first).unwrap().content.clone()), "lifetimes");
+    reopened.close().unwrap();
+}
+
+#[test]
+fn a_page_loses_the_time_of_a_block_that_left_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.db");
+    let mut workspace = Workspace::open(&path).unwrap();
+    let [from, to] = ["From", "To"].map(|title| workspace.page(title).unwrap());
+    workspace.save_in_background().unwrap();
+    let block = workspace.read(|graph| graph.node(from).unwrap().children[0]);
+    workspace.apply(EditBlock { block, content: "moves".into() }).unwrap();
+    let order = workspace.read(|graph| graph.order_at(to, 0, None));
+    workspace.apply(MoveBlock { block, parent: to, order }).unwrap();
+    workspace.save_pending().unwrap();
+    let times = [from, to].map(|page| workspace.stamp(page));
+    workspace.close().unwrap();
+    let reopened = Workspace::open(&path).unwrap();
+    assert_eq!([from, to].map(|page| reopened.stamp(page)), times);
+    reopened.close().unwrap();
+}
+
+#[test]
 fn a_failed_write_is_reported_unsaved_and_saved_without_another_edit() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("graph.db");

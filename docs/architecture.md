@@ -583,7 +583,11 @@ import report counts them instead. The reader refuses schema majors it was not w
 
 The workspace persists the exact originals, ledger changes, structural history, affected
 projection rows, clock and receipts in one transaction. Failed writes retain the prepared
-batch for retry before another publication. The store restores the merge indexes from SQLite.
+batch for retry before another publication. In the app this transaction runs on a writer thread
+(`kastalia-storage`'s `Writer`): an edit copies out the rows it changed, hands them over and returns,
+so typing and drawing never wait for the disk. Calls from sync, agents and plugins start once earlier
+edits are stored, and are answered once their own are. Quitting and switching graphs wait for the
+writer. The store restores the merge indexes from SQLite.
 On larger graphs, building the search index overlaps loading merge state. A restored
 merge keeps the newest explicit scalar candidate even when masked by a birth or waiting
 for a missing node. SQLite retains the complete operation log for deduplication and transfer. [docs/storage.md](storage.md) is the format contract for other readers.
