@@ -168,7 +168,7 @@ const FRAME_GAP: f32 = 4.;
 type Contours = (Vec<Vec<(f32, f32)>>, Colour, f32);
 
 /// Where a canvas was when a path was built for it, its corner and its scale, and the path.
-type Painted = (Point<Pixels>, f32, Option<gpui_kit::Path<Pixels>>);
+type Painted = (Point<Pixels>, f32, Option<gpui_kit::Path>);
 
 /* === Structs === */
 
@@ -415,8 +415,8 @@ impl Look {
 impl Filled {
     /// The path of the polygons on a canvas whose corner is at `origin`, `scale` window pixels to one of
     /// its own, as `to_window` places them. It is kept until the canvas moves, so while one stroke is
-    /// drawn the others cost no more than a copy.
-    fn path(&self, origin: Point<Pixels>, scale: f32, to_window: impl Fn(f32, f32) -> Point<Pixels>) -> Option<gpui_kit::Path<Pixels>> {
+    /// drawn the others are not built again.
+    fn path(&self, origin: Point<Pixels>, scale: f32, to_window: impl Fn(f32, f32) -> Point<Pixels>) -> Option<gpui_kit::Path> {
         let mut painted = self.painted.borrow_mut();
         if painted.as_ref().is_none_or(|(at, size, _)| (*at, *size) != (origin, scale)) {
             *painted = Some((origin, scale, path_of(&self.shape.0, to_window)));
@@ -2200,7 +2200,7 @@ fn ink(colour: Colour, annotates: bool, palette: &Palette) -> Hsla {
 }
 
 /// The path that fills `polygons`, their canvas points placed by `to_window`.
-fn path_of(polygons: &[Vec<(f32, f32)>], to_window: impl Fn(f32, f32) -> Point<Pixels>) -> Option<gpui_kit::Path<Pixels>> {
+fn path_of(polygons: &[Vec<(f32, f32)>], to_window: impl Fn(f32, f32) -> Point<Pixels>) -> Option<gpui_kit::Path> {
     let mut path = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions { fill_rule: FillRule::NonZero }));
     for polygon in polygons {
         let mut corners = polygon.iter().map(|&(x, y)| to_window(x, y));
