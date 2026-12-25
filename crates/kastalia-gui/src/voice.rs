@@ -25,7 +25,6 @@ use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
-#[cfg(feature = "media")]
 use std::sync::{
     Mutex,
     atomic::{AtomicBool, Ordering},
@@ -34,7 +33,6 @@ use std::time::Duration;
 
 // Third Party Imports
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-#[cfg(feature = "media")]
 use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
@@ -54,9 +52,7 @@ use crate::snippet::BlockSpeech;
 use crate::theme::ui;
 use kastalia_domain::{Graph, NodeId};
 use kastalia_runtime::workspace::{FileBatch, WorkspaceSession};
-#[cfg(any(feature = "whisper", feature = "translate-local"))]
 use kastalia_voice::LocalModel;
-#[cfg(feature = "translate-local")]
 use kastalia_voice::TRANSLATION_PAIRS;
 use kastalia_voice::{
     Clip, Error, GoogleRecognize, GoogleSpeech, GoogleTranslate, Language, Passage, Recognizer, Speaker, Speech, Synthesizer, Translations,
@@ -71,10 +67,8 @@ const KEY: &str = "google-cloud-api-key";
 /// The default provider for recognition and translation.
 const GOOGLE: &str = "google";
 
-#[cfg(feature = "translate-local")]
 const LOCAL: &str = "local";
 
-#[cfg(feature = "translate-local")]
 const TRANSLATION_LANGUAGES: [(&str, &str); 6] =
     [("de", "German"), ("ru", "Russian"), ("zh", "Chinese"), ("it", "Italian"), ("fr", "French"), ("es", "Spanish")];
 
@@ -97,7 +91,6 @@ const DEFAULT_TARGET: &str = "en";
 const SELECT_WIDTH: f32 = 220.;
 
 /// The longest dictation, the most Google transcribes in one request.
-#[cfg(feature = "media")]
 const MAX_DICTATION: Duration = Duration::from_secs(60);
 
 /* === Macros === */
@@ -144,7 +137,6 @@ struct Services {
     synthesizer: Arc<dyn Synthesizer>,
     speaker: Arc<Speaker>,
     translator: Arc<Translations>,
-    #[cfg_attr(not(feature = "media"), allow(dead_code))]
     recognizer: Arc<dyn Recognizer>,
 }
 
@@ -162,7 +154,6 @@ struct VoiceTarget {
 }
 
 /// A model download in progress.
-#[cfg(any(feature = "whisper", feature = "translate-local"))]
 struct Download {
     model: &'static LocalModel,
     blocked: Option<&'static str>,
@@ -171,7 +162,6 @@ struct Download {
 }
 
 /// What Speech to Text and Dictate listen to.
-#[cfg(feature = "media")]
 #[derive(Default)]
 struct Listening {
     /// The attached clip, by its name and blob hash; `None` to dictate.
@@ -184,7 +174,6 @@ struct Listening {
     phase: Phase,
 }
 
-#[cfg(feature = "media")]
 #[derive(Default)]
 struct ListenSession {
     cancelled: AtomicBool,
@@ -193,24 +182,20 @@ struct ListenSession {
 }
 
 /// Owned only by the dialog builder, never by a rendered button or a background job.
-#[cfg(feature = "media")]
 struct Dismiss(Arc<ListenSession>);
 
-#[cfg(feature = "media")]
 impl Drop for Dismiss {
     fn drop(&mut self) {
         self.0.cancel();
     }
 }
 
-#[cfg(feature = "media")]
 impl Listening {
     fn current(&self, id: DialogId) -> bool {
         self.dialog == Some(id) && self.session.active()
     }
 }
 
-#[cfg(feature = "media")]
 impl ListenSession {
     fn active(&self) -> bool {
         !self.cancelled.load(Ordering::Acquire)
@@ -231,7 +216,6 @@ impl ListenSession {
     }
 }
 
-#[cfg(feature = "media")]
 #[derive(Default, PartialEq, Eq)]
 enum Phase {
     #[default]
@@ -251,7 +235,6 @@ pub struct VoiceForm {
     language: Entity<Choices>,
     voice: Entity<Choices>,
     services: Option<Services>,
-    #[cfg(feature = "translate-local")]
     local_translator: Option<Arc<Translations>>,
 
     /// The provider's voices and languages, loaded once per key.
@@ -279,20 +262,13 @@ pub struct VoiceForm {
     /// Counts requests, so only the answer to the latest one is shown.
     generation: u64,
 
-    #[cfg(any(feature = "whisper", feature = "translate-local"))]
     models: kastalia_voice::Models,
-    #[cfg(any(feature = "whisper", feature = "translate-local"))]
     installed: HashMap<&'static str, bool>,
-    #[cfg(any(feature = "whisper", feature = "translate-local"))]
     scan: u64,
-    #[cfg(any(feature = "whisper", feature = "translate-local"))]
     removing: Option<&'static str>,
-    #[cfg(any(feature = "whisper", feature = "translate-local"))]
     download: Option<Download>,
-    #[cfg(any(feature = "whisper", feature = "translate-local"))]
     model_errors: HashMap<&'static str, String>,
 
-    #[cfg(feature = "media")]
     listening: Listening,
 }
 
@@ -302,7 +278,6 @@ pub struct VoiceForm {
 enum Mode {
     Speak,
     Translate,
-    #[cfg_attr(not(feature = "media"), allow(dead_code))]
     Listen,
 }
 
@@ -465,13 +440,11 @@ impl VoiceForm {
         let to = cx.new(|cx| SelectState::new(SearchableVec::new(Vec::<Choice>::new()), None, window, cx).searchable(true));
         let language = cx.new(|cx| SelectState::new(SearchableVec::new(Vec::<Choice>::new()), None, window, cx).searchable(true));
         let voice = cx.new(|cx| SelectState::new(SearchableVec::new(Vec::<Choice>::new()), None, window, cx).searchable(true));
-        #[cfg(feature = "media")]
         cx.on_app_quit(|this, _| {
             this.voice.listening.session.cancel();
             async {}
         })
         .detach();
-        #[cfg(feature = "media")]
         cx.on_release(|this, _| this.voice.listening.session.cancel()).detach();
         let subscriptions = vec![
             cx.subscribe_in(&text, window, Outliner::on_voice_text),
@@ -498,7 +471,6 @@ impl VoiceForm {
             language,
             voice,
             services: None,
-            #[cfg(feature = "translate-local")]
             local_translator: None,
             voices: Vec::new(),
             languages: Vec::new(),
@@ -512,25 +484,17 @@ impl VoiceForm {
             google_confirmed: true,
             key: None,
             generation: 0,
-            #[cfg(any(feature = "whisper", feature = "translate-local"))]
             models: kastalia_voice::Models::new(crate::settings::cache_dir().join("models")),
-            #[cfg(any(feature = "whisper", feature = "translate-local"))]
             installed: HashMap::new(),
-            #[cfg(any(feature = "whisper", feature = "translate-local"))]
             scan: 0,
-            #[cfg(any(feature = "whisper", feature = "translate-local"))]
             removing: None,
-            #[cfg(any(feature = "whisper", feature = "translate-local"))]
             download: None,
-            #[cfg(any(feature = "whisper", feature = "translate-local"))]
             model_errors: HashMap::new(),
-            #[cfg(feature = "media")]
             listening: Listening::default(),
         };
         (form, subscriptions)
     }
 
-    #[cfg(any(feature = "whisper", feature = "translate-local"))]
     fn missing_models(&self, group: &[&'static LocalModel]) -> Option<Vec<&'static LocalModel>> {
         let mut missing = Vec::new();
         for &model in group {
@@ -541,7 +505,6 @@ impl VoiceForm {
         Some(missing)
     }
 
-    #[cfg(any(feature = "whisper", feature = "translate-local"))]
     fn model_message(&self, id: &str) -> Option<String> {
         if self.download.as_ref().is_some_and(|active| active.blocked == Some(id)) {
             Some("Wait for the download to finish or cancel it first.".to_owned())
@@ -550,14 +513,12 @@ impl VoiceForm {
         }
     }
 
-    #[cfg(feature = "translate-local")]
     fn can_translate(&self, from: &str, to: &str) -> bool {
         let direct =
             |a, b| TRANSLATION_PAIRS.iter().any(|pair| pair.from == a && pair.to == b && self.installed.get(pair.model.id) == Some(&true));
         from != to && (direct(from, to) || (direct(from, "en") && direct("en", to)))
     }
 
-    #[cfg(feature = "translate-local")]
     fn local_choices(&self, from: Option<&str>) -> Vec<Choice> {
         std::iter::once(("en", "English"))
             .chain(TRANSLATION_LANGUAGES)
@@ -609,7 +570,6 @@ impl Outliner {
     /// Opens Translate for the selection, or empty, to insert at the caret.
     pub(crate) fn open_translate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Recheck on demand even if Settings was never opened.
-        #[cfg(feature = "translate-local")]
         if self.settings.speech.translator.as_deref() == Some(LOCAL) {
             let check = self.scan_models(cx);
             let workspace = self.workspace.session();
@@ -717,7 +677,6 @@ impl Outliner {
             return true;
         }
         if mode == Mode::Listen && self.settings.speech.recognizer.as_deref().unwrap_or(GOOGLE) != GOOGLE {
-            #[cfg(feature = "whisper")]
             if self.selected_model().is_some() {
                 return false;
             }
@@ -726,7 +685,6 @@ impl Outliner {
             return true;
         }
         if mode == Mode::Translate && !self.google_translation() {
-            #[cfg(feature = "translate-local")]
             if self.settings.speech.translator.as_deref() == Some(LOCAL) {
                 if !self.voice.local_choices(None).is_empty() {
                     return false;
@@ -754,7 +712,6 @@ impl Outliner {
         if self.google_translation() {
             return self.voice_services().map(|services| services.translator);
         }
-        #[cfg(feature = "translate-local")]
         if self.settings.speech.translator.as_deref() == Some(LOCAL) {
             let models = &self.voice.models;
             return Some(
@@ -767,18 +724,15 @@ impl Outliner {
         None
     }
 
-    #[cfg(feature = "whisper")]
     fn selected_model(&self) -> Option<&'static kastalia_voice::LocalModel> {
         let id = self.settings.speech.recognizer.as_deref()?.strip_prefix("whisper-")?;
         kastalia_voice::LOCAL_MODELS.iter().find(|model| model.id == id)
     }
 
-    #[cfg(feature = "media")]
     fn recognizer(&mut self) -> Option<Arc<dyn Recognizer>> {
         if self.settings.speech.recognizer.as_deref().unwrap_or(GOOGLE) == GOOGLE {
             return self.voice_services().map(|services| services.recognizer);
         }
-        #[cfg(feature = "whisper")]
         if let Some(model) = self.selected_model() {
             return Some(Arc::new(kastalia_voice::WhisperRecognizer::new(&self.voice.models, model.id).ok()?));
         }
@@ -808,7 +762,6 @@ impl Outliner {
 
     /// Fills the dialog for `mode`, and loads the provider's languages and voices the first time.
     fn prepare_voice(&mut self, mode: Mode, text: String, target: Option<VoiceTarget>, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(feature = "media")]
         self.close_listen(window, cx);
         let form = &mut self.voice;
         form.mode = mode;
@@ -834,7 +787,6 @@ impl Outliner {
             return;
         }
         if mode == Mode::Translate && !self.google_translation() {
-            #[cfg(feature = "translate-local")]
             self.fill_local_menus(self.settings.translate.get(&self.graph_name), window, cx);
             return;
         }
@@ -897,7 +849,6 @@ impl Outliner {
     }
 
     /// Keep the graph preference untouched until a language is explicitly picked.
-    #[cfg(feature = "translate-local")]
     fn fill_local_menus(&self, preferred: Option<&LanguagePair>, window: &mut Window, cx: &mut App) {
         let sources = self.voice.local_choices(None);
         let preferred = preferred.filter(|pair| pair.from.as_deref().is_some_and(|from| self.voice.can_translate(from, &pair.to)));
@@ -908,7 +859,6 @@ impl Outliner {
         }
     }
 
-    #[cfg(feature = "translate-local")]
     fn fill_local_targets(&self, from: &str, preferred: Option<&str>, window: &mut Window, cx: &mut App) {
         let targets = self.voice.local_choices(Some(from));
         let to = targets.iter().find(|choice| Some(choice.code.as_str()) == preferred).or_else(|| targets.first());
@@ -994,7 +944,6 @@ impl Outliner {
     }
 
     fn pick_from(&mut self, code: Option<String>, _window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(feature = "translate-local")]
         if !self.google_translation() {
             let Some(from) = code.as_deref() else { return };
             self.fill_local_targets(from, Some(&self.pair(cx).to), _window, cx);
@@ -1029,7 +978,6 @@ impl Outliner {
     fn swapped_pair(&self, cx: &App) -> Option<LanguagePair> {
         let from = VoiceForm::chosen(&self.voice.from, cx).filter(|code| !code.is_empty()).or_else(|| self.voice.detected.clone())?;
         let to = self.pair(cx).to;
-        #[cfg(feature = "translate-local")]
         if !self.google_translation() && !self.voice.can_translate(&to, &from) {
             return None;
         }
@@ -1044,7 +992,6 @@ impl Outliner {
             self.voice.from.update(cx, |select, cx| select.set_selected_value(pair.from.as_ref().unwrap(), window, cx));
             self.voice.to.update(cx, |select, cx| select.set_selected_value(&pair.to, window, cx));
         } else {
-            #[cfg(feature = "translate-local")]
             self.fill_local_menus(Some(&pair), window, cx);
         }
         self.remember_pair(pair);
@@ -1367,20 +1314,17 @@ impl Outliner {
         Some(services)
     }
 
-    #[cfg(any(feature = "whisper", feature = "translate-local"))]
     pub(crate) fn refresh_models(&mut self, cx: &mut Context<Self>) {
         self.scan_models(cx).detach();
     }
 
     /// Returns whether this scan was still current when it finished.
-    #[cfg(any(feature = "whisper", feature = "translate-local"))]
     fn scan_models(&mut self, cx: &mut Context<Self>) -> Task<bool> {
         self.voice.scan += 1;
         let scan = self.voice.scan;
         let models = self.voice.models.clone();
         let status = cx.background_spawn(async move {
             let catalog = kastalia_voice::LOCAL_MODELS.iter();
-            #[cfg(feature = "translate-local")]
             let catalog = catalog.chain(TRANSLATION_PAIRS.iter().map(|pair| &pair.model));
             catalog.map(|model| (model.id, models.installed(model.id))).collect::<HashMap<_, _>>()
         });
@@ -1390,7 +1334,6 @@ impl Outliner {
                 if this.voice.scan != scan {
                     return false;
                 }
-                #[cfg(feature = "translate-local")]
                 if TRANSLATION_PAIRS.iter().any(|pair| installed.get(pair.model.id) != this.voice.installed.get(pair.model.id)) {
                     this.voice.local_translator = None;
                 }
@@ -1402,13 +1345,11 @@ impl Outliner {
         })
     }
 
-    #[cfg(any(feature = "whisper", feature = "translate-local"))]
     fn download_model(&mut self, pending: std::vec::IntoIter<&'static LocalModel>, cx: &mut Context<Self>) {
         self.download_next(pending, Arc::default(), cx);
     }
 
     /// A click on Cancel applies to the whole sequence, even between directions.
-    #[cfg(any(feature = "whisper", feature = "translate-local"))]
     fn download_next(
         &mut self, mut pending: std::vec::IntoIter<&'static LocalModel>, cancel: Arc<std::sync::atomic::AtomicBool>, cx: &mut Context<Self>,
     ) {
@@ -1478,7 +1419,6 @@ impl Outliner {
     }
 
     /// Removes a Whisper model or both directions of a translation language.
-    #[cfg(any(feature = "whisper", feature = "translate-local"))]
     fn remove_model(&mut self, group: Vec<&'static LocalModel>, cx: &mut Context<Self>) {
         let id = group[0].id;
         if self.voice.removing.is_some() {
@@ -1516,7 +1456,6 @@ impl Outliner {
 
     /// Asks for the Google Cloud API key and keeps it in the keychain.
     pub(crate) fn open_api_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(feature = "media")]
         self.close_listen(window, cx);
         self.voice.api_key.update(cx, |input, cx| input.set_value("", window, cx));
         let (body, save, confirm) = (cx.entity().downgrade(), cx.entity().downgrade(), cx.entity().downgrade());
@@ -1586,10 +1525,7 @@ impl Outliner {
         };
         let menus = match form.mode {
             Mode::Speak => h_stack().gap_2().child(select(&form.language, "Language")).child(select(&form.voice, "Voice")),
-            #[cfg(feature = "media")]
             Mode::Listen => h_stack().gap_2().child(select(&form.language, "Language Spoken")).child(self.listen_controls(outliner, cx)),
-            #[cfg(not(feature = "media"))]
-            Mode::Listen => h_stack(),
             Mode::Translate => {
                 let can_swap = self.swapped_pair(cx).is_some();
                 h_stack()
@@ -1650,7 +1586,6 @@ impl Outliner {
     }
 }
 
-#[cfg(feature = "media")]
 impl Outliner {
     /* --- Listening --- */
 
@@ -1668,7 +1603,6 @@ impl Outliner {
         if self.refuse_voice(Mode::Listen, window, cx) {
             return;
         }
-        #[cfg(feature = "whisper")]
         if let Some(model) = self.selected_model() {
             // Recheck on demand even if Settings was never opened, or another
             // instance has since removed the model.
@@ -1994,18 +1928,6 @@ impl Outliner {
     }
 }
 
-#[cfg(not(feature = "media"))]
-impl Outliner {
-    pub(crate) fn open_speech_to_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.inform("This build has no audio support, so it cannot transcribe.");
-        cx.notify();
-    }
-
-    pub(crate) fn open_dictate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_speech_to_text(window, cx);
-    }
-}
-
 /* === Public Functions === */
 
 /// The Speech and Translation settings page: the API key and the speaking rate.
@@ -2060,39 +1982,11 @@ pub(crate) fn settings_page(entity: &Entity<Outliner>, cx: &mut App) -> SettingP
         .description("How fast new clips speak. Clips already added keep their speed.")
         .keywords(["speed", "voice", "audio"])
     };
-    let group = SettingGroup::new().item(key.item()).item(rate.managed("speech.rate").item());
-    #[cfg(feature = "whisper")]
-    let group = group.item(recognizer_row(entity).managed("speech.recognizer").item());
-    #[cfg(all(feature = "media", not(feature = "whisper")))]
-    let group = if entity.read(cx).settings.speech.recognizer.as_deref().unwrap_or(GOOGLE) != GOOGLE {
-        let owner = entity.downgrade();
-        group.item(
-            Row::new("Speech to Text", move |_, _| {
-                let owner = owner.clone();
-                Button::new("voice-google")
-                    .label("Use Google")
-                    .small()
-                    .outline()
-                    .on_click(move |_, _, cx| {
-                        owner
-                            .update(cx, |this, cx| {
-                                this.settings.speech.recognizer = Some(GOOGLE.into());
-                                this.save_settings();
-                                cx.notify();
-                            })
-                            .ok();
-                    })
-                    .into_any_element()
-            })
-            .description("This build supports Google only. Google receives your audio.")
-            .managed("speech.recognizer")
-            .item(),
-        )
-    } else {
-        group
-    };
+    let group = SettingGroup::new()
+        .item(key.item())
+        .item(rate.managed("speech.rate").item())
+        .item(recognizer_row(entity).managed("speech.recognizer").item());
     let group = group.item(translator_row(entity).managed("speech.translator").item());
-    #[cfg(feature = "translate-local")]
     let group = if entity.read(cx).settings.speech.translator.as_deref() == Some(LOCAL) {
         group.item(translation_models_row(entity).item())
     } else {
@@ -2116,7 +2010,6 @@ fn recognition_choices(local: bool) -> Vec<Choice> {
         });
     }
     for &(code, name) in kastalia_voice::RECOGNITION_LANGUAGES {
-        #[cfg(feature = "whisper")]
         if local && !kastalia_voice::whisper::LANGUAGES.contains(&code.split('-').next().unwrap()) {
             continue;
         }
@@ -2126,7 +2019,6 @@ fn recognition_choices(local: bool) -> Vec<Choice> {
 }
 
 /// The Speech to Text row: Google or a local Whisper model, with its download.
-#[cfg(feature = "whisper")]
 fn recognizer_row(entity: &Entity<Outliner>) -> Row {
     let outliner = entity.downgrade();
     Row::new("Speech to Text", move |_, cx| {
@@ -2169,10 +2061,7 @@ fn recognizer_row(entity: &Entity<Outliner>) -> Row {
 
 fn translator_row(entity: &Entity<Outliner>) -> Row {
     let outliner = entity.downgrade();
-    #[cfg(feature = "translate-local")]
     let options = [(GOOGLE, "Google"), (LOCAL, "On This Device")];
-    #[cfg(not(feature = "translate-local"))]
-    let options = [(GOOGLE, "Google")];
     Row::new("Translation", move |_, cx| {
         let Some(entity) = outliner.upgrade() else { return div().into_any_element() };
         let current = entity.read(cx).settings.speech.translator.as_deref().unwrap_or(GOOGLE);
@@ -2205,24 +2094,17 @@ fn translator_row(entity: &Entity<Outliner>) -> Row {
             .when_some(this.settings_error.clone(), |row, error| {
                 row.child(div().max_w(ui(240.)).text_size(ui(12.)).text_color(this.palette.danger).child(error))
             });
-        #[cfg(feature = "translate-local")]
         let row = row.children(transfer(&entity, true, cx));
         row.into_any_element()
     })
-    .description(if cfg!(feature = "translate-local") {
-        "Google receives your text and uses your API key. On-device translation keeps your text here and needs no key."
-    } else {
-        "This build supports Google only. Google receives your text and uses your API key."
-    })
+    .description("Google receives your text and uses your API key. On-device translation keeps your text here and needs no key.")
     .keywords(["translate", "translation", "local", "offline", "model"])
 }
 
-#[cfg(feature = "translate-local")]
 fn translation_models(code: &str) -> Vec<&'static LocalModel> {
     TRANSLATION_PAIRS.iter().filter(|pair| pair.from == code || pair.to == code).map(|pair| &pair.model).collect()
 }
 
-#[cfg(feature = "translate-local")]
 fn translation_models_row(entity: &Entity<Outliner>) -> Row {
     let outliner = entity.downgrade();
     Row::new("Translation Models", move |_, cx| {
@@ -2237,7 +2119,6 @@ fn translation_models_row(entity: &Entity<Outliner>) -> Row {
 }
 
 /// Keep progress and cancellation visible even after the provider selection changes.
-#[cfg(any(feature = "whisper", feature = "translate-local"))]
 fn transfer(entity: &Entity<Outliner>, translation: bool, cx: &App) -> Option<Div> {
     let this = entity.read(cx);
     let download = this.voice.download.as_ref()?;
@@ -2260,7 +2141,6 @@ fn transfer(entity: &Entity<Outliner>, translation: bool, cx: &App) -> Option<Di
 }
 
 /// Retry missing directions and allow removal of any installed directions.
-#[cfg(any(feature = "whisper", feature = "translate-local"))]
 fn model_row(entity: &Entity<Outliner>, name: Option<&'static str>, group: Vec<&'static LocalModel>, cx: &App) -> Div {
     let this = entity.read(cx);
     let form = &this.voice;
@@ -2322,7 +2202,6 @@ fn model_row(entity: &Entity<Outliner>, name: Option<&'static str>, group: Vec<&
         .when_some(message, |row, error| row.child(div().max_w(ui(240.)).text_size(ui(12.)).text_color(this.palette.danger).child(error)))
 }
 
-#[cfg(feature = "media")]
 fn with_audio_path<T>(
     path: Option<std::path::PathBuf>, read: impl FnOnce() -> Result<Vec<u8>, String>,
     decode: impl FnOnce(&std::path::Path) -> Result<T, String>,
@@ -2456,7 +2335,6 @@ mod tests {
         });
     }
 
-    #[cfg(feature = "translate-local")]
     mod translation {
         use super::super::{LOCAL, LanguagePair, TRANSLATION_LANGUAGES, TRANSLATION_PAIRS, translation_models};
         use crate::app::{
@@ -2758,7 +2636,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "media")]
     mod listening {
         use super::super::{NodeId, Outliner, Phase, Recognizer, VoiceForm, with_audio_path};
         use crate::app::{
@@ -2821,7 +2698,6 @@ mod tests {
             });
         }
 
-        #[cfg(feature = "whisper")]
         #[gpui_kit::test]
         fn missing_local_model_never_opens_recording_or_key_dialog(cx: &mut TestAppContext) {
             let (window, outliner) = open(cx);
@@ -2852,7 +2728,6 @@ mod tests {
             }
         }
 
-        #[cfg(feature = "whisper")]
         #[gpui_kit::test]
         fn settings_scans_and_removes_models_in_background(cx: &mut TestAppContext) {
             let (window, outliner) = open(cx);
@@ -2876,7 +2751,6 @@ mod tests {
             });
         }
 
-        #[cfg(feature = "whisper")]
         #[gpui_kit::test]
         fn changing_selection_keeps_the_transfer_and_scopes_messages(cx: &mut TestAppContext) {
             let (_, outliner) = open(cx);
@@ -3246,7 +3120,6 @@ mod tests {
         });
     }
 
-    #[cfg(feature = "whisper")]
     #[test]
     fn recognition_languages_follow_the_provider() {
         let local = super::recognition_choices(true);

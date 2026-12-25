@@ -171,7 +171,6 @@ impl Outliner {
         let row = index.unwrap_or(self.palette_state.selected);
         let Some(command) = self.palette_state.rows.get(row).and_then(|at| self.palette_state.commands.get(*at)) else { return };
         let action = command.action.boxed_clone();
-        #[cfg(feature = "media")]
         if action.partial_eq(&crate::media::InsertTimestamp) && self.editing.is_some() {
             self.palette_state.open = false;
             let focus = if self.coding.is_some() { self.code.focus_handle(cx) } else { self.editor.focus_handle(cx) };

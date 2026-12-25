@@ -65,7 +65,6 @@ mod keymap;
 mod layouts;
 mod lock;
 mod math;
-#[cfg_attr(not(feature = "media"), path = "media_disabled.rs")]
 mod media;
 mod menu;
 mod outline_options;
@@ -202,11 +201,9 @@ fn main() -> ExitCode {
     if let Some(code) = kastalia_cli::worker() {
         return code;
     }
-    #[cfg(feature = "translate-local")]
     if std::env::args_os().nth(1).is_some_and(|argument| argument == kastalia_voice::marian::WORKER_FLAG) {
         return kastalia_voice::marian::serve();
     }
-    #[cfg(feature = "whisper")]
     if std::env::args_os().nth(1).is_some_and(|argument| argument == kastalia_voice::whisper::WORKER_FLAG) {
         return kastalia_voice::whisper::serve();
     }

@@ -74,15 +74,9 @@ impl Global for Shortcuts {}
 /// layers `user.toml` over it. Problems are kept in the [`Problems`] global.
 pub fn bind(folder: Option<&Path>, cx: &mut App) {
     let mut problems = Vec::new();
-    #[cfg(feature = "media")]
-    let defaults = DEFAULT;
-    #[cfg(not(feature = "media"))]
-    let defaults = DEFAULT.lines().filter(|line| !line.contains("InsertTimestamp")).collect::<Vec<_>>().join("\n") + "\n";
-    #[cfg(not(feature = "media"))]
-    let defaults = defaults.as_str();
-    let mut table: Table = toml::from_str(defaults).expect("the shipped keybindings parse");
+    let mut table: Table = toml::from_str(DEFAULT).expect("the shipped keybindings parse");
     if let Some(folder) = folder {
-        if let Err(error) = write_files(folder, defaults) {
+        if let Err(error) = write_files(folder, DEFAULT) {
             problems.push(format!("Cannot write the keybindings folder: {error}"));
         }
         match std::fs::read_to_string(folder.join("user.toml")).map(|text| toml::from_str::<Table>(&text)) {
@@ -112,7 +106,6 @@ pub fn bind(folder: Option<&Path>, cx: &mut App) {
             };
             match KeyBinding::load(keystrokes, action, predicate.clone(), false, None, cx) {
                 Ok(binding) => {
-                    #[cfg(feature = "media")]
                     if context == "Editor" && command == "InsertTimestamp" {
                         let code = Some(Rc::new(KeyBindingContextPredicate::parse("CodeBlock > Input").unwrap()));
                         bindings
@@ -193,20 +186,18 @@ mod tests {
     use super::*;
 
     #[gpui_kit::test]
-    fn timestamp_command_follows_the_media_feature(cx: &mut gpui_kit::TestAppContext) {
+    fn timestamp_command_is_a_block_command(cx: &mut gpui_kit::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         cx.update(|cx| {
             bind(Some(dir.path()), cx);
-            let enabled = cfg!(feature = "media");
-            assert_eq!(cx.build_action("kastalia::InsertTimestamp", None).is_ok(), enabled);
-            assert_eq!(
+            assert!(cx.build_action("kastalia::InsertTimestamp", None).is_ok());
+            assert!(
                 cx.global::<Shortcuts>()
                     .0
                     .iter()
-                    .any(|s| s.command == "InsertTimestamp" && s.context == "Editor" && s.keys == "secondary-shift-t"),
-                enabled
+                    .any(|s| s.command == "InsertTimestamp" && s.context == "Editor" && s.keys == "secondary-shift-t")
             );
-            assert_eq!(std::fs::read_to_string(dir.path().join("default.toml")).unwrap().contains("InsertTimestamp"), enabled);
+            assert!(std::fs::read_to_string(dir.path().join("default.toml")).unwrap().contains("InsertTimestamp"));
             // A Block Command: Offered by the Command Palette, Never by the Menu Bar.
             let menus = crate::menu::Menus::standard(&Default::default());
             assert!(!menus.commands().iter().any(|(name, _, _)| name == "Insert Timestamp"));
