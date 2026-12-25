@@ -265,7 +265,7 @@ impl Outliner {
         let body = match item {
             Item::Head(page) => self.render_head(page, cx).into_any_element(),
             Item::Day(page, first) => self.render_day(page, first, cx).into_any_element(),
-            Item::Trail(block) => self.render_trail(block, cx).into_any_element(),
+            Item::Trail(block) => self.render_zoom_trail(block, cx).into_any_element(),
             Item::Prompt(page) => block_tree().child(self.render_prompt(page, cx)).into_any_element(),
             Item::Row(root, row) => block_tree().id(("outline", key(root))).child(self.render_row(&row, &[], cx)).into_any_element(),
             Item::Children(page) => self.render_child_pages(page, cx).into_any_element(),

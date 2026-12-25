@@ -142,7 +142,7 @@ impl Outliner {
     }
 
     /// The trail to a zoomed block: its page and the blocks above it.
-    pub(crate) fn render_trail(&self, block: NodeId, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_zoom_trail(&self, block: NodeId, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
         let trail = self.workspace.read(|graph| {
             let mut steps = Vec::new();
