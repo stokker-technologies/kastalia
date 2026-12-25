@@ -204,9 +204,8 @@ in any other way, such as through sync, are confirmed before the rename.
 
 Detaching a file or replacing a drawing leaves its bytes available for undo. On opening
 a graph, the app keeps bytes referenced by live nodes, hidden nodes and deferred operations.
-A graph linked to any server or hosting peers also keeps the bytes named in its retained
-history for relay. Disconnecting the last link ends that extra retention unless the graph
-still hosts peers.
+A graph linked to any server, this device's own included, also keeps the bytes named in its
+retained history, to send them. Disconnecting the last link ends that extra retention.
 
 Collection moves unused blobs to the trash and purges them on a later collection after
 at least 30 days there. Linking a graph before purge restores the bytes its history names

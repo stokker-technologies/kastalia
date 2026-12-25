@@ -13,6 +13,7 @@
 /* === Imports === */
 
 // Standard Library Imports
+use std::collections::BTreeMap;
 
 // Third Party Imports
 
@@ -22,7 +23,7 @@ use kastalia_domain::{
     SetProperty,
 };
 use kastalia_runtime::Workspace;
-use kastalia_storage::Envelope;
+use kastalia_storage::{ChangeRecord, Envelope};
 
 /* === Structs === */
 
@@ -53,20 +54,30 @@ fn push(replica: &mut Workspace, host: &mut Workspace) {
         return;
     }
     host.apply_remote(None, &unsent).unwrap();
+    let sequence: BTreeMap<_, _> = host.store().changes_since(0).unwrap().iter().map(|c| ((c.device, c.counter), c.seq)).collect();
     let acks: Vec<(NodeId, i64, i64)> = unsent
         .into_iter()
         .filter_map(|envelope| {
-            let seq = host.store().sequence_of(None, envelope.device, envelope.counter).unwrap()?;
-            Some((envelope.device, envelope.counter, seq))
+            let seq = sequence.get(&(envelope.device, envelope.counter))?;
+            Some((envelope.device, envelope.counter, *seq))
         })
         .collect();
     replica.acknowledge(1, &acks).unwrap();
 }
 
+/// The host's log after `after`, numbered as a server that received it in that order would.
+fn sequenced_after(host: &Workspace, after: i64) -> Vec<Envelope> {
+    let numbered = |record: ChangeRecord| Envelope {
+        server_seq: Some(record.seq),
+        ..record.into()
+    };
+    host.store().changes_since(after).unwrap().into_iter().map(numbered).collect()
+}
+
 /// Brings a replica up to the host's log, as Pull does.
 fn pull(replica: &mut Workspace, host: &Workspace) {
     let after = replica.store().cursor(1).unwrap();
-    let ops = host.store().sequenced_after(None, after, 10_000).unwrap();
+    let ops = sequenced_after(host, after);
     replica.apply_remote(Some(1), &ops).unwrap();
 }
 
@@ -235,7 +246,6 @@ fn plugin_members_sync() {
     let mut host = Workspace::open(&path).unwrap();
     let page = host.page("Cards").unwrap();
     let block = host.read(|graph| graph.nodes[&page].children[0]);
-    host.start_hosting().unwrap();
     let mut peer = join(&host);
     let a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     let b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -303,7 +313,6 @@ fn independent_migrations_of_the_same_legacy_redo_converge() {
             .device
     };
     assert_ne!(repair(&client), repair(&host));
-    host.start_hosting().unwrap();
     push(&mut client, &mut host);
     pull(&mut client, &host);
     assert!(client.store().unsent(1, 1).unwrap().is_empty());
@@ -333,9 +342,6 @@ fn independent_receipts_converge_after_partition_and_restart() {
         let graph = replicas[0].store().graph_id();
         for workspace in &mut replicas[1..] {
             workspace.store_mut().adopt_graph_id(graph).unwrap();
-        }
-        for server in &mut replicas[3..] {
-            server.start_hosting().unwrap();
         }
         let page = replicas[0].page("Root").unwrap();
         for n in 0..4 {
@@ -386,7 +392,6 @@ fn independent_receipts_converge_after_partition_and_restart() {
         for (i, workspace) in replicas.into_iter().enumerate() {
             assert_eq!(workspace.store().last_change().unwrap(), count, "seed {seed}");
             if i >= 3 {
-                assert_eq!(workspace.store().head(), count, "no echo growth, seed {seed}");
                 assert!(!workspace.reversals().unwrap().undoable);
             }
             compare(&workspace, seed);
@@ -405,8 +410,7 @@ fn future_receipts_survive_restart_and_do_not_hold_up_the_batch() {
     let page = host.page("Ready").unwrap();
     let block = host.read(|graph| graph.nodes[&page].children[0]);
     host.apply(EditBlock { block, content: "later".into() }).unwrap();
-    host.start_hosting().unwrap();
-    let mut rows = host.store().sequenced_after(None, 0, 10).unwrap();
+    let mut rows = sequenced_after(&host, 0);
     let now = kastalia_storage::store::now();
     let future = now + FUTURE_ALLOWANCE_MS + 600_000;
     rows[2].hlc = Hlc::pack(future, 0).unwrap().packed();
@@ -474,7 +478,6 @@ fn concurrent_project_registers() {
     use std::fs;
     let dir = tempfile::tempdir().unwrap();
     let mut host = Workspace::open(dir.path().join("host.db")).unwrap();
-    host.start_hosting().unwrap();
     let mut peer = join_into(&host, Workspace::open(dir.path().join("peer.db")).unwrap());
     let a = dir.path().join("host.typst");
     let b = dir.path().join("peer.typst");
@@ -524,7 +527,6 @@ fn project_replicas() {
     use std::fs;
     let dir = tempfile::tempdir().unwrap();
     let mut host = Workspace::open(dir.path().join("host.db")).unwrap();
-    host.start_hosting().unwrap();
     let mut peer = join_into(&host, Workspace::open(dir.path().join("peer.db")).unwrap());
     let a = dir.path().join("host.typst");
     let b = dir.path().join("peer.typst");
@@ -602,7 +604,6 @@ fn a_joined_replica_starts_from_originals_and_follows_edits() {
     })
     .unwrap();
     host.apply(EditBlock { block, content: "before sharing".into() }).unwrap();
-    host.start_hosting().unwrap();
     let mut replica = join(&host);
     assert_eq!(shape(&replica), shape(&host));
     assert!(replica.store().unsent(1, 10).unwrap().is_empty());
@@ -640,7 +641,6 @@ fn a_batch_that_fails_to_store_is_pulled_again() {
         block,
     })
     .unwrap();
-    host.start_hosting().unwrap();
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("graph.db");
     let mut replica = join_into(&host, Workspace::open(&path).unwrap());
@@ -654,7 +654,7 @@ fn a_batch_that_fails_to_store_is_pulled_again() {
     ))
     .unwrap();
     host.apply(EditBlock { block, content: "from the host".into() }).unwrap();
-    let batch = host.store().sequenced_after(None, cursor, 10_000).unwrap();
+    let batch = sequenced_after(&host, cursor);
     assert!(replica.apply_remote(Some(1), &batch).is_err());
     assert_eq!(replica.store().cursor(1).unwrap(), cursor, "the cursor stays before the batch it could not store");
 
@@ -676,7 +676,7 @@ fn a_batch_that_fails_to_store_is_pulled_again() {
     })
     .unwrap();
     let cursor = replica.store().cursor(1).unwrap();
-    assert!(replica.apply_remote(Some(1), &host.store().sequenced_after(None, cursor, 10_000).unwrap()).is_err());
+    assert!(replica.apply_remote(Some(1), &sequenced_after(&host, cursor)).is_err());
     replica.close().unwrap();
     disk.execute_batch("DROP TRIGGER full").unwrap();
     let mut replica = Workspace::open(&path).unwrap();
@@ -698,7 +698,6 @@ fn an_outbox_made_under_an_earlier_device_id_is_still_acknowledged() {
         block,
     })
     .unwrap();
-    host.start_hosting().unwrap();
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("graph.db");
     let mut replica = join_into(&host, Workspace::open(&path).unwrap());
@@ -729,7 +728,6 @@ fn a_pending_local_write_loses_to_a_newer_remote_one() {
         block,
     })
     .unwrap();
-    host.start_hosting().unwrap();
     let mut replica = join(&host);
 
     replica.apply(EditBlock { block, content: "replica".into() }).unwrap();
@@ -763,7 +761,6 @@ fn concurrent_moves_that_would_cycle_converge() {
         content: "b".into(),
     })
     .unwrap();
-    host.start_hosting().unwrap();
     let mut replica = join(&host);
 
     let order = host.read(|graph| graph.order_at(a, 0, Some(b)));
@@ -801,7 +798,6 @@ fn shuffled_concurrent_histories_converge() {
             })
             .unwrap();
         }
-        host.start_hosting().unwrap();
         let mut replicas = vec![join(&host), join(&host)];
         for _ in 0..60 {
             match sequence.below(5) {
@@ -903,7 +899,7 @@ fn late_move_after_reopen_uses_the_warm_suffix() {
 }
 
 #[test]
-fn host_does_not_ack_a_future_push_before_admission() {
+fn a_future_push_enters_the_log_only_once_admitted() {
     use kastalia_domain::merge::Hlc;
     let mut client = Workspace::open_in_memory().unwrap();
     client.page("Mixed").unwrap();
@@ -911,14 +907,13 @@ fn host_does_not_ack_a_future_push_before_admission() {
     let now = kastalia_storage::store::now();
     ops[0].hlc = Hlc::pack(now + 400_000, 0).unwrap().packed();
     let mut host = Workspace::open_in_memory().unwrap();
-    host.start_hosting().unwrap();
     host.apply_remote_at(None, &ops, now).unwrap();
-    assert_eq!(host.store().head(), 1);
-    assert_eq!(host.store().sequence_of(None, ops[0].device, ops[0].counter).unwrap(), None);
+    assert_eq!(host.store().last_change().unwrap(), 1);
+    assert!(!host.store().contains(ops[0].device, ops[0].counter).unwrap());
     host.apply_remote_at(None, &[], now + 100_000).unwrap();
-    assert_eq!(host.store().head(), 2);
+    assert_eq!(host.store().last_change().unwrap(), 2);
     host.apply_remote_at(None, &ops, now + 100_000).unwrap();
-    assert_eq!(host.store().head(), 2);
+    assert_eq!(host.store().last_change().unwrap(), 2);
     compare(&host, 2);
 }
 
@@ -970,8 +965,7 @@ fn undo_updates_an_owned_field_hidden_by_a_peer() {
 fn independent_link_receipts() {
     let mut host = Workspace::open_in_memory().unwrap();
     host.page("A").unwrap();
-    host.start_hosting().unwrap();
-    let mut ops = host.store().sequenced_after(None, 0, 10).unwrap();
+    let mut ops = sequenced_after(&host, 0);
     let mut bridge = Workspace::open_in_memory().unwrap();
     let a = bridge.store_mut().add_link("first", "a").unwrap();
     let b = bridge.store_mut().add_link("second", "b").unwrap();
@@ -989,7 +983,7 @@ fn independent_link_receipts() {
     assert_eq!(bridge.store().cursor(b).unwrap(), 2);
     assert_eq!(bridge.store().cursor(a).unwrap(), 2);
     assert_eq!(bridge.store().last_change().unwrap(), 2);
-    assert_eq!(bridge.store().sequence_of(Some(a), ops[0].device, ops[0].counter).unwrap(), Some(1));
-    assert_eq!(bridge.store().sequence_of(Some(b), ops[0].device, ops[0].counter).unwrap(), Some(2));
+    assert_eq!(bridge.store().sequence_of(a, ops[0].device, ops[0].counter).unwrap(), Some(1));
+    assert_eq!(bridge.store().sequence_of(b, ops[0].device, ops[0].counter).unwrap(), Some(2));
     assert_eq!(bridge.store().merge().ledger(), host.store().merge().ledger());
 }
