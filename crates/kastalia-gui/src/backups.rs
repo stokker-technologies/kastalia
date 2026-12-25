@@ -372,7 +372,7 @@ mod tests {
     use crate::app::Outliner;
     use crate::app::tests::{act, open};
     use gpui_kit::base::Root;
-    use gpui_kit::{Entity, TestAppContext, WindowHandle};
+    use gpui_kit::{AppContext as _, Entity, TestAppContext, WindowHandle};
     use kastalia_runtime::backup;
 
     /// The app with the graph Work open in a library under `data`, a file in its first block.

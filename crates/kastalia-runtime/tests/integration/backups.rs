@@ -374,8 +374,10 @@ fn an_update_backs_a_graph_up_again_only_when_it_changed() {
     }
     workspace.close().unwrap();
     assert_eq!(backup::take_before_update(&path, &folder).unwrap(), None, "closing it changes nothing");
+    let newest: Vec<_> = backup::list(&folder).unwrap().into_iter().filter(|backup| backup.before_update).take(3).collect();
     backup::prune(&folder, 1, 0).unwrap();
     let left = backup::list(&folder).unwrap();
+    assert!(newest.iter().all(|backup| left.contains(backup)), "the newest ones stay, also of one second");
     assert_eq!(left.iter().filter(|backup| backup.before_update).count(), backup::KEEP_UPDATES);
     assert_eq!(left.len(), backup::KEEP_UPDATES + 1, "they do not take the place of the hourly ones");
 }

@@ -138,16 +138,13 @@ pub fn list(folder: &Path) -> Result<Vec<Backup>> {
     for entry in entries {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        if let Some((taken_at, before_update)) = parse(&name) {
-            backups.push(Backup {
-                path: entry.path(),
-                taken_at,
-                before_update,
-            });
+        if let Some((taken_at, copy, before_update)) = parse(&name) {
+            let path = entry.path();
+            backups.push((copy, Backup { path, taken_at, before_update }));
         }
     }
-    backups.sort_by(|a, b| b.taken_at.cmp(&a.taken_at).then_with(|| b.path.cmp(&a.path)));
-    Ok(backups)
+    backups.sort_by_key(|(copy, backup)| std::cmp::Reverse((backup.taken_at, *copy)));
+    Ok(backups.into_iter().map(|(_, backup)| backup).collect())
 }
 
 /// Deletes the backups beyond the newest `recent` and the newest of each of the last `daily` days
@@ -299,21 +296,21 @@ fn take_at(database: &Path, folder: &Path, prefix: &str, now: OffsetDateTime) ->
     })
 }
 
-/// The time a backup's file name records and whether it was taken before an update, or `None` for any
-/// other file.
-fn parse(name: &str) -> Option<(i64, bool)> {
+/// The time a backup's file name records, which one of that second it is, and whether it was taken before
+/// an update, or `None` for any other file.
+fn parse(name: &str) -> Option<(i64, u32, bool)> {
     let (stamp, before_update) = match name.strip_prefix(UPDATE_PREFIX) {
         Some(stamp) => (stamp, true),
         None => (name.strip_prefix(PREFIX)?, false),
     };
     let stamp = stamp.strip_suffix(SUFFIX)?;
-    let stamp = stamp.split_once('-').map_or(stamp, |(stamp, copy)| match copy.parse::<u32>() {
-        Ok(_) => stamp,
-        Err(_) => "",
-    });
+    let (stamp, copy) = match stamp.split_once('-') {
+        Some((stamp, copy)) => (stamp, copy.parse().ok()?),
+        None => (stamp, 1),
+    };
     let format = format_description!("[year][month][day]T[hour][minute][second]Z");
     let parsed = time::PrimitiveDateTime::parse(stamp, format).ok()?;
-    Some((parsed.assume_utc().unix_timestamp(), before_update))
+    Some((parsed.assume_utc().unix_timestamp(), copy, before_update))
 }
 
 /* === Tests === */
@@ -324,9 +321,9 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn names_carry_their_time_and_copies() {
-        assert_eq!(parse("graph-20261218T153000Z.db"), Some((1_797_607_800, false)));
-        assert_eq!(parse("graph-20261218T153000Z-2.db"), Some((1_797_607_800, false)));
-        assert_eq!(parse("before-update-20261218T153000Z.db"), Some((1_797_607_800, true)));
+        assert_eq!(parse("graph-20261218T153000Z.db"), Some((1_797_607_800, 1, false)));
+        assert_eq!(parse("graph-20261218T153000Z-2.db"), Some((1_797_607_800, 2, false)));
+        assert_eq!(parse("before-update-20261218T153000Z.db"), Some((1_797_607_800, 1, true)));
         assert_eq!(parse("graph-20261218T153000Z.db.partial"), None);
         assert_eq!(parse("graph.v3-backup.db.bak"), None);
         assert_eq!(parse("graph-20261218T153000Z-x.db"), None);
