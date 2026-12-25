@@ -25,7 +25,7 @@
 // Standard Library Imports
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 // Third Party Imports
@@ -41,6 +41,7 @@ use crate::app::{Caret, Outliner, key};
 use crate::components::{HoverTools, Masonry, Tile, ToolButton, h_stack, icon, v_stack};
 use crate::drawing::paint_annotations;
 use crate::figure::{FigureFormat, figure_menu};
+use crate::later::Later;
 use crate::problem::{Fix, Problem};
 use crate::theme::{LINE_HEIGHT, mono_family, ui, zoom};
 use kastalia_domain::file_block::{self, InlineFile};
@@ -67,14 +68,17 @@ const CAPTION_LINE: f32 = 26.;
 /// Where files are shown: the embed they are drawn in, if any, and the block that leads them.
 type ShownAt = (Option<NodeId>, NodeId);
 
+/// An image in the file store: its hash and its path.
+type Stored = (String, PathBuf);
+
 /* === Structs === */
 
 /// The files of the blocks shown: the width each masonry had when last laid out, by where it is
-/// shown, and the pixel size of each image, read from its header once per blob.
+/// shown, and the pixel size of each image, read from its header once per blob, in the background.
 #[derive(Default)]
 pub struct Attachments {
     widths: RefCell<HashMap<ShownAt, Rc<Cell<f32>>>>,
-    sizes: RefCell<HashMap<String, Option<(u32, u32)>>>,
+    sizes: Later<Stored, Option<(u32, u32)>>,
 }
 
 /// The Name and Caption dialog's fields, and the block and hash of the file they describe.
@@ -83,6 +87,15 @@ pub struct FileDetails {
     pub hash: String,
     pub name: Entity<InputState>,
     pub caption: Entity<InputState>,
+}
+
+/// A row of an outline: a block `depth` levels deep, and for a layout block the blocks it draws side
+/// by side, with their depths.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Row {
+    block: NodeId,
+    depth: usize,
+    inside: Vec<(NodeId, usize)>,
 }
 
 /// Runs a command of the right-click menu of a file in the edited block's text, named by its hash.
@@ -124,6 +137,13 @@ pub(crate) enum FileCommand {
 
 /* === Implementations === */
 
+impl Row {
+    /// Whether the row shows `block`.
+    pub fn holds(&self, block: NodeId) -> bool {
+        self.block == block || self.inside.iter().any(|(id, _)| *id == block)
+    }
+}
+
 impl Holder {
     /// The block whose text holds the file, when one does.
     fn text(self) -> Option<NodeId> {
@@ -146,37 +166,51 @@ impl Attachments {
         self.widths.borrow_mut().entry((host, block)).or_default().clone()
     }
 
-    /// The width and height in pixels of the image stored at `path`, read from its header once
-    /// per blob; `None` when it does not read.
-    pub fn image_size(&self, hash: &str, path: &Path) -> Option<(u32, u32)> {
-        if let Some(size) = self.sizes.borrow().get(hash) {
-            return *size;
-        }
+    /// The width and height in pixels of the image stored at `path`; `None` while its header is read,
+    /// and `Some(None)` when it does not read.
+    pub fn image_size(&self, hash: &str, path: &Path) -> Option<Option<(u32, u32)>> {
+        self.sizes.get(&(hash.to_owned(), path.to_owned()))
+    }
+
+    /// Reads the headers of the images the last frame was missing.
+    pub fn start(&self, cx: &mut Context<Outliner>) {
         // Blobs Are Stored Without an Extension, So the Format Is Read From the Header.
-        let size = std::fs::File::open(path).ok().and_then(|file| kastalia_ink::picture_size(std::io::BufReader::new(file)));
-        self.sizes.borrow_mut().insert(hash.to_owned(), size);
-        size
+        let read = |(_, path): &Stored| {
+            let file = std::fs::File::open(path).ok()?;
+            kastalia_ink::picture_size(std::io::BufReader::new(file))
+        };
+        self.sizes.start(|this| &this.attachments.sizes, read, cx);
     }
 }
 
 impl Outliner {
     /// The rows of an outline, each a block `depth` levels deep, as shown in the embeds `hosts`.
     pub(crate) fn render_rows(&self, rows: Vec<(NodeId, usize)>, hosts: &[NodeId], cx: &mut Context<Self>) -> Vec<AnyElement> {
+        self.rows(&rows).iter().map(|row| self.render_row(row, hosts, cx)).collect()
+    }
+
+    /// The rows drawn for the blocks of an outline, each `depth` levels deep.
+    pub(crate) fn rows(&self, blocks: &[(NodeId, usize)]) -> Vec<Row> {
         let mut out = Vec::new();
         let mut at = 0;
-        while at < rows.len() {
-            let (id, depth) = rows[at];
+        while let Some(&(block, depth)) = blocks.get(at) {
+            let below = &blocks[at + 1..];
             // A Layout Block Takes Its Subtree Along, to Draw Its Children Side by Side.
-            if let Some(layout) = self.layout_of(id) {
-                let end = rows[at + 1..].iter().position(|(_, level)| *level <= depth).map_or(rows.len(), |offset| at + 1 + offset);
-                out.push(self.render_layout(id, depth, layout, &rows[at + 1..end], hosts, cx));
-                at = end;
-                continue;
-            }
-            out.push(self.render_block_in(id, depth, hosts, cx));
-            at += 1;
+            let inside = match self.layout_of(block) {
+                Some(_) => below.iter().take_while(|(_, level)| *level > depth).copied().collect(),
+                None => Vec::new(),
+            };
+            at += 1 + inside.len();
+            out.push(Row { block, depth, inside });
         }
         out
+    }
+
+    pub(crate) fn render_row(&self, row: &Row, hosts: &[NodeId], cx: &mut Context<Self>) -> AnyElement {
+        match self.layout_of(row.block) {
+            Some(layout) => self.render_layout(row.block, row.depth, layout, &row.inside, hosts, cx),
+            None => self.render_block_in(row.block, row.depth, hosts, cx),
+        }
     }
 
     /// The files of `block`'s text or rows that show more than their card, under the text: its images
@@ -396,7 +430,7 @@ impl Outliner {
                     .step("Or delete the file and drop it in again."),
             );
         };
-        if shows_as_image(file) && self.attachments.image_size(&file.hash, &path).is_none() {
+        if shows_as_image(file) && self.attachments.image_size(&file.hash, &path) == Some(None) {
             return Some(
                 Problem::new("This Image Cannot Be Shown")
                     .detail(format!("{} ({}) does not read as an image.", file.name, file.media_type()))
@@ -425,13 +459,13 @@ impl Outliner {
     }
 
     /// The image `held` as a tile, `at` telling the files of a block apart: its picture as it shows with
-    /// its annotations, and its caption. `None` when its picture cannot be read.
+    /// its annotations, and its caption. `None` while its size is read, and when it cannot be.
     fn picture_tile(&self, at: usize, holder: Holder, held: &InlineFile, cx: &mut Context<Self>) -> Option<Tile> {
         let palette = self.palette;
         let scale = zoom(cx);
         let file = held.file.clone();
         let path = self.workspace.blobs().local_path(&file.hash).ok()?;
-        let pixels = self.attachments.image_size(&file.hash, &path)?;
+        let pixels = self.attachments.image_size(&file.hash, &path).flatten()?;
         let id = file.id;
         let block = holder.text();
         let selected = self.selected_now.contains(&holder.block());
