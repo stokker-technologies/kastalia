@@ -30,6 +30,9 @@
 //
 // A `text` line places a text box; `text.rs` describes it.
 //
+// Every item but a line or an arrow is resized from the corners and sides of its box
+// (`Item::handles`, `Item::resized`), in the same way whatever it is.
+//
 // The lines after `size` are the drawing's stacking order, bottom first: each item
 // paints over the ones before it. `arrange` moves one up or down that order. Pictures used to be
 // written before every stroke, so drawings from before stacking order look as they always did.
@@ -48,7 +51,7 @@ mod text;
 
 /* === Re-Exports === */
 
-pub use text::TextBox;
+pub use text::{Line, Mark, Marks, Span, TextAlign, TextBox, TextPlace};
 
 /* === Imports === */
 
@@ -97,6 +100,12 @@ const FRAME_MARGIN: f32 = 16.;
 
 /// How far from its image an annotation can still be shown, in pixels.
 const FRAME_REACH: f32 = 100_000.;
+
+/// The shortest side a resize leaves an item, unless it was shorter before, in canvas pixels.
+const LEAST_SIDE: f32 = 16.;
+
+/// The narrowest box a resize leaves a text, in parts of the text size.
+const LEAST_TEXT: f32 = 2.;
 
 /// How many segments draw each round end of a stroke.
 const CAP_SEGMENTS: usize = 8;
@@ -172,6 +181,33 @@ pub enum Item {
     Stroke(Stroke),
     Shape(Shape),
     Text(TextBox),
+}
+
+/// Where an item is resized from: a corner or the middle of a side of its box, or a point of a line or
+/// an arrow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Handle {
+    TopLeft,
+    Top,
+    TopRight,
+    Right,
+    BottomRight,
+    Bottom,
+    BottomLeft,
+    Left,
+
+    /// The point at this index of `Shape::handles`.
+    Point(usize),
+}
+
+/// How a box follows a drag of one of its handles.
+#[derive(Clone, Copy, PartialEq)]
+enum Drag {
+    /// Its corners keep its proportions, and it never turns over.
+    Even,
+
+    /// Every side goes where it is dragged, past the one across from it too.
+    Over,
 }
 
 /// A move along a drawing's stacking order, with the keys Inkscape gives it.
@@ -556,6 +592,121 @@ impl Item {
     }
 }
 
+impl Item {
+    /// Where the item is resized from, with the place of each handle on the canvas: the points of a line
+    /// or an arrow, and the corners and the middles of the sides of what any other item covers.
+    pub fn handles(&self) -> Vec<(Handle, (f32, f32))> {
+        match self {
+            Self::Shape(shape) if shape.kind.bends() => {
+                shape.handles().into_iter().enumerate().map(|(index, at)| (Handle::Point(index), at)).collect()
+            }
+            _ => {
+                let bounds = self.bounds();
+                Handle::BOX.into_iter().map(|handle| (handle, handle.on(bounds))).collect()
+            }
+        }
+    }
+
+    /// The item after a drag of `handle` by `dx` and `dy`. The side or corner across from the handle
+    /// stays where it is.
+    ///
+    /// The corners of a picture or a stroke keep its proportions, and with `even` so do those of a shape;
+    /// a side always stretches alone. A shape can be dragged over to its other side. A text keeps its
+    /// size and wraps in the new box, which stays tall enough for it.
+    pub fn resized(&self, handle: Handle, (dx, dy): (f32, f32), even: bool) -> Self {
+        let mut item = self.clone();
+        match &mut item {
+            Self::Picture(picture) => {
+                let bounds = drag_box(self.bounds(), handle, (dx, dy), Drag::Even);
+                (picture.x, picture.y) = (bounds.0, bounds.1);
+                (picture.width, picture.height) = (bounds.2 - bounds.0, bounds.3 - bounds.1);
+            }
+            Self::Shape(shape) => {
+                if let Handle::Point(index) = handle {
+                    let points = shape.handles();
+                    let Some(&(x, y)) = points.get(index) else { return item };
+                    let to = (coordinate(x as f64 + dx as f64), coordinate(y as f64 + dy as f64));
+                    // Shift Turns a Line to a Step of 45 Degrees, as While It Is Drawn.
+                    let to = if even && points.len() == 2 { shape.kind.constrain(points[1 - index], to) } else { to };
+                    *shape = shape.drag_handle(index, to);
+                    return item;
+                }
+                let ((x, y), (end_x, end_y)) = (shape.from, shape.to);
+                let drawn = (x.min(end_x), y.min(end_y), x.max(end_x), y.max(end_y));
+                let (left, top, right, bottom) = drag_box(drawn, handle, (dx, dy), if even { Drag::Even } else { Drag::Over });
+                (shape.from, shape.to) = ((left, top), (right, bottom));
+            }
+            Self::Text(text) => {
+                let (across, down) = handle.sides();
+                let (left, top, right, bottom) = text.bounds();
+                let room = (text.size * LEAST_TEXT).min(right - left);
+                let width = (right - left + dx * across as f32).max(room);
+                if across != 0 {
+                    text.width = width;
+                }
+                if across < 0 {
+                    text.x = right - width;
+                }
+                if down != 0 {
+                    let height = bottom - top + dy * down as f32;
+                    // A Box No Taller Than Its Text Goes On Following It.
+                    text.least_height = if height > text.text_height() { height } else { 0. };
+                }
+                if down < 0 {
+                    text.y = bottom - text.height();
+                }
+            }
+            Self::Stroke(stroke) => {
+                let radius = stroke.max_radius();
+                let (left, top, right, bottom) = self.bounds();
+                let (l, t, r, b) = drag_box((left, top, right, bottom), handle, (dx, dy), Drag::Even);
+                // The Line Keeps Its Width, So Its Middle Is What Is Stretched. A Straight One Has Nothing to Stretch Across.
+                let stretch = |at: f32, from: f32, to: f32, new_from: f32, new_to: f32| {
+                    let (length, new_length) = (to - from - 2. * radius, (new_to - new_from - 2. * radius).max(0.));
+                    if length > 0. { new_from + radius + (at - from - radius) * new_length / length } else { at }
+                };
+                for point in &mut stroke.points {
+                    (point.x, point.y) = (stretch(point.x, left, right, l, r), stretch(point.y, top, bottom, t, b));
+                }
+            }
+        }
+        item
+    }
+}
+
+impl Handle {
+    /// The handles of a box, clockwise from its top left corner.
+    pub const BOX: [Self; 8] =
+        [Self::TopLeft, Self::Top, Self::TopRight, Self::Right, Self::BottomRight, Self::Bottom, Self::BottomLeft, Self::Left];
+
+    /// The sides of a box the handle moves, across and down: -1 for the left or the top one, 1 for the
+    /// right or the bottom one, and 0 for neither.
+    pub fn sides(self) -> (i8, i8) {
+        match self {
+            Self::TopLeft => (-1, -1),
+            Self::Top => (0, -1),
+            Self::TopRight => (1, -1),
+            Self::Right => (1, 0),
+            Self::BottomRight => (1, 1),
+            Self::Bottom => (0, 1),
+            Self::BottomLeft => (-1, 1),
+            Self::Left => (-1, 0),
+            Self::Point(_) => (0, 0),
+        }
+    }
+
+    /// Where the handle lies on the box (left, top, right, bottom).
+    pub fn on(self, (left, top, right, bottom): (f32, f32, f32, f32)) -> (f32, f32) {
+        let (across, down) = self.sides();
+        let at = |side: i8, from: f32, to: f32| match side {
+            -1 => from,
+            0 => from.midpoint(to),
+            _ => to,
+        };
+        (at(across, left, right), at(down, top, bottom))
+    }
+}
+
 impl Arrange {
     /// Every move, in the order a menu lists them.
     pub const ALL: [Self; 4] = [Self::Front, Self::Forward, Self::Backward, Self::Back];
@@ -671,31 +822,27 @@ impl Shape {
         self.through.last().copied().unwrap_or(self.from)
     }
 
-    /// Lines and arrows have a handle at each of their points, in order. For rectangles and ellipses
-    /// the order is 0 at `from`, 1 at (to.x, from.y), 2 at `to`, then 3 at (from.x, to.y).
+    /// The points a line or an arrow is dragged by, in order. A rectangle or an ellipse has none, since it
+    /// is resized from its box; see `Item::handles`.
     pub fn handles(&self) -> Vec<(f32, f32)> {
-        match self.kind {
-            ShapeKind::Line | ShapeKind::Arrow => self.points().collect(),
-            ShapeKind::Rectangle | ShapeKind::Ellipse => vec![self.from, (self.to.0, self.from.1), self.to, (self.from.0, self.to.1)],
-        }
+        if self.kind.bends() { self.points().collect() } else { Vec::new() }
     }
 
-    /// Moves one handle, keeping its opposite, or the other points of a line or arrow, fixed and its
-    /// index even when two cross.
-    /// An unknown index leaves the shape unchanged.
+    /// Moves one point of a line or an arrow, keeping the others. An unknown index leaves the shape
+    /// unchanged.
     pub fn drag_handle(&self, index: usize, to: (f32, f32)) -> Shape {
         let mut shape = self.clone();
-        match (self.kind, index) {
-            (_, 0) => shape.from = to,
-            (ShapeKind::Line | ShapeKind::Arrow, _) => match shape.through.get_mut(index - 1) {
-                Some(point) => *point = to,
-                None if index == self.through.len() + 1 => shape.to = to,
-                None => {}
-            },
-            (ShapeKind::Rectangle | ShapeKind::Ellipse, 1) => (shape.to.0, shape.from.1) = to,
-            (ShapeKind::Rectangle | ShapeKind::Ellipse, 2) => shape.to = to,
-            (ShapeKind::Rectangle | ShapeKind::Ellipse, 3) => (shape.from.0, shape.to.1) = to,
-            _ => {}
+        if !self.kind.bends() {
+            return shape;
+        }
+        match index {
+            0 => shape.from = to,
+            _ if index == self.through.len() + 1 => shape.to = to,
+            _ => {
+                if let Some(point) = shape.through.get_mut(index - 1) {
+                    *point = to;
+                }
+            }
         }
         shape
     }
@@ -1038,6 +1185,28 @@ pub fn decode_picture(bytes: &[u8]) -> Option<image::DynamicImage> {
 /// How a picture asks to be turned; one that does not say, or not readably, stays as it is.
 fn orientation(decoder: &mut impl image::ImageDecoder) -> Orientation {
     decoder.orientation().unwrap_or(Orientation::NoTransforms)
+}
+
+/// The box (left, top, right, bottom) after a drag of `handle` by `dx` and `dy`, still in that order. No
+/// side it changes gets shorter than `LEAST_SIDE` or its own length when that is less, unless the box may
+/// turn over.
+fn drag_box((left, top, right, bottom): (f32, f32, f32, f32), handle: Handle, (dx, dy): (f32, f32), drag: Drag) -> (f32, f32, f32, f32) {
+    let (across, down) = handle.sides();
+    let (width, height) = (right - left, bottom - top);
+    let (mut new_width, mut new_height) = (width + dx * across as f32, height + dy * down as f32);
+    if drag == Drag::Even {
+        if across != 0 && down != 0 && width > 0. && height > 0. {
+            // The Side Dragged Further Decides, and the Longer One Keeps the Box in Reach.
+            let longer = width.max(height);
+            let scale = (new_width / width).max(new_height / height).max(LEAST_SIDE.min(longer) / longer);
+            (new_width, new_height) = (width * scale, height * scale);
+        } else {
+            (new_width, new_height) = (new_width.max(LEAST_SIDE.min(width)), new_height.max(LEAST_SIDE.min(height)));
+        }
+    }
+    let (x, end_x) = if across < 0 { (right - new_width, right) } else { (left, left + new_width) };
+    let (y, end_y) = if down < 0 { (bottom - new_height, bottom) } else { (top, top + new_height) };
+    (x.min(end_x), y.min(end_y), x.max(end_x), y.max(end_y))
 }
 
 /// Keeps a translated or constrained coordinate finite even at the limits of the stored range.
@@ -1475,8 +1644,8 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn handles_keep_their_indexes_when_dragged_across_the_opposite_handle() {
-        for kind in ShapeKind::ALL {
+    fn lines_are_dragged_by_their_ends() {
+        for kind in [ShapeKind::Line, ShapeKind::Arrow] {
             let shape = Shape {
                 kind,
                 colour: Colour::Ink,
@@ -1485,22 +1654,90 @@ mod tests {
                 through: Vec::new(),
                 to: (3., 4.),
             };
-            let handles = shape.handles();
-            match kind {
-                ShapeKind::Line | ShapeKind::Arrow => assert_eq!(handles, [shape.from, shape.to]),
-                _ => assert_eq!(handles, [shape.from, (3., 2.), shape.to, (1., 4.)]),
-            }
-            for (index, &(x, y)) in handles.iter().enumerate() {
-                let opposite = (index + handles.len() / 2) % handles.len();
-                let (ox, oy) = handles[opposite];
-                let past = (2. * ox - x, 2. * oy - y);
-                let dragged = shape.drag_handle(index, past);
-                assert_eq!(dragged.handles()[index], past);
-                assert_eq!(dragged.handles()[opposite], (ox, oy));
-                assert_eq!(dragged.drag_handle(index, (x, y)), shape);
-            }
-            assert_eq!(shape.drag_handle(handles.len(), (0., 0.)), shape);
+            let item = Item::Shape(shape.clone());
+            assert_eq!(item.handles(), [(Handle::Point(0), shape.from), (Handle::Point(1), shape.to)]);
+            assert_eq!(item.resized(Handle::Point(1), (6., 1.), false), Item::Shape(Shape { to: (9., 5.), ..shape.clone() }));
+            assert_eq!(
+                item.resized(Handle::Point(0), (-9., 2.5), true),
+                Item::Shape(Shape {
+                    from: ((3. - 121.25_f64.sqrt()) as f32, 4.),
+                    ..shape.clone()
+                })
+            );
+            assert_eq!(item.resized(Handle::Point(2), (6., 1.), false), item);
         }
+    }
+
+    #[::core::prelude::v1::test]
+    fn every_box_has_eight_handles_that_keep_the_far_side() {
+        let drawing = Drawing::parse(&format!(
+            "size 720 240\nimage blob:{} 100 50 80 40\nrectangle red 2 100,50 180,90\nellipse red 2 180,90 100,50\npen ink 4 100,50,0.5 140,90,0.5 180,60,0.5\ntext ink 10 100,50 80x40 \"a\"",
+            "0".repeat(64)
+        ));
+        assert_eq!(drawing.items.len(), 5);
+        for item in &drawing.items {
+            let before = item.bounds();
+            let handles = item.handles();
+            assert_eq!(handles.iter().map(|(handle, _)| *handle).collect::<Vec<_>>(), Handle::BOX);
+            for (handle, at) in handles {
+                assert_eq!(at, handle.on(before));
+                let (across, down) = handle.sides();
+                // Outward by a Fifth on Each Side the Handle Moves.
+                let by = (16. * across as f32, 8. * down as f32);
+                let after = item.resized(handle, by, false).bounds();
+                let sides = [
+                    (before.0, after.0, if across < 0 { -16. } else { 0. }),
+                    (before.1, after.1, if down < 0 { -8. } else { 0. }),
+                    (before.2, after.2, if across > 0 { 16. } else { 0. }),
+                    (before.3, after.3, if down > 0 { 8. } else { 0. }),
+                ];
+                for (before, after, by) in sides {
+                    // The Frame of a Stroke Is a Little Larger, So Its Proportions Differ.
+                    let slack = if matches!(item, Item::Stroke(_)) { 1.5 } else { 0.01 };
+                    assert!((after - before - by).abs() < slack, "{item:?} by {handle:?}: {before} to {after}");
+                }
+            }
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn corners_keep_the_proportions_of_pictures_and_sides_stretch_them() {
+        let picture = Drawing::parse(&format!("image blob:{} 100 50 80 40", "0".repeat(64))).items.remove(0);
+        let size = |item: &Item| {
+            let (left, top, right, bottom) = item.bounds();
+            (right - left, bottom - top)
+        };
+        assert_eq!(size(&picture.resized(Handle::BottomRight, (80., 0.), false)), (160., 80.));
+        assert_eq!(size(&picture.resized(Handle::TopLeft, (0., -40.), false)), (160., 80.));
+        assert_eq!(size(&picture.resized(Handle::Right, (80., 30.), false)), (160., 40.));
+        assert_eq!(size(&picture.resized(Handle::Top, (80., 30.), false)), (80., 16.), "a side is never dragged away");
+        assert_eq!(size(&picture.resized(Handle::BottomRight, (-500., -500.), false)), (16., 8.));
+
+        // A Shape Goes Where It Is Dragged, Over to Its Other Side Too, and Shift Keeps It Even.
+        let shape = Drawing::parse("rectangle ink 2 100,50 180,90").items.remove(0);
+        let ends = |item: Item| if let Item::Shape(shape) = item { (shape.from, shape.to) } else { panic!("still a shape") };
+        assert_eq!(ends(shape.resized(Handle::BottomRight, (-100., 10.), false)), ((80., 50.), (100., 100.)));
+        assert_eq!(ends(shape.resized(Handle::BottomRight, (80., 10.), true)), ((100., 50.), (260., 130.)));
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_resized_text_wraps_in_its_box_and_keeps_its_size() {
+        let text = |item: Item| if let Item::Text(text) = item { text } else { panic!("still a text") };
+        let item = Drawing::parse("text ink 10 100,50 200 \"To and fro the pilgrims washed\"").items.remove(0);
+        let line = 10. * TextBox::LINE_HEIGHT;
+        assert_eq!(item.bounds(), (100., 50., 300., 50. + line));
+
+        // Narrower, It Takes More Lines and Its Far Side Stays.
+        let narrow = text(item.resized(Handle::Left, (130., 40.), false));
+        assert_eq!((narrow.x, narrow.width, narrow.size, narrow.y), (230., 70., 10., 50.));
+        assert!(narrow.lines().len() > 1 && narrow.least_height == 0.);
+        assert_eq!(text(item.resized(Handle::Left, (900., 0.), false)).width, 20.);
+
+        // Taller Than Its Text It Keeps Its Height, and Back at the Text's It Follows It Again.
+        let tall = Item::Text(text(item.resized(Handle::Bottom, (0., 37.), false)));
+        assert_eq!(tall.bounds(), (100., 50., 300., 87. + line));
+        let short = text(tall.resized(Handle::Top, (0., 500.), false));
+        assert_eq!((short.least_height, short.y), (0., 87.));
     }
 
     #[::core::prelude::v1::test]

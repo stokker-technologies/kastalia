@@ -78,6 +78,10 @@ pub const OUTLINER: &str = "Outliner";
 /// inside the block editor matches as deep as the input's own bindings and, registered later, wins.
 pub const BLOCK_INPUT: &str = "BlockEditor > Input";
 
+/// Where the shortcuts for the text of a drawing work: in the field a text box is typed in, and in the
+/// window while a text box is selected. `>` binds looser than `||`, hence the parentheses.
+pub const DRAWING_TEXT: &str = "(TextBox > Input) || drawing_text";
+
 /// How many journal days the journals stream shows.
 pub const JOURNAL_DAYS: usize = 30;
 
@@ -214,7 +218,7 @@ pub struct Outliner {
     pub(crate) editor: Entity<TextareaState>,
 
     /// The field a drawing's text boxes are typed in.
-    pub(crate) text_box: Entity<TextareaState>,
+    pub(crate) text_box: crate::drawing::TextField,
     /// The toolbar over the edited block's selection.
     pub(crate) format_bar: Entity<crate::format::FormatBar>,
 
@@ -449,7 +453,7 @@ impl Outliner {
             cx.new(|cx| InputState::new(window, cx).placeholder("Filter: #project, priority: high, deadline <= today+7d, words"));
         let mut subscriptions = vec![
             cx.subscribe_in(&editor, window, Self::on_editor),
-            cx.subscribe_in(&text_box, window, Self::on_text_box),
+            cx.subscribe_in(&text_box.state, window, Self::on_text_box),
             cx.subscribe_in(&code, window, Self::on_code),
             cx.subscribe_in(&query_code, window, Self::on_code),
             cx.subscribe_in(&query_cell, window, Self::on_query_cell),
@@ -2288,6 +2292,16 @@ impl Render for Outliner {
         let root = self.selection_actions(root, cx);
         let root = self.format_actions(root, cx);
         let root = self.vim_actions(root, cx);
+        let context = match (self.selection.is_some() && !reading, self.vim_normal() && !reading) {
+            (false, false) => OUTLINER,
+            (true, false) => concat!("Outliner", " ", "selecting"),
+            (false, true) => concat!("Outliner", " ", "vim_normal"),
+            (true, true) => concat!("Outliner", " ", "selecting", " ", "vim_normal"),
+        };
+        let mut context = KeyContext::parse(context).unwrap_or_default();
+        if self.has_text_box() {
+            context.add("drawing_text");
+        }
         #[cfg(feature = "media")]
         let root = root.on_action(cx.listener(Self::on_insert_timestamp));
         root.relative()
@@ -2303,12 +2317,7 @@ impl Render for Outliner {
                 this.pressed = Some(Instant::now());
                 this.note_activity();
             }))
-            .key_context(match (self.selection.is_some() && !reading, self.vim_normal() && !reading) {
-                (false, false) => OUTLINER,
-                (true, false) => concat!("Outliner", " ", "selecting"),
-                (false, true) => concat!("Outliner", " ", "vim_normal"),
-                (true, true) => concat!("Outliner", " ", "selecting", " ", "vim_normal"),
-            })
+            .key_context(context)
             .on_key_down(cx.listener(Self::sketch_key))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 this.resize_pdf(event, cx);
@@ -5463,9 +5472,9 @@ pub(crate) mod tests {
 
         // A Double Click Types in It Again, and a Click Elsewhere Ends That Without Drawing.
         press(50., 60., 2, cx);
-        outliner.read_with(cx, |this, cx| assert_eq!(this.text_box.read(cx).value().as_ref(), "Spring \"here\""));
+        outliner.read_with(cx, |this, cx| assert_eq!(this.text_box.state.read(cx).value().as_ref(), "Spring \"here\""));
         act(window, cx, |window, cx| {
-            outliner.update(cx, |this, cx| this.text_box.update(cx, |field, cx| field.set_value("Source", window, cx)))
+            outliner.update(cx, |this, cx| this.text_box.state.update(cx, |field, cx| field.set_value("Source", window, cx)))
         });
         press(600., 200., 1, cx);
         assert_eq!(texts(cx).iter().map(|text| text.text.clone()).collect::<Vec<_>>(), ["Source"]);
@@ -5479,7 +5488,9 @@ pub(crate) mod tests {
         assert_eq!(texts(cx).len(), 1);
         outliner.update(cx, |this, _| this.sketch.as_mut().unwrap().brush = Brush::Select);
         press(50., 60., 2, cx);
-        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.text_box.update(cx, |field, cx| field.set_value("", window, cx))));
+        act(window, cx, |window, cx| {
+            outliner.update(cx, |this, cx| this.text_box.state.update(cx, |field, cx| field.set_value("", window, cx)))
+        });
         act(window, cx, |window, cx| window.press("escape", cx));
         assert!(texts(cx).is_empty());
 
@@ -5489,6 +5500,96 @@ pub(crate) mod tests {
         act(window, cx, |window, cx| window.input("Kept", cx));
         act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.edit(blocks[1], Caret::Start, window, cx)));
         assert_eq!(texts(cx)[0].text, "Kept");
+    }
+
+    #[gpui_kit::test]
+    fn text_boxes_are_formatted_aligned_and_resized(cx: &mut TestAppContext) {
+        use crate::drawing::Brush;
+        use kastalia_ink::{Drawing, Item, Mark, Point, TextAlign, TextBox, TextPlace};
+        let (window, outliner) = open(cx);
+        let (page, blocks) = outline_page(&outliner, "Notes", &["here"], "", cx);
+        let block = blocks[0];
+        let start = Drawing::parse("size 720 240\ntext ink 20 100,60 200 \"Test Hello World\"").fence();
+        outliner.update(cx, |this, _| this.workspace.apply(kastalia_domain::edits::EditBlock { block, content: start }).unwrap());
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.open(page, window, cx)));
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.start_sketch(block, window, cx)));
+        let stored = |cx: &mut TestAppContext| -> TextBox {
+            let content = outliner.read_with(cx, |this, _| this.workspace.read(|graph| graph.node(block).unwrap().content.clone()));
+            let drawing = Drawing::parse(kastalia_domain::markup::fence(&content).unwrap().body);
+            let Some(Item::Text(text)) = drawing.items.into_iter().next() else { panic!("the text is kept") };
+            text
+        };
+        let marked = |text: &TextBox, mark: Mark| {
+            let marked = text.spans.iter().filter(|span| span.marks.has(mark));
+            marked.map(|span| text.text[span.range.clone()].to_owned()).collect::<Vec<_>>()
+        };
+        let at = |x: f32, y: f32| Point { x, y, pressure: 0.5 };
+
+        // The Shortcuts Format What Is Selected in the Field, and With Nothing Selected What Is Typed Next.
+        act(window, cx, |window, cx| {
+            outliner.update(cx, |this, cx| {
+                this.sketch.as_mut().unwrap().brush = Brush::Text;
+                assert!(this.type_at(at(110., 70.), 1, window, cx));
+            })
+        });
+        let select = |range: std::ops::Range<usize>, cx: &mut TestAppContext| {
+            outliner.update(cx, |this, cx| this.text_box.state.update(cx, |field, cx| field.set_selected_range(range, cx)));
+        };
+        select(5..10, cx);
+        act(window, cx, |window, cx| window.press(&secondary("b"), cx));
+        act(window, cx, |window, cx| window.press(&secondary("i"), cx));
+        select(16..16, cx);
+        act(window, cx, |window, cx| window.press(&secondary("u"), cx));
+        act(window, cx, |window, cx| window.input("!", cx));
+        // The Bar's Buttons Leave the Field Focused.
+        act(window, cx, |window, cx| window.click(("text-align", 1_usize), cx));
+        // A Press Selects, and a Drag From It Extends What It Selected.
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.press_text(7, 2, false, window, cx)));
+        let selected = |cx: &mut TestAppContext| outliner.read_with(cx, |this, cx| this.text_box.state.read(cx).selected_range());
+        assert_eq!(selected(cx), 5..10);
+        outliner.update(cx, |this, cx| this.drag_text(2, cx));
+        assert_eq!(selected(cx), 2..10);
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.press_text(17, 1, false, window, cx)));
+        act(window, cx, |window, cx| window.input("?", cx));
+        act(window, cx, |window, cx| window.press("escape", cx));
+        let text = stored(cx);
+        assert_eq!((text.text.as_str(), text.align), ("Test Hello World!?", TextAlign::Center));
+        assert_eq!(text.text.len(), 18);
+        assert_eq!((marked(&text, Mark::Bold), marked(&text, Mark::Italic)), (vec!["Hello".to_owned()], vec!["Hello".to_owned()]));
+        assert_eq!(marked(&text, Mark::Underline), ["!?"]);
+
+        // The Selected Box Is Formatted Whole, and Again Takes It Off.
+        act(window, cx, |window, cx| window.press(&secondary("b"), cx));
+        assert_eq!(marked(&stored(cx), Mark::Bold).concat(), "Test Hello World!?");
+        act(window, cx, |window, cx| window.press(&secondary("b"), cx));
+        assert_eq!(marked(&stored(cx), Mark::Bold), Vec::<String>::new());
+        act(window, cx, |window, cx| window.dispatch_action(Box::new(super::UndoEdit), cx));
+        assert_eq!(marked(&stored(cx), Mark::Bold).concat(), "Test Hello World!?", "each is one undo step");
+
+        // Its Lower Side Makes Room in It, in Which the Text Can Lie in the Middle.
+        let drag = |from: (f32, f32), to: (f32, f32), cx: &mut TestAppContext| {
+            outliner.update(cx, |this, cx| {
+                let sketch = this.sketch.as_mut().unwrap();
+                (sketch.selected, sketch.brush) = (Some(0), Brush::Select);
+                this.sketch_press(at(from.0, from.1), cx);
+                this.sketch_drag(at(to.0, to.1), px(0.), false, cx);
+                this.sketch_release(cx);
+            });
+        };
+        let bottom = text.y + text.height();
+        drag((200., bottom + 4.), (200., bottom + 54.), cx);
+        let taller = stored(cx);
+        assert!((taller.height() - text.height() - 50.).abs() < 0.5, "{} from {}", taller.height(), text.height());
+        act(window, cx, |window, cx| window.click(("text-place", 1_usize), cx));
+        let middle = stored(cx);
+        assert_eq!(middle.place, TextPlace::Middle);
+        assert!((middle.text_top() - middle.y - 25.).abs() < 0.5);
+
+        // Its Left Side Narrows It, and the Other One Stays.
+        drag((96., middle.y + middle.height() / 2.), (196., 0.), cx);
+        let narrow = stored(cx);
+        assert_eq!((narrow.x.round(), narrow.width.round()), (200., 100.));
+        assert!(narrow.lines().len() > 1);
     }
 
     #[gpui_kit::test]

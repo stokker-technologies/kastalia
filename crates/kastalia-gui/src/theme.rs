@@ -461,6 +461,11 @@ pub fn load_fonts(cx: &mut App) {
         Cow::Borrowed(include_bytes!("../../../assets/fonts/roboto-italic.ttf")),
         Cow::Borrowed(include_bytes!("../../../assets/fonts/roboto-slab.ttf")),
         Cow::Borrowed(include_bytes!("../../../assets/fonts/roboto-mono.ttf")),
+        // On Linux GPUI Does Not Set the Weight of a Variable Font, So Bold Text Needs Fonts of Its Own.
+        #[cfg(target_os = "linux")]
+        Cow::Borrowed(include_bytes!("../../../assets/fonts/roboto-bold.ttf")),
+        #[cfg(target_os = "linux")]
+        Cow::Borrowed(include_bytes!("../../../assets/fonts/roboto-bold-italic.ttf")),
     ];
     if let Err(error) = cx.text_system().add_fonts(fonts) {
         tracing::warn!(%error, "cannot load bundled fonts");

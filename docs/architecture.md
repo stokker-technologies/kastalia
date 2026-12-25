@@ -310,8 +310,14 @@ grows. The eraser removes whole strokes and shapes.
 A shape is a line such as `arrow red 2.5 10,10 90,50`: `rectangle`, `ellipse`, `line` or `arrow`, its
 colour, its width and the two points it was dragged between. `Item::contours` gives the polygons
 that fill it, as `outline` does for a stroke, so shapes take the same path to the screen, PNG, SVG
-and PDF. Shift while drawing keeps a shape even (`ShapeKind::constrain`); the select tool resizes
-one from its handles, and choosing a colour colours the selected stroke or shape.
+and PDF. Shift while drawing keeps a shape even (`ShapeKind::constrain`), and choosing a colour
+colours the selected item.
+
+Whatever the select tool picks has the same frame with eight handles, one on each corner and side.
+`Item::resized` gives the item a drag of one leaves, always from the item as it was when the drag
+started. The corners of a picture or a stroke keep its proportions and the sides stretch it; a shape
+goes any way, or keeps its proportions with Shift; a text box keeps its text size and wraps its text
+anew. A line or an arrow has a handle on each of its points instead.
 
 A line or arrow can have more than two points, such as `arrow red 2.5 10,10 50,60 90,50`: it is then a
 smooth curve through all of them (`curve`, a centripetal Catmull-Rom spline as Bezier pieces), with a
@@ -328,6 +334,17 @@ lines with its own text system, and the PNG, SVG and PDF exports, which fill gly
 no font, break them alike. A character Roboto lacks, such as a Greek letter, comes from an installed
 font, so it can look different on another machine. The text tool types in place in a field over the
 canvas; ending it stores one edit.
+
+A text box can be formatted and aligned, as in
+`text red 16 10,10 200x80 center middle "The " bold italic "spring"`: a least height after the width,
+`center` or `right`, `middle` or `bottom`, and before each quoted part its marks (`bold`, `italic`,
+`underline`, `strike`). A plain text box is written as before; a version that does not know the new
+words skips the line. `TextBox` measures each part in the face it is drawn in and places the lines
+(`text_top`, `indent`), for the app and the exports alike. gpui-kit's fields do
+not align text of several lines, so while a box is typed in its field is laid out but not shown: it
+takes the keys and keeps the text, its undo steps and the selection, and the app paints the box as at
+rest, with the selection and the caret in it. `TextBox::retype` carries the marks through each change
+of the field's text.
 
 Expand opens the drawing as a whiteboard: the window goes full screen (and back on exit, unless
 it was full screen already) and the whole board is an infinite canvas on a dot grid. The strokes are

@@ -24,7 +24,7 @@ use std::rc::Rc;
 use gpui_kit::{App, Global, KeyBinding, KeyBindingContextPredicate};
 
 // Local Imports
-use crate::app::{BLOCK_INPUT, OUTLINER};
+use crate::app::{BLOCK_INPUT, DRAWING_TEXT, OUTLINER};
 
 /* === Constants === */
 
@@ -159,6 +159,7 @@ fn predicate(context: &str) -> Result<Option<Rc<KeyBindingContextPredicate>>, St
         "Global" => return Ok(None),
         "Outliner" => OUTLINER,
         "Editor" => BLOCK_INPUT,
+        "DrawingText" => DRAWING_TEXT,
         "Search" => crate::search::SEARCH_INPUT,
         "Find" => crate::find::FIND_INPUT,
         "Palette" => crate::palette::PALETTE_INPUT,
