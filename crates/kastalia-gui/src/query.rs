@@ -72,13 +72,16 @@ const SUGGESTIONS: usize = 10;
 
 /* === Type Aliases === */
 
+/// The property keys, and the revision they were read at unless some of its edits were not stored yet.
+type Keys = (Option<u64>, Rc<Vec<String>>);
+
 /* === Structs === */
 
 /// The answers of the query blocks drawn lately, and each table's sort and rows shown.
 #[derive(Default)]
 pub struct Queries {
     answers: RefCell<HashMap<NodeId, Rc<Answer>>>,
-    keys: RefCell<Option<(Option<u64>, Rc<Vec<String>>)>>,
+    keys: RefCell<Option<Keys>>,
     /// A table's sort chosen by a header click: the column and whether descending.
     sorts: RefCell<HashMap<NodeId, (usize, bool)>>,
     shown: RefCell<HashMap<NodeId, usize>>,
