@@ -899,11 +899,17 @@ impl Outliner {
                 }
                 this.save_registry();
                 let verb = if open { "Opened" } else { "Synced" };
+                let told = format!("{verb} {local} from {}.", session.server);
                 if open {
                     window.close_dialog(cx);
-                    this.switch_graph(&local, window, cx);
+                    return this.switch_then(&local, window, cx, move |this, opened, _, cx| {
+                        if opened {
+                            this.inform(told);
+                            cx.notify();
+                        }
+                    });
                 }
-                this.inform(format!("{verb} {local} from {}.", session.server));
+                this.inform(told);
                 cx.notify();
             };
         self.server_call(!open, joining, window, cx, finish);

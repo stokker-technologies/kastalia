@@ -654,8 +654,9 @@ unchanged.
 | `phrase` | Showing, saving, printing and typing a Recovery Phrase |
 | `account` | Dialogs about one account: adding and signing out devices, Report as Lost, a new phrase, logging out, deleting |
 | `connect` | The servers this device is signed in to, and copying their graphs here |
-| `clipboard` | Copies text, and images as PNG (with a bitmap on Windows for chat and office apps); `HoverTools` in `components` puts a Copy button on images and later on diagrams, code and math |
+| `clipboard` | Copies images as PNG, drawn and encoded on a worker (with a bitmap on Windows for chat and office apps); `HoverTools` in `components` puts a Copy button on images and later on diagrams, code and math |
 | `graphs` | The Graphs view: registered graphs, opening and removing them, and their remotes |
+| `switching` | Opening another graph: a worker reads it while the open one stays in use, then the window changes over and a worker closes the one left behind |
 | `image_board` | An image file over the whole window in full screen, on the board diagrams and drawings use: Copy Image, Open, Download, Annotate and the view tools |
 | `annotate` | Annotating images: opening an image with the drawing tools, storing what is drawn in its block's text, removing it, and copying the annotated image |
 | `dialog` | Modal dialogs and the About dialog |

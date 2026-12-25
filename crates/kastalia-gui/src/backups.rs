@@ -25,6 +25,7 @@ use gpui_kit::*;
 
 // Local Imports
 use crate::app::Outliner;
+use crate::switching::Doing;
 use crate::system::{self, Opening};
 use kastalia_runtime::backup;
 
@@ -98,12 +99,12 @@ impl Outliner {
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(mut paths))) = paths.await else { return };
             let Some(path) = paths.pop() else { return };
-            this.update_in(cx, |this, window, cx| this.restore_from(&path, window, cx)).ok();
+            this.update_in(cx, |this, window, cx| this.restore_from(path, window, cx)).ok();
         })
         .detach();
     }
 
-    fn restore_from(&mut self, backup_file: &Path, window: &mut Window, cx: &mut Context<Self>) {
+    fn restore_from(&mut self, backup_file: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let library = self.library();
         let name = match self.registry.free_name_in(&format!("{} (Restored)", self.graph_name), &library) {
             Ok(name) => name,
@@ -112,22 +113,39 @@ impl Outliner {
                 return cx.notify();
             }
         };
-        let created = self.registry.create_in(&name, &library).map(|graph| graph.path.clone());
-        let restored = created.map_err(|error| error.to_string()).and_then(|database: PathBuf| {
-            backup::restore_copy(backup_file, &database).map_err(|error| {
-                let _ = self.registry.cancel_create(&name);
-                error.to_string()
-            })
-        });
-        match restored {
-            Ok(()) => {
-                self.save_registry();
-                self.switch_graph(&name, window, cx);
-                self.inform(format!("Restored the backup as the graph {name}."));
+        let database = match self.registry.create_in(&name, &library) {
+            Ok(graph) => graph.path.clone(),
+            Err(error) => {
+                self.status = Some(format!("Cannot restore {}: {error}", backup_file.display()).into());
+                return cx.notify();
             }
-            Err(error) => self.status = Some(format!("Cannot restore {}: {error}", backup_file.display()).into()),
-        }
+        };
+        self.busy.begin(&name, Doing::Restoring);
+        self.inform("Restoring the backup…");
         cx.notify();
+        let source = backup_file.clone();
+        let restoring = cx.background_spawn(async move { backup::restore_copy(&source, &database).map_err(|error| error.to_string()) });
+        cx.spawn_in(window, async move |this, cx| {
+            let restored = restoring.await;
+            this.update_in(cx, |this, window, cx| {
+                this.busy.end(&name, Doing::Restoring);
+                if let Err(error) = restored {
+                    let _ = this.registry.cancel_create(&name);
+                    this.status = Some(format!("Cannot restore {}: {error}", backup_file.display()).into());
+                    return cx.notify();
+                }
+                this.save_registry();
+                let told = format!("Restored the backup as the graph {name}.");
+                this.switch_then(&name, window, cx, move |this, opened, _, cx| {
+                    if opened {
+                        this.inform(told);
+                        cx.notify();
+                    }
+                });
+            })
+            .ok();
+        })
+        .detach();
     }
 }
 

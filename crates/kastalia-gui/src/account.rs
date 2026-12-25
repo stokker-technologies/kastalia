@@ -534,7 +534,7 @@ impl Outliner {
                         .child(div().child("Send them the server's address and this invite. It works once."))
                         .child(h_stack().gap_2().child(div().flex_1().min_w_0().truncate().font_family(mono_family()).child(code)).child(
                             Button::new("invite-copy").label("Copy").small().outline().on_click(move |_, _, cx| {
-                                crate::clipboard::copy(crate::clipboard::Copy::Text(text.clone()), cx).ok();
+                                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                             }),
                         ))
                         .child(this.account_note(format!("Expires {}.", until(now(), ms(*expires_at)))))
@@ -717,12 +717,20 @@ impl Outliner {
                 self.account.attempt.error = Some("Add a graph that stays on this device first, so there is one to open.".into());
                 return;
             };
-            self.switch_graph(&staying, window, cx);
-            if !self.graph_name.eq_ignore_ascii_case(&staying) {
-                self.account.attempt.error = Some("The open graph cannot be closed yet. Try again in a moment.".into());
-                return;
-            }
+            let (url, account) = (url.to_owned(), account.to_owned());
+            return self.switch_then(&staying, window, cx, move |this, opened, window, cx| match opened {
+                true => this.drop_account(&url, &account, going, window, cx),
+                false => {
+                    this.account.attempt.error = Some("The open graph cannot be closed yet. Try again in a moment.".into());
+                    cx.notify();
+                }
+            });
         }
+        self.drop_account(url, account, going, window, cx);
+    }
+
+    /// Forgets the account and deletes `going`, its graphs here, none of which is open.
+    fn drop_account(&mut self, url: &str, account: &str, going: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         let server = self.account_server();
         self.forget_account(url, account, window, cx);
         self.end_account_form(format!("Logged out of {server}."), window, cx);

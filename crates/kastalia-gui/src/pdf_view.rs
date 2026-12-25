@@ -46,6 +46,7 @@ use crate::theme::{Palette, ui};
 use kastalia_domain::highlight::{self, Anchor, Color};
 use kastalia_domain::{File, NodeId, file_block};
 use kastalia_pdf::{Document, Info, Match, PageText, Point as PdfPoint, Quad, Raster, Window as Area};
+use kastalia_runtime::BlobStore;
 
 /* === Constants === */
 
@@ -215,7 +216,7 @@ pub struct PdfView {
 impl PdfView {
     /// A viewer for `file`, the file of the file block `block`; the document opens in the background.
     pub fn new(
-        outliner: WeakEntity<Outliner>, block: NodeId, file: File, bytes: Option<Vec<u8>>, window: &mut Window, cx: &mut Context<Self>,
+        outliner: WeakEntity<Outliner>, block: NodeId, file: File, blobs: Arc<dyn BlobStore>, window: &mut Window, cx: &mut Context<Self>,
     ) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in document"));
         let page_input = cx.new(|cx| InputState::new(window, cx).placeholder("Page"));
@@ -281,10 +282,7 @@ impl PdfView {
             flash: None,
             _subscriptions: subscriptions,
         };
-        match bytes {
-            Some(bytes) => view.open(bytes, cx),
-            None => view.problem = Some("This file is not on this device yet.".into()),
-        }
+        view.open(blobs, cx);
         view
     }
 
@@ -331,14 +329,18 @@ impl PdfView {
         self.show_quads(anchor.page, anchor.quads.clone(), cx);
     }
 
-    fn open(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
-        let opening = cx.background_spawn(async move { Document::open(bytes) });
+    fn open(&mut self, blobs: Arc<dyn BlobStore>, cx: &mut Context<Self>) {
+        let hash = self.file.hash.clone();
+        let opening = cx.background_spawn(async move {
+            let bytes = blobs.get(&hash).map_err(|_| "This file is not on this device yet.".to_owned())?;
+            Document::open(bytes).map_err(|error| problem(&error))
+        });
         cx.spawn(async move |this, cx| {
             let opened = opening.await;
             this.update(cx, |this, cx| {
                 match opened {
                     Ok(document) => this.document = Some(document),
-                    Err(error) => this.problem = Some(problem(&error)),
+                    Err(error) => this.problem = Some(error),
                 }
                 cx.notify();
             })
@@ -1477,11 +1479,11 @@ impl Outliner {
         }
         self.close_pdf(cx);
         self.close_epub(cx);
-        let bytes = self.workspace.file_bytes(&file).ok();
+        let blobs = self.workspace.blob_store();
         let place = self.pdf.places.get(&file.hash).copied();
         let outliner = cx.entity().downgrade();
         let view = cx.new(|cx| {
-            let mut view = PdfView::new(outliner, block, file, bytes, window, cx);
+            let mut view = PdfView::new(outliner, block, file, blobs, window, cx);
             if let Some((page, fraction)) = place {
                 view.pending_place(page, fraction);
             }

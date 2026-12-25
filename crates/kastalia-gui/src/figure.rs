@@ -30,7 +30,6 @@
 /* === Imports === */
 
 // Standard Library Imports
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -50,6 +49,7 @@ use kastalia_domain::layout::{self, Align};
 use kastalia_domain::markup::fence;
 use kastalia_export::{Exporter, Standard};
 use kastalia_ink::{Colour, Drawing};
+use kastalia_runtime::BlobStore;
 
 /* === Constants === */
 
@@ -79,11 +79,11 @@ enum Figure {
     /// A diagram's SVG, as drawn for the current theme.
     Diagram(Arc<str>),
 
-    /// A drawing and the bytes of its pictures by hash.
-    Drawing(Drawing, HashMap<String, Vec<u8>>),
+    /// A drawing, and where its pictures are kept.
+    Drawing(Drawing, Arc<dyn BlobStore>),
 
-    /// An annotated image: its annotations over it, its bytes by hash, and the paper behind them.
-    Image(Drawing, HashMap<String, Vec<u8>>, Option<[u8; 3]>),
+    /// An annotated image: its annotations over it, where its bytes are kept, and the paper behind them.
+    Image(Drawing, Arc<dyn BlobStore>, Option<[u8; 3]>),
 }
 
 /* === Traits === */
@@ -129,10 +129,10 @@ impl Figure {
                 // The PDF Brings No Fonts for the Diagram's Text, So Its Text Becomes Outlines.
                 FigureFormat::Pdf => kastalia_diagram::outlined(svg).map_err(|error| error.to_string())?.0,
             },
-            Self::Drawing(drawing, pictures) => {
+            Self::Drawing(drawing, blobs) => {
                 let colour = |colour| rgb(colour_of(colour, palette));
                 let background = Some(rgb(palette.ground));
-                let picture = |hash: &str| pictures.get(hash).cloned();
+                let picture = |hash: &str| blobs.get(hash).ok();
                 if format == FigureFormat::Png {
                     return kastalia_ink::png(drawing, PNG_SCALE, colour, background, picture)
                         .ok_or_else(|| "The drawing could not be drawn.".to_owned());
@@ -140,8 +140,8 @@ impl Figure {
                 kastalia_ink::svg_document(drawing, colour, background, picture)
             }
             // An Image Saves at Its Own Size, and Its Annotations in Colours No Theme Changes.
-            Self::Image(drawing, pictures, paper) => {
-                let picture = |hash: &str| pictures.get(hash).cloned();
+            Self::Image(drawing, blobs, paper) => {
+                let picture = |hash: &str| blobs.get(hash).ok();
                 if format == FigureFormat::Png {
                     return kastalia_ink::png(drawing, 1., Colour::light, *paper, picture)
                         .ok_or_else(|| "The image could not be drawn.".to_owned());
@@ -221,15 +221,12 @@ impl Outliner {
         if language == D2 {
             return Some(Figure::Diagram(self.diagrams.ready(&body)?.svg));
         }
-        let blobs = self.workspace.blobs();
+        let blobs = self.workspace.blob_store();
         if let Some(hash) = hash {
-            let bytes = blobs.get(&hash).ok()?;
             let annotations = Drawing::overlay(&body)?;
-            return Some(Figure::Image(annotations.over(&hash), HashMap::from([(hash, bytes)]), annotations.paper()));
+            return Some(Figure::Image(annotations.over(&hash), blobs, annotations.paper()));
         }
-        let drawing = Drawing::parse(&body);
-        let pictures = drawing.pictures().filter_map(|picture| Some((picture.hash.clone(), blobs.get(&picture.hash).ok()?))).collect();
-        Some(Figure::Drawing(drawing, pictures))
+        Some(Figure::Drawing(Drawing::parse(&body), blobs))
     }
 
     /// The language and body of `block` when it is a drawing or a diagram, or the annotations and the
@@ -403,7 +400,7 @@ mod tests {
     #[::core::prelude::v1::test]
     fn drawings_save_in_every_format() {
         let drawing = Drawing::parse("size 200 100\npen red 4 10,10 190,90");
-        let figure = Figure::Drawing(drawing, HashMap::new());
+        let figure = Figure::Drawing(drawing, Arc::new(kastalia_runtime::Memory::default()));
         let palette = Palette::light();
         let png = figure.render(FigureFormat::Png, &palette).unwrap();
         assert_eq!(image::load_from_memory(&png).unwrap().width(), 400, "PNGs are twice the size");
