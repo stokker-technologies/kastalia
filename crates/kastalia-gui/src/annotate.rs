@@ -79,7 +79,7 @@ impl Outliner {
         let Some(drawing) = self.annotations_on(block, &image) else { return };
         let mut sketch = Sketch::new(block, drawing, Brush::Pen, Colour::Red, Some(image));
         sketch.board = Some(Rc::new(Cell::new(view)));
-        self.sketch = Some(sketch);
+        self.drawing.sketch = Some(sketch);
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -106,7 +106,7 @@ impl Outliner {
 
     /// The annotations `body` writes, outlined for painting; `None` when it draws nothing.
     pub(crate) fn inked(&self, body: &str) -> Option<Rc<Inked>> {
-        self.inks.annotations(body).filter(|inked| !inked.drawing.items.is_empty())
+        self.drawing.inks.annotations(body).filter(|inked| !inked.drawing.items.is_empty())
     }
 
     /// The text of `block` with `drawing` as the annotations of its image `hash`, none when it is empty.

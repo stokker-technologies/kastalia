@@ -225,7 +225,7 @@ impl Inks {
     /// Decodes the pictures the last frame was missing, from `blobs`.
     pub fn start(&self, blobs: Arc<dyn BlobStore>, cx: &mut Context<Outliner>) {
         let decode = move |hash: &String| blobs.get(hash).ok().and_then(|bytes| decode_picture(&bytes));
-        self.pictures.start(|this| &this.inks.pictures, decode, cx);
+        self.pictures.start(|this| &this.drawing.inks.pictures, decode, cx);
     }
 
     /// Starts a frame, and frees the atlas space of pictures no longer shown.

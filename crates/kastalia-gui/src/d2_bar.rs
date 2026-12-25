@@ -54,7 +54,7 @@ use kastalia_domain::markup::DIAGRAM;
 impl Outliner {
     /// Opens or closes the D2 guide under the toolbar.
     fn toggle_d2_help(&mut self, cx: &mut Context<Self>) {
-        if let Some(coding) = &mut self.coding {
+        if let Some(coding) = &mut self.code_box.open {
             coding.help = !coding.help;
             cx.notify();
         }
@@ -71,11 +71,11 @@ impl Outliner {
     /// The toolbar of the code box: the figure tools for a diagram, then Done.
     pub(crate) fn render_code_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + Styled + use<> {
         let palette = self.palette;
-        let d2 = self.coding.as_ref().filter(|coding| coding.language == DIAGRAM);
+        let d2 = self.code_box.open.as_ref().filter(|coding| coding.language == DIAGRAM);
         let help = d2.is_some_and(|coding| coding.help);
         let figure = self.editing.filter(|_| d2.is_some());
         let tools = figure.map(|block| {
-            let source = self.code.read(cx).value().to_string();
+            let source = self.code_box.editor.read(cx).value().to_string();
             h_stack()
                 .gap_0p5()
                 .child(self.figure_align_button(block, cx))

@@ -18,7 +18,6 @@
 /* === Imports === */
 
 // Standard Library Imports
-use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -33,7 +32,7 @@ use gpui_kit::*;
 use crate::add_graph::AddMode;
 use crate::code::new_line;
 use crate::derived::Derived;
-use crate::diagram::{Diagrams, Shown};
+use crate::diagram::Diagrams;
 use crate::export::Format;
 use crate::math::Math;
 use crate::menu::{
@@ -124,21 +123,16 @@ pub struct Outliner {
     pub(crate) busy: crate::switching::Busy,
     /// The files on their way into blocks.
     pub(crate) adding: Vec<crate::adding::Adding>,
-    // The graph the Graphs view is editing the remote of.
-    // The Add Graph dialog's state.
-    pub(crate) add_mode: crate::add_graph::AddMode,
-    pub(crate) add_name: Entity<InputState>,
-    /// The Graphs view's filter line, shown once the list is long.
-    pub(crate) graph_filter: Entity<InputState>,
-    /// The Make Template dialog's name field, and the block it names.
-    pub(crate) template_name: Entity<InputState>,
-    pub(crate) template_target: Option<NodeId>,
+    /// The dialogs that add, copy and rename a graph.
+    pub(crate) graph_form: crate::add_graph::GraphForm,
+    /// The Graphs view and its Remove Graph dialog.
+    pub(crate) graphs: crate::graphs::GraphsView,
+    /// The Make Template dialog.
+    pub(crate) template_form: crate::templates::TemplateForm,
     /// The Name and Caption dialog's fields, and the file block they describe, while it is open.
     pub(crate) file_details: Option<crate::files::FileDetails>,
     /// The file last pressed in the edited block's text, which the editor's right-click menu is for.
     pub(crate) pressed_file: Option<InlineFile>,
-    pub(crate) add_location: PathBuf,
-    pub(crate) add_error: Option<String>,
     // The server accounts, and the one Add Graph lists.
     pub(crate) server: crate::connect::ServerForm,
 
@@ -155,10 +149,6 @@ pub struct Outliner {
     pub(crate) share: crate::share::ShareForm,
     // The Export PDF dialog's fields.
     pub(crate) export: crate::export::ExportForm,
-    // The graph name typed to confirm deleting it.
-    pub(crate) delete_confirm: Entity<InputState>,
-    // How the Remove Graph dialog removes its graph.
-    pub(crate) removal: crate::graphs::Removal,
     // Where settings and themes live; `None` keeps them in memory only.
     pub(crate) config_dir: Option<PathBuf>,
     pub(crate) settings: Settings,
@@ -189,12 +179,10 @@ pub struct Outliner {
     /// The link the pointer rests on, whose page shows in a card once it has rested long enough.
     pub(crate) link_preview: Option<crate::preview::Preview>,
 
-    /// The Typst function name under the pointer in the editor, for its docs card.
-    pub(crate) call_docs: Option<crate::calls::CallDocs>,
+    /// The Typst calls in the edited text.
+    pub(crate) calls: crate::calls::Calls,
     pub(crate) spelling: crate::spelling::SpellState,
 
-    /// The editor text whose Typst calls are coloured, so they are coloured once per change.
-    pub(crate) marked_calls: RefCell<String>,
     pub(crate) forward: Vec<Route>,
     /// The edited block's text when its edit began or was last committed: the editor is dirty
     /// only when it differs from this, so a change an agent or peer made meanwhile is not
@@ -216,26 +204,13 @@ pub struct Outliner {
     pub(crate) backups: crate::backups::Backups,
     pub(crate) editor: Entity<TextareaState>,
 
-    /// The field a drawing's text boxes are typed in.
-    pub(crate) text_box: crate::drawing::TextField,
     /// The toolbar over the edited block's selection.
     pub(crate) format_bar: Entity<crate::format::FormatBar>,
 
-    /// The code box fence blocks are edited in, and the fence it holds while one is edited.
-    pub(crate) code: Entity<gpui_kit::component::input::EditorState>,
-    /// The code box for every fence but queries, and the one for queries, with the query highlighter;
-    /// `code` is whichever the edited fence uses.
-    pub(crate) plain_code: Entity<gpui_kit::component::input::EditorState>,
-    pub(crate) query_code: Entity<gpui_kit::component::input::EditorState>,
-    pub(crate) coding: Option<crate::code::Coding>,
-    /// Query blocks' answers, the edited query's completion list, and the table cell being edited.
+    /// The code box fence blocks are edited in.
+    pub(crate) code_box: crate::code::CodeBox,
+    /// Query blocks' answers, and the edited query's and table cell's state.
     pub(crate) queries: crate::query::Queries,
-    pub(crate) query_suggest: Option<crate::query::Suggest>,
-    pub(crate) query_cell: Entity<InputState>,
-    pub(crate) query_cell_edit: Option<crate::query::CellEdit>,
-    pub(crate) code_language: Entity<InputState>,
-    /// Holds the code box, so focus inside it, its toolbar's menus included, keeps it editing.
-    pub(crate) code_box: FocusHandle,
     /// The search palette, opened with Ctrl+K.
     pub(crate) search: crate::search::Search,
     /// The find and replace bar, opened with Ctrl+F.
@@ -266,12 +241,7 @@ pub struct Outliner {
     pub(crate) pairing: bool,
     // The agent paired last and its token, shown in Agent Edits until the app closes.
     pub(crate) agent_token: Option<(String, String)>,
-    pub(crate) linked_open: bool,
-    pub(crate) unlinked_open: bool,
-    pub(crate) tagged_open: bool,
-    pub(crate) child_pages_open: bool,
-    // Pages whose child pages All Pages shows; the others are folded.
-    pub(crate) expanded_pages: std::collections::HashSet<NodeId>,
+    pub(crate) sections: crate::page::Sections,
     pub(crate) graph_menu: bool,
     pub(crate) graph_board: crate::graph_view::GraphBoard,
     pub(crate) derived: Derived,
@@ -286,17 +256,14 @@ pub struct Outliner {
     pub(crate) peers: crate::peers::Peers,
     /// The one redraw scheduled for when outside edits' flashes and cursors fade.
     pub(crate) outside_redraw: Option<Task<()>>,
-    /// Drawn D2 diagrams, and the source the edited D2 block's preview shows, which follows the
-    /// editor once typing pauses.
+    /// Drawn D2 diagrams, and the preview of the edited one.
     pub(crate) diagrams: Diagrams,
+    pub(crate) diagram_preview: crate::fenced::DiagramPreview,
     /// Typst snippets typeset in sandboxed workers.
     pub(crate) snippets: crate::snippet::Snippets,
 
     /// The Typst files blocks and exports are typeset with.
     pub(crate) typst: crate::typst_folder::TypstFolder,
-    pub(crate) preview: Option<String>,
-    pub(crate) preview_task: Option<Task<()>>,
-    pub(crate) last_preview: RefCell<Option<Shown>>,
 
     /// The attachments of each block as last laid out, by the embed it is shown in and the block,
     /// and the pixel size of each attached image, read once per blob.
@@ -304,25 +271,18 @@ pub struct Outliner {
     /// Audio playback belongs to the window across page changes.
     pub(crate) media: Entity<crate::media::MediaPlayer>,
 
-    /// The slash-command palette, when open, the slash Escape closed it at, and its commands.
-    pub(crate) slash: Option<crate::slash::Slash>,
-    pub(crate) slash_dismissed: Option<usize>,
-    /// The link or tag completion list, when open, and the marker Escape closed it at.
-    pub(crate) completion: Option<crate::complete::Completion>,
-    pub(crate) completion_dismissed: Option<usize>,
+    /// The slash-command palette, and the link and tag completion list.
+    pub(crate) slash: crate::slash::SlashPalette,
+    pub(crate) completion: crate::complete::CompletionList,
 
     /// The editor's text length when it last changed, to tell typing from deleting.
     pub(crate) typed_len: usize,
-    pub(crate) commands: crate::slash::Commands,
-    /// The commands with the graph's templates, read as the palette opened.
-    pub(crate) slash_commands: crate::slash::Commands,
 
-    /// Drawings at rest, outlined, and the drawing open for drawing.
-    pub(crate) inks: crate::drawing::Inks,
+    /// Drawings at rest, and the one open for drawing.
+    pub(crate) drawing: crate::drawing::Drawings,
 
     /// Highlighted code blocks at rest.
     pub(crate) highlights: crate::syntax::Highlights,
-    pub(crate) sketch: Option<crate::drawing::Sketch>,
 
     /// The diagram shown over the whole window, when one is.
     pub(crate) diagram_board: Option<crate::fenced::DiagramBoard>,
@@ -416,19 +376,16 @@ impl Outliner {
     ) -> Self {
         let editor = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 400).submit_on_enter(true));
         let format_bar = cx.new(|cx| crate::format::FormatBar::new(editor.clone(), cx));
-        let text_box = Self::text_box_field(window, cx);
-        let code = Self::code_editor(window, cx);
-        let query_code = Self::query_code_editor(window, cx);
-        let query_cell = Self::query_cell_field(window, cx);
-        let code_language = Self::language_field(window, cx);
+        let drawing = crate::drawing::Drawings::new(window, cx);
+        let code_box = crate::code::CodeBox::new(window, cx);
+        let queries = crate::query::Queries::new(window, cx);
         let search = crate::search::Search::new(window, cx);
         let find = crate::find::FindBar::new(window, cx);
         let palette_state = crate::palette::Palette::new(window, cx);
         let title_input = cx.new(|cx| InputState::new(window, cx).placeholder("Page title"));
-        let add_name = cx.new(|cx| InputState::new(window, cx).placeholder("Graph name"));
-        let graph_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter graphs by name"));
-        let template_name = cx.new(|cx| InputState::new(window, cx).placeholder("Template name"));
-        let delete_confirm = cx.new(|cx| InputState::new(window, cx).placeholder("Graph name"));
+        let graph_form = crate::add_graph::GraphForm::new(window, cx);
+        let graphs = crate::graphs::GraphsView::new(window, cx);
+        let template_form = crate::templates::TemplateForm::new(window, cx);
         let settings_state = cx.new(|cx| gpui_kit::component::setting::SettingsState::new(window, cx));
         let share = crate::share::ShareForm::default();
         let export = crate::export::ExportForm::new(window, cx);
@@ -452,11 +409,11 @@ impl Outliner {
             cx.new(|cx| InputState::new(window, cx).placeholder("Filter: #project, priority: high, deadline <= today+7d, words"));
         let mut subscriptions = vec![
             cx.subscribe_in(&editor, window, Self::on_editor),
-            cx.subscribe_in(&text_box.state, window, Self::on_text_box),
-            cx.subscribe_in(&code, window, Self::on_code),
-            cx.subscribe_in(&query_code, window, Self::on_code),
-            cx.subscribe_in(&query_cell, window, Self::on_query_cell),
-            cx.subscribe_in(&code_language, window, Self::on_code_language),
+            cx.subscribe_in(&drawing.text_box.state, window, Self::on_text_box),
+            cx.subscribe_in(&code_box.plain, window, Self::on_code),
+            cx.subscribe_in(&code_box.query, window, Self::on_code),
+            cx.subscribe_in(&queries.cell, window, Self::on_query_cell),
+            cx.subscribe_in(&code_box.language, window, Self::on_code_language),
             cx.subscribe_in(&search.input, window, Self::on_search),
             cx.subscribe_in(&find.query, window, Self::on_find),
             cx.subscribe_in(&palette_state.input, window, Self::on_palette),
@@ -465,7 +422,7 @@ impl Outliner {
             cx.subscribe_in(&page_list.filter, window, |_, _, _: &InputEvent, _, cx| cx.notify()),
             cx.subscribe_in(&graph_board.filter, window, |this, _, _: &InputEvent, _, cx| this.on_graph_filter(cx)),
             cx.subscribe_in(&task_filter, window, |_, _, _: &InputEvent, _, cx| cx.notify()),
-            cx.subscribe_in(&graph_filter, window, |_, _, _: &InputEvent, _, cx| cx.notify()),
+            cx.subscribe_in(&graphs.filter, window, |_, _, _: &InputEvent, _, cx| cx.notify()),
             cx.subscribe_in(&server.filter, window, |_, _, _: &InputEvent, _, cx| cx.notify()),
             cx.subscribe_in(&export.search, window, Self::on_export_search),
             cx.observe_window_appearance(window, |this, window, cx| {
@@ -512,15 +469,11 @@ impl Outliner {
             registry,
             secrets,
             busy: crate::switching::Busy::default(),
-            add_mode: crate::add_graph::AddMode::Create,
-            add_name,
-            graph_filter,
-            template_name,
-            template_target: None,
+            graph_form,
+            graphs,
+            template_form,
             file_details: None,
             pressed_file: None,
-            add_location: PathBuf::new(),
-            add_error: None,
             server,
             sign_in,
             account,
@@ -528,8 +481,6 @@ impl Outliner {
             server_settings,
             security,
             lock,
-            delete_confirm,
-            removal: crate::graphs::Removal::default(),
             share,
             export,
             config_dir,
@@ -559,26 +510,16 @@ impl Outliner {
             adding: Vec::new(),
             backups: crate::backups::Backups::default(),
             editor,
-            text_box,
             format_bar,
-            plain_code: code.clone(),
-            code,
-            query_code,
-            coding: None,
-            queries: crate::query::Queries::default(),
-            query_suggest: None,
-            query_cell,
-            query_cell_edit: None,
-            code_language,
-            code_box: cx.focus_handle(),
+            code_box,
+            queries,
             search,
             find,
             palette_state,
             stream: crate::stream::Stream::default(),
             link_preview: None,
-            call_docs: None,
+            calls: crate::calls::Calls::default(),
             spelling: crate::spelling::SpellState::default(),
-            marked_calls: RefCell::default(),
             renaming: None,
             title_input,
             page_form,
@@ -593,11 +534,7 @@ impl Outliner {
             right: Vec::new(),
             pairing: false,
             agent_token: None,
-            linked_open: true,
-            tagged_open: true,
-            unlinked_open: false,
-            child_pages_open: true,
-            expanded_pages: std::collections::HashSet::new(),
+            sections: crate::page::Sections::default(),
             graph_menu: false,
             graph_board,
             derived: Derived::default(),
@@ -607,21 +544,14 @@ impl Outliner {
             ),
             snippets: crate::snippet::Snippets::new(std::env::current_exe().unwrap_or_default()),
             typst: crate::typst_folder::TypstFolder::default(),
-            preview: None,
-            preview_task: None,
-            last_preview: RefCell::default(),
+            diagram_preview: crate::fenced::DiagramPreview::default(),
             attachments: crate::files::Attachments::default(),
             media,
-            slash: None,
-            slash_dismissed: None,
-            completion: None,
-            completion_dismissed: None,
+            slash: crate::slash::SlashPalette::default(),
+            completion: crate::complete::CompletionList::default(),
             typed_len: 0,
-            commands: crate::slash::Commands::default(),
-            slash_commands: crate::slash::Commands::default(),
-            inks: crate::drawing::Inks::default(),
+            drawing,
             highlights: crate::syntax::Highlights::default(),
-            sketch: None,
             diagram_board: None,
             image_board: None,
             reading: Default::default(),
@@ -1087,7 +1017,7 @@ impl Outliner {
             }
             // Focus Moving Into the Code Box Keeps the Block Edited.
             // A Failed Commit Keeps the Edit Open, So the Typed Text Is Not Lost.
-            InputEvent::Blur if self.coding.is_none() && !self.palette_state.open => {
+            InputEvent::Blur if self.code_box.open.is_none() && !self.palette_state.open => {
                 if self.commit_text(window, cx) {
                     self.stop_editing();
                 }
@@ -1603,7 +1533,7 @@ impl Outliner {
             return cx.notify();
         }
         self.store_typing(cx);
-        self.sketch = None;
+        self.drawing.sketch = None;
         self.selection = None;
         if self.editing != Some(block) {
             self.commit_text(window, cx);
@@ -1646,12 +1576,12 @@ impl Outliner {
             editor.set_selected_range(offset..offset, cx);
         });
         // The New Value Has No Marks Yet, Even When It Reads the Same as the Last.
-        self.marked_calls.borrow_mut().clear();
+        self.calls.marked.borrow_mut().clear();
         self.editor_changed(cx);
         // A Fence Is Edited in the Code Box; Focus Follows Once the Mouse Event Settles and the
         // Editor Is Rendered in the Block's Place.
         if self.start_coding(&content, offset, window, cx) {
-            let code = self.code.clone();
+            let code = self.code_box.editor.clone();
             window.defer(cx, move |window, cx| code.update(cx, |code, cx| code.focus(window, cx)));
         } else {
             let editor = self.editor.clone();
@@ -1667,17 +1597,13 @@ impl Outliner {
         self.editing_from.clear();
         self.editing_start.clear();
         self.autosave = None;
-        self.coding = None;
-        self.query_suggest = None;
-        self.preview = None;
-        self.preview_task = None;
-        self.last_preview.replace(None);
-        self.slash = None;
-        self.slash_dismissed = None;
-        self.completion = None;
-        self.completion_dismissed = None;
-        self.call_docs = None;
-        self.marked_calls.borrow_mut().clear();
+        self.code_box.open = None;
+        self.queries.suggest = None;
+        self.diagram_preview = crate::fenced::DiagramPreview::default();
+        self.slash.open = None;
+        self.slash.dismissed = None;
+        self.completion = crate::complete::CompletionList::default();
+        self.calls = crate::calls::Calls::default();
     }
 
     /// Enter in a fence edited as text: a fence that is only its opening line, as typed, becomes an
@@ -1763,7 +1689,7 @@ impl Outliner {
         self.notice = None;
         self.stop_editing();
         self.store_typing(cx);
-        self.sketch = None;
+        self.drawing.sketch = None;
         self.selection = None;
         if let Route::Page(page) = route {
             let title = self.workspace.read(|graph| graph.node(page).map(|_| graph.page_title(page)));
@@ -1772,7 +1698,7 @@ impl Outliner {
                 self.save_settings();
             }
             if self.route != route {
-                self.unlinked_open = false;
+                self.sections.unlinked = false;
                 self.collapse_on_open(page);
             }
             // A Page Something Tags, Such as One Made by Following a Tag, Is a Tag.
@@ -2150,7 +2076,7 @@ impl Render for Outliner {
         self.snippets.set_view(window.scale_factor(), theme::zoom(cx));
         self.snippets.release(window);
         self.sync_fullscreen(window);
-        self.inks.release(window);
+        self.drawing.inks.release(window);
         self.selected_now = self.selected().into_iter().collect();
         // A Drag Let Go Outside Any Block Leaves No Line Behind.
         if self.drop_target.is_some() && !cx.has_active_drag() {
@@ -2509,7 +2435,7 @@ pub(crate) mod tests {
             assert!(this.registry.get("Job").unwrap().path.ends_with("Work/graph.db"), "the open graph keeps its folder");
 
             assert!(!this.rename_graph("Job", "personal", cx), "names stay unique");
-            assert!(this.add_error.is_some());
+            assert!(this.graph_form.error.is_some());
         });
     }
 
@@ -2676,9 +2602,9 @@ pub(crate) mod tests {
         act(window, cx, |window, cx| window.dispatch_action(Box::new(crate::menu::NewGraph), cx));
         act(window, cx, |window, cx| {
             outliner.update(cx, |this, cx| {
-                assert_eq!(this.add_location, data.path().join("graphs"), "new graphs default to the data folder");
-                this.add_location = data.path().join("elsewhere");
-                this.add_name.update(cx, |input, cx| input.set_value("Research", window, cx));
+                assert_eq!(this.graph_form.location, data.path().join("graphs"), "new graphs default to the data folder");
+                this.graph_form.location = data.path().join("elsewhere");
+                this.graph_form.name.update(cx, |input, cx| input.set_value("Research", window, cx));
                 this.create_from_dialog(window, cx);
             })
         });
@@ -2693,7 +2619,7 @@ pub(crate) mod tests {
         outliner.update(cx, |this, cx| this.forget_graph("Research", cx));
         act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.add_existing(created.parent().unwrap().to_owned(), window, cx)));
         outliner.read_with(cx, |this, _| {
-            assert_eq!(this.graph_name, "Research", "a graph folder opens its graph.db: {:?}", this.add_error);
+            assert_eq!(this.graph_name, "Research", "a graph folder opens its graph.db: {:?}", this.graph_form.error);
             assert_eq!(crate::graphs::count(1, "graph", "graphs"), "1 graph");
         });
     }
@@ -2713,7 +2639,7 @@ pub(crate) mod tests {
         })
         .unwrap();
         act(window, cx, |window, cx| {
-            outliner.update(cx, |this, cx| this.graph_filter.update(cx, |input, cx| input.set_value("graph 49", window, cx)));
+            outliner.update(cx, |this, cx| this.graphs.filter.update(cx, |input, cx| input.set_value("graph 49", window, cx)));
         });
         outliner.read_with(cx, |this, cx| {
             let shown: Vec<String> = this.shown_graphs(cx).into_iter().map(|(_, graph)| graph.name).collect();
@@ -3134,11 +3060,11 @@ pub(crate) mod tests {
         act(window, cx, |window, cx| window.input("/make-tem", cx));
         act(window, cx, |window, cx| window.press("enter", cx));
         outliner.read_with(cx, |this, cx| {
-            assert_eq!(this.template_target, Some(template));
-            assert_eq!(this.template_name.read(cx).value().as_ref(), "");
+            assert_eq!(this.template_form.target, Some(template));
+            assert_eq!(this.template_form.name.read(cx).value().as_ref(), "");
         });
         act(window, cx, |window, cx| {
-            let input = outliner.read(cx).template_name.clone();
+            let input = outliner.read(cx).template_form.name.clone();
             input.update(cx, |input, cx| input.set_value("Meeting", window, cx));
         });
         act(window, cx, |window, cx| window.press("enter", cx));
@@ -3189,12 +3115,12 @@ pub(crate) mod tests {
         act(window, cx, |window, cx| window.click(("block", key(first)), cx));
         act(window, cx, |window, cx| window.input("read [[ody", cx));
         outliner.read_with(cx, |this, _| {
-            let open = this.completion.as_ref().expect("[[ opens the list");
+            let open = this.completion.open.as_ref().expect("[[ opens the list");
             assert_eq!(open.items[0].title(), "Odyssey");
         });
         act(window, cx, |window, cx| window.press("enter", cx));
         outliner.read_with(cx, |this, cx| {
-            assert!(this.completion.is_none());
+            assert!(this.completion.open.is_none());
             assert_eq!(this.editing, Some(first), "Enter picks the title rather than splitting the block");
             assert_eq!(this.editor.read(cx).value().as_ref(), "read [[Odyssey]]");
         });
@@ -3205,7 +3131,7 @@ pub(crate) mod tests {
         outliner.read_with(cx, |this, cx| assert_eq!(this.editor.read(cx).value().as_ref(), "read [[Odyssey]] #tag(\"Big Project\")"));
         act(window, cx, |window, cx| window.input(" #od", cx));
         outliner.read_with(cx, |this, _| {
-            let open = this.completion.as_ref().expect("a tag nothing uses yet is offered as new");
+            let open = this.completion.open.as_ref().expect("a tag nothing uses yet is offered as new");
             assert!(
                 matches!(open.items.as_slice(), [crate::complete::Item::New(title)] if title == "od"),
                 "# lists tags in use, not pages such as Odyssey: {:?}",
@@ -3214,7 +3140,7 @@ pub(crate) mod tests {
         });
         act(window, cx, |window, cx| window.press("escape", cx));
         outliner.read_with(cx, |this, cx| {
-            assert!(this.completion.is_none());
+            assert!(this.completion.open.is_none());
             assert_eq!(this.editing, Some(first), "Escape closes the list before it stops editing");
             assert_eq!(this.editor.read(cx).value().as_ref(), "read [[Odyssey]] #tag(\"Big Project\") #od");
         });
@@ -3226,7 +3152,7 @@ pub(crate) mod tests {
         });
         act(window, cx, |window, cx| window.input("Anoth", cx));
         outliner.read_with(cx, |this, _| {
-            let open = this.completion.as_ref().expect("a title nothing has still opens the list");
+            let open = this.completion.open.as_ref().expect("a title nothing has still opens the list");
             assert!(matches!(open.items.as_slice(), [crate::complete::Item::New(title)] if title == "Anoth"));
         });
         act(window, cx, |window, cx| window.press("enter", cx));
@@ -3681,13 +3607,13 @@ pub(crate) mod tests {
         cx.executor().advance_clock(std::time::Duration::from_millis(400));
         cx.run_until_parked();
         outliner.read_with(cx, |this, _| {
-            let docs = this.call_docs.as_ref().expect("resting on the name opens its card");
+            let docs = this.calls.docs.as_ref().expect("resting on the name opens its card");
             assert!(docs.shown);
             assert_eq!(docs.docs.signature(), "quote(body: content) -> content");
         });
         outliner.update(cx, |this, cx| assert!(this.render_call_docs(px(800.), cx).is_some(), "the card is drawn"));
         act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.hover_call(gpui_kit::point(px(5.), px(5.)), window, cx)));
-        outliner.read_with(cx, |this, _| assert!(this.call_docs.is_none(), "leaving the name closes it"));
+        outliner.read_with(cx, |this, _| assert!(this.calls.docs.is_none(), "leaving the name closes it"));
     }
 
     #[gpui_kit::test]
@@ -3908,19 +3834,19 @@ pub(crate) mod tests {
 
         // `/` Opens the Palette, Letters Filter It, Escape Keeps the Slash as Text
         act(window, cx, |window, cx| window.input("/", cx));
-        outliner.read_with(cx, |this, _| assert!(this.slash.is_some(), "a slash at the start opens the palette"));
+        outliner.read_with(cx, |this, _| assert!(this.slash.open.is_some(), "a slash at the start opens the palette"));
         act(window, cx, |window, cx| window.input("zzz", cx));
-        outliner.read_with(cx, |this, _| assert!(this.slash.is_none(), "a filter that finds nothing closes it"));
+        outliner.read_with(cx, |this, _| assert!(this.slash.open.is_none(), "a filter that finds nothing closes it"));
         act(window, cx, |window, cx| {
             for _ in 0..4 {
                 window.press("backspace", cx);
             }
         });
         act(window, cx, |window, cx| window.input("/d2", cx));
-        outliner.read_with(cx, |this, _| assert_eq!(this.slash.as_ref().map(|slash| slash.query.as_str()), Some("d2")));
+        outliner.read_with(cx, |this, _| assert_eq!(this.slash.open.as_ref().map(|slash| slash.query.as_str()), Some("d2")));
         act(window, cx, |window, cx| window.press("escape", cx));
         outliner.read_with(cx, |this, cx| {
-            assert!(this.slash.is_none());
+            assert!(this.slash.open.is_none());
             assert_eq!(this.editing, Some(first), "escape closes the palette before it stops editing");
             assert_eq!(this.editor.read(cx).value().as_ref(), "/d2");
         });
@@ -3939,13 +3865,13 @@ pub(crate) mod tests {
         outliner.read_with(cx, |this, cx| {
             assert_eq!(this.editing, Some(first), "ctrl+enter stays in the fence");
             assert_eq!(this.editor.read(cx).value().as_ref(), "```d2\na -> b\nb -> c\n```");
-            assert!(this.preview.is_some(), "a D2 block previews its diagram while edited");
+            assert!(this.diagram_preview.source.is_some(), "a D2 block previews its diagram while edited");
         });
         act(window, cx, |window, cx| window.press("escape", cx));
         outliner.read_with(cx, |this, _| {
             let content = this.workspace.read(|graph| graph.node(first).unwrap().content.clone());
             assert_eq!(content, "```d2\na -> b\nb -> c\n```");
-            assert!(this.preview.is_none());
+            assert!(this.diagram_preview.source.is_none());
         });
         // The Diagram Block Draws Without Waiting: a Placeholder or Its Error Shows First.
         cx.run_until_parked();
@@ -3962,7 +3888,7 @@ pub(crate) mod tests {
             let outliner = outliner.clone();
             move |window, cx| outliner.update(cx, |this, cx| this.edit(first, super::Caret::End, window, cx))
         });
-        outliner.read_with(cx, |this, _| assert!(this.coding.is_some(), "fences are edited in the code box"));
+        outliner.read_with(cx, |this, _| assert!(this.code_box.open.is_some(), "fences are edited in the code box"));
         act(window, cx, |window, cx| window.press("enter", cx));
         act(window, cx, |window, cx| window.input("c -> d", cx));
         assert_eq!(next_block(&outliner, cx), blocks_before, "no block is added below the diagram");
@@ -4022,7 +3948,7 @@ pub(crate) mod tests {
         assert_eq!((picture.x + 50., picture.y + 25.), (drawing.width / 2., drawing.height / 2.));
         outliner.read_with(cx, |this, _| {
             assert!(this.workspace.blobs().has(&picture.hash).unwrap());
-            let sketch = this.sketch.as_ref().unwrap();
+            let sketch = this.drawing.sketch.as_ref().unwrap();
             assert_eq!((sketch.selected, sketch.brush), (Some(0), crate::drawing::Brush::Select));
         });
 
@@ -4051,11 +3977,11 @@ pub(crate) mod tests {
 
         // A Stroke Over the Picture Is Selected by a Click on It, and Page Down, Home, End and Page Up Restack It
         outliner.update(cx, |this, cx| {
-            this.sketch.as_mut().unwrap().brush = crate::drawing::Brush::Pen;
+            this.drawing.sketch.as_mut().unwrap().brush = crate::drawing::Brush::Pen;
             this.sketch_press(at(resized.x - 20., resized.y + 30.), cx);
             this.sketch_drag(at(resized.x + 60., resized.y + 30.), px(0.), false, cx);
             this.sketch_release(cx);
-            this.sketch.as_mut().unwrap().brush = crate::drawing::Brush::Select;
+            this.drawing.sketch.as_mut().unwrap().brush = crate::drawing::Brush::Select;
             this.sketch_press(at(resized.x - 20., resized.y + 30.), cx);
             this.sketch_release(cx);
         });
@@ -4063,10 +3989,10 @@ pub(crate) mod tests {
             drawn(outliner, cx).items.iter().map(|item| matches!(item, kastalia_ink::Item::Picture(_))).collect::<Vec<_>>()
         };
         assert_eq!(order(&outliner, cx), [true, false], "a new stroke goes on top");
-        outliner.read_with(cx, |this, _| assert_eq!(this.sketch.as_ref().unwrap().selected, Some(1), "the click picks the stroke"));
+        outliner.read_with(cx, |this, _| assert_eq!(this.drawing.sketch.as_ref().unwrap().selected, Some(1), "the click picks the stroke"));
         act(window, cx, |window, cx| window.press("pagedown", cx));
         assert_eq!(order(&outliner, cx), [false, true], "Page Down sends the stroke under the picture it overlaps");
-        outliner.read_with(cx, |this, _| assert_eq!(this.sketch.as_ref().unwrap().selected, Some(0), "the selection follows it"));
+        outliner.read_with(cx, |this, _| assert_eq!(this.drawing.sketch.as_ref().unwrap().selected, Some(0), "the selection follows it"));
         act(window, cx, |window, cx| window.press("home", cx));
         assert_eq!(order(&outliner, cx), [true, false]);
         act(window, cx, |window, cx| window.press("end", cx));
@@ -4079,7 +4005,7 @@ pub(crate) mod tests {
         // A Right-Click Selects What It Is On, and the Menu's Items Restack It
         outliner.update(cx, |this, cx| {
             this.sketch_select_at(at(resized.x + 150., resized.y + 80.), cx);
-            assert_eq!(this.sketch.as_ref().unwrap().selected, Some(1), "the picture is on top here");
+            assert_eq!(this.drawing.sketch.as_ref().unwrap().selected, Some(1), "the picture is on top here");
             this.arrange_selected(kastalia_ink::Arrange::Back, cx);
         });
         assert_eq!(order(&outliner, cx), [true, false]);
@@ -4092,7 +4018,7 @@ pub(crate) mod tests {
         // Enter Closes the Drawing and Edits a New Block Below It
         act(window, cx, |window, cx| window.press("enter", cx));
         outliner.read_with(cx, |this, _| {
-            assert!(this.sketch.is_none(), "enter closes the drawing");
+            assert!(this.drawing.sketch.is_none(), "enter closes the drawing");
             let next = this
                 .workspace
                 .read(|graph| graph.position(first).and_then(|(parent, index)| graph.node(parent)?.children.get(index + 1).copied()));
@@ -4178,7 +4104,7 @@ pub(crate) mod tests {
         act(window, cx, |window, cx| window.input("fn main() {}", cx));
         outliner.read_with(cx, |this, cx| {
             assert_eq!(this.editing, Some(first));
-            assert!(this.coding.is_some(), "the fence is edited in the code box");
+            assert!(this.code_box.open.is_some(), "the fence is edited in the code box");
             assert_eq!(this.editor.read(cx).value().as_ref(), "```rust\nfn main() {}\n```");
         });
         act(window, cx, |window, cx| window.press("enter", cx));
@@ -4207,7 +4133,7 @@ pub(crate) mod tests {
         assert_eq!(content(&outliner, cx), Drawing::new().fence());
         outliner.read_with(cx, |this, _| {
             assert_eq!(this.editing, None, "the text editor closes");
-            assert_eq!(this.sketch.as_ref().map(|sketch| sketch.block), Some(first));
+            assert_eq!(this.drawing.sketch.as_ref().map(|sketch| sketch.block), Some(first));
         });
 
         // A Press, Drags and a Release Store One Stroke
@@ -4226,22 +4152,22 @@ pub(crate) mod tests {
 
         // The Eraser Removes It as One More Edit, and Undo Brings It Back Into the Open Drawing
         outliner.update(cx, |this, cx| {
-            this.sketch.as_mut().unwrap().brush = crate::drawing::Brush::Eraser;
+            this.drawing.sketch.as_mut().unwrap().brush = crate::drawing::Brush::Eraser;
             this.sketch_press(at(60., 30.), cx);
             this.sketch_release(cx);
         });
         assert_eq!(content(&outliner, cx), Drawing::new().fence());
         act(window, cx, |window, cx| window.dispatch_action(Box::new(super::UndoEdit), cx));
         assert_eq!(Drawing::parse(kastalia_domain::markup::fence(&content(&outliner, cx)).unwrap().body).strokes().count(), 1);
-        outliner.read_with(cx, |this, _| assert!(this.sketch.is_some(), "undo keeps the drawing open"));
+        outliner.read_with(cx, |this, _| assert!(this.drawing.sketch.is_some(), "undo keeps the drawing open"));
 
         // Expand Opens the Whiteboard, Where a Stroke Past the Canvas Grows It and the View Keeps Still
         outliner.update(cx, |this, cx| this.expand_sketch(cx));
         cx.run_until_parked();
-        let view = outliner.read_with(cx, |this, _| this.sketch.as_ref().unwrap().board.as_ref().unwrap().get());
+        let view = outliner.read_with(cx, |this, _| this.drawing.sketch.as_ref().unwrap().board.as_ref().unwrap().get());
         assert!(view.fitted, "the first paint fits the canvas to the board");
         outliner.update(cx, |this, cx| {
-            this.sketch.as_mut().unwrap().brush = crate::drawing::Brush::Pen;
+            this.drawing.sketch.as_mut().unwrap().brush = crate::drawing::Brush::Pen;
             this.sketch_press(at(-30., 50.), cx);
             this.sketch_drag(at(Drawing::new().width + 200., 60.), px(0.), false, cx);
             this.sketch_release(cx);
@@ -4250,17 +4176,17 @@ pub(crate) mod tests {
         assert_eq!(grown.strokes().count(), 2);
         assert!(grown.width > Drawing::new().width + 200., "the canvas grows to hold the stroke");
         assert!(grown.strokes().flat_map(|stroke| &stroke.points).all(|point| point.x > 0.));
-        let moved = outliner.read_with(cx, |this, _| this.sketch.as_ref().unwrap().board.as_ref().unwrap().get());
+        let moved = outliner.read_with(cx, |this, _| this.drawing.sketch.as_ref().unwrap().board.as_ref().unwrap().get());
         assert!(moved.offset.0 < view.offset.0, "the view follows the strokes it shifted");
         outliner.update(cx, |this, cx| this.zoom_board(Some(2.), cx));
-        let zoomed = outliner.read_with(cx, |this, _| this.sketch.as_ref().unwrap().board.as_ref().unwrap().get());
+        let zoomed = outliner.read_with(cx, |this, _| this.drawing.sketch.as_ref().unwrap().board.as_ref().unwrap().get());
         assert!((zoomed.zoom - moved.zoom * 2.).abs() < 1e-3);
 
         // Escape Closes the Whiteboard First, Then the Drawing; Copy Puts an Image on the Clipboard
         act(window, cx, |window, cx| window.press("escape", cx));
-        outliner.read_with(cx, |this, _| assert!(this.sketch.as_ref().is_some_and(|sketch| sketch.board.is_none())));
+        outliner.read_with(cx, |this, _| assert!(this.drawing.sketch.as_ref().is_some_and(|sketch| sketch.board.is_none())));
         act(window, cx, |window, cx| window.press("escape", cx));
-        outliner.read_with(cx, |this, _| assert!(this.sketch.is_none()));
+        outliner.read_with(cx, |this, _| assert!(this.drawing.sketch.is_none()));
         let body = kastalia_domain::markup::fence(&content(&outliner, cx)).unwrap().body.to_owned();
         outliner.update(cx, |this, cx| this.copy_drawing(&body, cx));
         cx.run_until_parked();
@@ -4438,13 +4364,13 @@ pub(crate) mod tests {
         act(window, cx, |window, cx| window.press("enter", cx));
         act(window, cx, |window, cx| window.input("let x = 1;", cx));
         outliner.read_with(cx, |this, cx| {
-            assert!(this.coding.is_some());
+            assert!(this.code_box.open.is_some());
             assert_eq!(this.editor.read(cx).value().as_ref(), "```\nlet x = 1;\n```");
         });
         act(window, cx, {
             let outliner = outliner.clone();
             move |window, cx| {
-                let field = outliner.read(cx).code_language.clone();
+                let field = outliner.read(cx).code_box.language.clone();
                 field.update(cx, |field, cx| field.focus(window, cx));
             }
         });
@@ -5158,7 +5084,7 @@ pub(crate) mod tests {
         let drag = |brush: Brush, from: (f32, f32), to: (f32, f32), even: bool, cx: &mut TestAppContext| {
             let at = |(x, y): (f32, f32)| Point { x, y, pressure: 0.5 };
             outliner.update(cx, |this, cx| {
-                this.sketch.as_mut().unwrap().brush = brush;
+                this.drawing.sketch.as_mut().unwrap().brush = brush;
                 this.sketch_press(at(from), cx);
                 this.sketch_drag(at(to), px(0.), even, cx);
                 this.sketch_release(cx);
@@ -5191,13 +5117,13 @@ pub(crate) mod tests {
 
         // The Select Tool Picks a Shape by Its Line; Its Handle Resizes It and a Colour Colours It.
         drag(Brush::Select, (70., 20.), (70., 20.), false, cx);
-        outliner.read_with(cx, |this, _| assert_eq!(this.sketch.as_ref().unwrap().selected, Some(0)));
+        outliner.read_with(cx, |this, _| assert_eq!(this.drawing.sketch.as_ref().unwrap().selected, Some(0)));
         drag(Brush::Select, (120., 80.), (140., 100.), false, cx);
         let (left, top, right, bottom) = corners(&items(cx)[0]);
         assert_eq!((left, top, right, bottom), (20., 20., 140., 100.));
         outliner.update(cx, |this, cx| this.choose_colour(Colour::Blue, cx));
         assert_eq!(shape(&items(cx)[0]).colour, Colour::Blue);
-        outliner.read_with(cx, |this, _| assert_eq!(this.sketch.as_ref().unwrap().brush, Brush::Select));
+        outliner.read_with(cx, |this, _| assert_eq!(this.drawing.sketch.as_ref().unwrap().brush, Brush::Select));
     }
 
     #[gpui_kit::test]
@@ -5212,7 +5138,7 @@ pub(crate) mod tests {
         });
         act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.open(page, window, cx)));
         act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.start_sketch(block, window, cx)));
-        outliner.update(cx, |this, _| this.sketch.as_mut().unwrap().brush = Brush::Shape(ShapeKind::Arrow));
+        outliner.update(cx, |this, _| this.drawing.sketch.as_mut().unwrap().brush = Brush::Shape(ShapeKind::Arrow));
         let shapes = |cx: &mut TestAppContext| -> Vec<Shape> {
             let content = outliner.read_with(cx, |this, _| this.workspace.read(|graph| graph.node(block).unwrap().content.clone()));
             let drawing = Drawing::parse(kastalia_domain::markup::fence(&content).unwrap().body);
@@ -5245,7 +5171,7 @@ pub(crate) mod tests {
         assert_eq!((stored[0].from, stored[0].to), ((20., 200.), (380., 60.)));
         assert_eq!(stored[0].through, [(120., 40.), (220., 200.)]);
         assert!(!placing(cx));
-        outliner.read_with(cx, |this, _| assert!(this.sketch.is_some(), "Enter ends the arrow, not the drawing"));
+        outliner.read_with(cx, |this, _| assert!(this.drawing.sketch.is_some(), "Enter ends the arrow, not the drawing"));
         act(window, cx, |window, cx| window.dispatch_action(Box::new(super::UndoEdit), cx));
         assert!(shapes(cx).is_empty(), "the arrow is one undo step");
 
@@ -5266,7 +5192,7 @@ pub(crate) mod tests {
         click(60., 60., 1, cx);
         press("escape", cx);
         assert_eq!((shapes(cx).len(), placing(cx)), (1, false));
-        outliner.read_with(cx, |this, _| assert!(this.sketch.is_some()));
+        outliner.read_with(cx, |this, _| assert!(this.drawing.sketch.is_some()));
         click(20., 20., 1, cx);
         press("backspace", cx);
         assert!(!placing(cx), "without its first point there is no arrow");
@@ -5308,7 +5234,7 @@ pub(crate) mod tests {
         };
 
         // The Text Tool Opens a Field Where It Is Clicked; Nothing Is Stored Until It Ends.
-        outliner.update(cx, |this, _| this.sketch.as_mut().unwrap().brush = Brush::Text);
+        outliner.update(cx, |this, _| this.drawing.sketch.as_mut().unwrap().brush = Brush::Text);
         press(40., 60., 1, cx);
         act(window, cx, |window, cx| window.input("Spring \"here\"", cx));
         assert!(texts(cx).is_empty());
@@ -5317,7 +5243,7 @@ pub(crate) mod tests {
         assert_eq!(stored.len(), 1);
         assert_eq!((stored[0].text.as_str(), stored[0].x), ("Spring \"here\"", 40.));
         outliner.read_with(cx, |this, _| {
-            let sketch = this.sketch.as_ref().expect("Escape ends the typing, not the drawing");
+            let sketch = this.drawing.sketch.as_ref().expect("Escape ends the typing, not the drawing");
             assert_eq!((sketch.selected, sketch.brush), (Some(0), Brush::Select));
         });
 
@@ -5331,9 +5257,9 @@ pub(crate) mod tests {
 
         // A Double Click Types in It Again, and a Click Elsewhere Ends That Without Drawing.
         press(50., 60., 2, cx);
-        outliner.read_with(cx, |this, cx| assert_eq!(this.text_box.state.read(cx).value().as_ref(), "Spring \"here\""));
+        outliner.read_with(cx, |this, cx| assert_eq!(this.drawing.text_box.state.read(cx).value().as_ref(), "Spring \"here\""));
         act(window, cx, |window, cx| {
-            outliner.update(cx, |this, cx| this.text_box.state.update(cx, |field, cx| field.set_value("Source", window, cx)))
+            outliner.update(cx, |this, cx| this.drawing.text_box.state.update(cx, |field, cx| field.set_value("Source", window, cx)))
         });
         press(600., 200., 1, cx);
         assert_eq!(texts(cx).iter().map(|text| text.text.clone()).collect::<Vec<_>>(), ["Source"]);
@@ -5341,20 +5267,20 @@ pub(crate) mod tests {
         assert_eq!(texts(cx)[0].text, "Spring \"here\"", "the typing is one undo step");
 
         // A Box Left Empty Is Not Kept, New or Not.
-        outliner.update(cx, |this, _| this.sketch.as_mut().unwrap().brush = Brush::Text);
+        outliner.update(cx, |this, _| this.drawing.sketch.as_mut().unwrap().brush = Brush::Text);
         press(400., 150., 1, cx);
         act(window, cx, |window, cx| window.press("escape", cx));
         assert_eq!(texts(cx).len(), 1);
-        outliner.update(cx, |this, _| this.sketch.as_mut().unwrap().brush = Brush::Select);
+        outliner.update(cx, |this, _| this.drawing.sketch.as_mut().unwrap().brush = Brush::Select);
         press(50., 60., 2, cx);
         act(window, cx, |window, cx| {
-            outliner.update(cx, |this, cx| this.text_box.state.update(cx, |field, cx| field.set_value("", window, cx)))
+            outliner.update(cx, |this, cx| this.drawing.text_box.state.update(cx, |field, cx| field.set_value("", window, cx)))
         });
         act(window, cx, |window, cx| window.press("escape", cx));
         assert!(texts(cx).is_empty());
 
         // Leaving the Drawing While Typing Keeps the Text.
-        outliner.update(cx, |this, _| this.sketch.as_mut().unwrap().brush = Brush::Text);
+        outliner.update(cx, |this, _| this.drawing.sketch.as_mut().unwrap().brush = Brush::Text);
         press(40., 60., 1, cx);
         act(window, cx, |window, cx| window.input("Kept", cx));
         act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.edit(blocks[1], Caret::Start, window, cx)));
@@ -5387,12 +5313,12 @@ pub(crate) mod tests {
         // The Shortcuts Format What Is Selected in the Field, and With Nothing Selected What Is Typed Next.
         act(window, cx, |window, cx| {
             outliner.update(cx, |this, cx| {
-                this.sketch.as_mut().unwrap().brush = Brush::Text;
+                this.drawing.sketch.as_mut().unwrap().brush = Brush::Text;
                 assert!(this.type_at(at(110., 70.), 1, window, cx));
             })
         });
         let select = |range: std::ops::Range<usize>, cx: &mut TestAppContext| {
-            outliner.update(cx, |this, cx| this.text_box.state.update(cx, |field, cx| field.set_selected_range(range, cx)));
+            outliner.update(cx, |this, cx| this.drawing.text_box.state.update(cx, |field, cx| field.set_selected_range(range, cx)));
         };
         select(5..10, cx);
         act(window, cx, |window, cx| window.press(&secondary("b"), cx));
@@ -5404,7 +5330,7 @@ pub(crate) mod tests {
         act(window, cx, |window, cx| window.click(("text-align", 1_usize), cx));
         // A Press Selects, and a Drag From It Extends What It Selected.
         act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.press_text(7, 2, false, window, cx)));
-        let selected = |cx: &mut TestAppContext| outliner.read_with(cx, |this, cx| this.text_box.state.read(cx).selected_range());
+        let selected = |cx: &mut TestAppContext| outliner.read_with(cx, |this, cx| this.drawing.text_box.state.read(cx).selected_range());
         assert_eq!(selected(cx), 5..10);
         outliner.update(cx, |this, cx| this.drag_text(2, cx));
         assert_eq!(selected(cx), 2..10);
@@ -5428,7 +5354,7 @@ pub(crate) mod tests {
         // Its Lower Side Makes Room in It, in Which the Text Can Lie in the Middle.
         let drag = |from: (f32, f32), to: (f32, f32), cx: &mut TestAppContext| {
             outliner.update(cx, |this, cx| {
-                let sketch = this.sketch.as_mut().unwrap();
+                let sketch = this.drawing.sketch.as_mut().unwrap();
                 (sketch.selected, sketch.brush) = (Some(0), Brush::Select);
                 this.sketch_press(at(from.0, from.1), cx);
                 this.sketch_drag(at(to.0, to.1), px(0.), false, cx);
@@ -5478,7 +5404,7 @@ pub(crate) mod tests {
             act(window, cx, |window, cx| {
                 outliner.update(cx, |this, cx| {
                     this.stop_typing(window, cx);
-                    this.sketch.as_mut().unwrap().brush = Brush::Text;
+                    this.drawing.sketch.as_mut().unwrap().brush = Brush::Text;
                     assert!(this.type_at(Point { x, y, pressure: 0.5 }, 1, window, cx));
                 })
             });
@@ -5493,7 +5419,7 @@ pub(crate) mod tests {
         act(window, cx, |window, cx| {
             outliner.read_with(cx, |this, _| {
                 assert!(this.focus.is_focused(window));
-                assert_eq!(this.sketch.as_ref().unwrap().brush, Brush::Pen);
+                assert_eq!(this.drawing.sketch.as_ref().unwrap().brush, Brush::Pen);
             })
         });
         let first = texts(drawn(cx)).remove(0);
@@ -5512,7 +5438,7 @@ pub(crate) mod tests {
         // Annotating an Image While Typing Keeps the Text.
         type_at(500., 60., "kept", cx);
         act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.annotate_image(file, &hash, window, cx)));
-        outliner.read_with(cx, |this, _| assert_eq!(this.sketch.as_ref().map(|sketch| sketch.block), Some(file)));
+        outliner.read_with(cx, |this, _| assert_eq!(this.drawing.sketch.as_ref().map(|sketch| sketch.block), Some(file)));
         assert_eq!(texts(drawn(cx)).last().unwrap().text, "kept");
     }
 
@@ -5543,7 +5469,7 @@ pub(crate) mod tests {
         assert_eq!(content(cx), plain);
         let at = |x: f32, y: f32| Point { x, y, pressure: 0.5 };
         outliner.update(cx, |this, cx| {
-            assert!(this.sketch.as_ref().is_some_and(|sketch| sketch.board.is_some()));
+            assert!(this.drawing.sketch.as_ref().is_some_and(|sketch| sketch.board.is_some()));
             this.sketch_press(at(20., 20.), cx);
             this.sketch_drag(at(120., 30.), px(0.), false, cx);
             this.sketch_release(cx);
@@ -5566,7 +5492,7 @@ pub(crate) mod tests {
         });
         assert_eq!(drawn(cx), Some(annotations.clone()));
         act(window, cx, |window, cx| window.press("escape", cx));
-        outliner.read_with(cx, |this, _| assert!(this.sketch.is_none(), "annotations have no place but the board"));
+        outliner.read_with(cx, |this, _| assert!(this.drawing.sketch.is_none(), "annotations have no place but the board"));
 
         // In the Page They Lie Exactly Over the Picture.
         act(window, cx, |window, _| {
@@ -5599,10 +5525,11 @@ pub(crate) mod tests {
         assert_eq!(drawn(cx).unwrap().items.len(), 2);
         act(window, cx, |window, cx| window.dispatch_action(Box::new(super::UndoEdit), cx));
         assert_eq!(drawn(cx).unwrap().items.len(), 1);
-        outliner.read_with(cx, |this, _| assert!(this.sketch.is_some()));
+        outliner.read_with(cx, |this, _| assert!(this.drawing.sketch.is_some()));
 
         // The Pointer Draws Beside the Image Too, and Fit Fills the Board With Both.
-        let view = |cx: &mut TestAppContext| outliner.read_with(cx, |this, _| this.sketch.as_ref().unwrap().board.as_ref().unwrap().get());
+        let view =
+            |cx: &mut TestAppContext| outliner.read_with(cx, |this, _| this.drawing.sketch.as_ref().unwrap().board.as_ref().unwrap().get());
         outliner.update(cx, |this, cx| this.zoom_board(None, cx));
         cx.run_until_parked();
         let filled = view(cx);

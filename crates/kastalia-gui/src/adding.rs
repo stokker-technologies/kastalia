@@ -143,7 +143,7 @@ impl Outliner {
         store: impl FnOnce(&dyn BlobStore, &Copying) -> Result<Vec<File>, String> + Send + 'static, window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let editing = self.editing == Some(block) && self.coding.is_none();
+        let editing = self.editing == Some(block) && self.code_box.open.is_none();
         if editing && !self.editor.read(cx).selected_range().is_empty() {
             self.editor.update(cx, |editor, cx| editor.replace("", window, cx));
         }
@@ -234,7 +234,7 @@ impl Outliner {
         let content = |this: &Self| this.workspace.read(|graph| graph.node(block).map(|node| node.content.clone())).unwrap_or_default();
         let before = content(self);
         let at = anchor.map(|anchor| anchor.find(&before));
-        let caret = (self.editing == Some(block) && self.coding.is_none()).then(|| self.editor.read(cx).cursor());
+        let caret = (self.editing == Some(block) && self.code_box.open.is_none()).then(|| self.editor.read(cx).cursor());
         let placed = self.workspace.place_stored(block, at, files);
         let Some(end) = self.report(placed) else { return false };
         let Some(end) = end else {

@@ -68,6 +68,15 @@ const WIDTH: f32 = 340.;
 
 /* === Structs === */
 
+/// The link and tag completion list.
+#[derive(Default)]
+pub struct CompletionList {
+    pub(crate) open: Option<Completion>,
+
+    /// The marker Escape closed it at.
+    dismissed: Option<usize>,
+}
+
 /// An open list: what is being completed, where it starts and the title picked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Completion {
@@ -163,20 +172,20 @@ impl Outliner {
     pub(crate) fn follow_completion(&mut self, value: &str, cursor: usize, in_fence: bool) {
         let found = (!in_fence).then(|| detect(value, cursor)).flatten();
         let Some(trigger) = found else {
-            self.completion = None;
-            self.completion_dismissed = None;
+            self.completion.open = None;
+            self.completion.dismissed = None;
             return;
         };
-        if self.completion_dismissed == Some(trigger.start) {
-            self.completion = None;
+        if self.completion.dismissed == Some(trigger.start) {
+            self.completion.open = None;
             return;
         }
         let items = self.completion_items(&trigger);
-        let selected = match &self.completion {
+        let selected = match &self.completion.open {
             Some(open) if open.trigger.start == trigger.start && open.trigger.query == trigger.query => open.selected,
             _ => 0,
         };
-        self.completion = (!items.is_empty()).then(|| Completion {
+        self.completion.open = (!items.is_empty()).then(|| Completion {
             selected: selected.min(items.len().saturating_sub(1)),
             trigger,
             items,
@@ -253,7 +262,7 @@ impl Outliner {
 
     /// Moves the list's pick by `delta`, wrapping around; false when no list is open.
     pub(crate) fn move_completion(&mut self, delta: isize, cx: &mut Context<Self>) -> bool {
-        let Some(open) = &mut self.completion else { return false };
+        let Some(open) = &mut self.completion.open else { return false };
         let count = open.items.len() as isize;
         if count > 0 {
             open.selected = (open.selected as isize + delta).rem_euclid(count) as usize;
@@ -264,8 +273,8 @@ impl Outliner {
 
     /// Closes the list and keeps the text as typed; false when no list is open.
     pub(crate) fn dismiss_completion(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(open) = self.completion.take() else { return false };
-        self.completion_dismissed = Some(open.trigger.start);
+        let Some(open) = self.completion.open.take() else { return false };
+        self.completion.dismissed = Some(open.trigger.start);
         cx.notify();
         true
     }
@@ -295,13 +304,13 @@ impl Outliner {
 
     /// Whether the open list holds only the new page the typed text would make, which Tab passes over.
     pub(crate) fn completion_only_new(&self) -> bool {
-        self.completion.as_ref().is_some_and(|open| matches!(open.items.as_slice(), [Item::New(_)]))
+        self.completion.open.as_ref().is_some_and(|open| matches!(open.items.as_slice(), [Item::New(_)]))
     }
 
     /// Writes the picked title, or the one at `index`, creating the page when it is new; false when
     /// no list is open.
     pub(crate) fn run_completion(&mut self, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(open) = self.completion.take() else { return false };
+        let Some(open) = self.completion.open.take() else { return false };
         let Some(item) = open.items.get(index.unwrap_or(open.selected)) else { return true };
         if let Item::New(title) = item
             && open.trigger.kind == Marker::Link
@@ -351,16 +360,16 @@ impl Outliner {
             editor.set_selected_range(caret..caret, cx);
         });
         // The Written Reference Still Ends at the Caret, So the List Stays Closed for It.
-        self.completion_dismissed = Some(open.trigger.start);
+        self.completion.dismissed = Some(open.trigger.start);
         self.editor_changed(cx);
-        self.completion = None;
+        self.completion.open = None;
         cx.notify();
         true
     }
 
     /// The open list, placed under the edited block.
     pub(crate) fn render_completion(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let open = self.completion.as_ref()?;
+        let open = self.completion.open.as_ref()?;
         let palette = self.palette;
         let tag = !matches!(open.trigger.kind, Marker::Link | Marker::Block);
         let rows = open.items.iter().enumerate().map(|(index, item)| {

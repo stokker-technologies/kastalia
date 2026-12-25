@@ -34,8 +34,8 @@ use crate::derived::PageRow;
 use crate::page::column;
 use crate::theme::{Palette, mono_family, ui};
 use crate::views::heading;
-use kastalia_domain::Sort;
 use kastalia_domain::query::{self, Expr, Field, Source, Statement};
+use kastalia_domain::{NodeId, Sort};
 
 /* === Constants === */
 
@@ -60,6 +60,9 @@ const ATTRIBUTE_WIDTH: f32 = 120.;
 pub(crate) struct PageList {
     pub filter: Entity<InputState>,
     pub order: Order,
+
+    /// The pages whose child pages show; the others are folded.
+    expanded: HashSet<NodeId>,
 }
 
 /// What All Pages sorts by, and which way.
@@ -98,6 +101,7 @@ impl PageList {
         Self {
             filter: cx.new(|cx| InputState::new(window, cx).placeholder("Filter: #tag, key: value, rating >= 4, title words")),
             order: Order::default(),
+            expanded: HashSet::new(),
         }
     }
 }
@@ -198,14 +202,14 @@ impl Outliner {
         let positions = self.derived.positions(&self.workspace);
         let journals = pages.iter().filter(|row| row.journal).map(|row| (row.id, 0));
         let rows = hierarchy
-            .rows(|page| self.expanded_pages.contains(&page))
+            .rows(|page| self.page_list.expanded.contains(&page))
             .into_iter()
             .chain(journals)
             .filter_map(|(id, depth)| {
                 let branch = Branch {
                     depth,
                     children: hierarchy.children_of(id).len(),
-                    open: self.expanded_pages.contains(&id),
+                    open: self.page_list.expanded.contains(&id),
                 };
                 Some((*positions.get(&id)?, Some(branch)))
             })
@@ -247,8 +251,8 @@ impl Outliner {
                     .child(icon(if branch.open { "chevron-down" } else { "chevron-right" }, palette.muted, 14.))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        if !this.expanded_pages.remove(&id) {
-                            this.expanded_pages.insert(id);
+                        if !this.page_list.expanded.remove(&id) {
+                            this.page_list.expanded.insert(id);
                         }
                         cx.notify();
                     }))

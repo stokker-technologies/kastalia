@@ -220,9 +220,9 @@ impl Typed {
     }
 }
 
-impl Outliner {
+impl TextField {
     /// The field text boxes are typed in: Enter writes a new line.
-    pub(crate) fn text_box_field(window: &mut Window, cx: &mut Context<Self>) -> TextField {
+    pub(super) fn new(window: &mut Window, cx: &mut App) -> Self {
         let state = cx.new(|cx| {
             // Nothing a Code Editor Adds to Text.
             EditorState::new(window, cx)
@@ -238,12 +238,14 @@ impl Outliner {
                 .wrapping_indent(WrappingIndent::None)
         });
         let marks = state.update(cx, |field, cx| field.create_decorations_collection(Vec::new(), cx));
-        TextField { state, marks }
+        Self { state, marks }
     }
+}
 
+impl Outliner {
     /// Changes the text box typed in, or else the selected one, as one edit; false when there is neither.
     pub(crate) fn change_text(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut TextBox)) -> bool {
-        let Some(changed) = self.sketch.as_mut().and_then(|sketch| sketch.change_text(change)) else { return false };
+        let Some(changed) = self.drawing.sketch.as_mut().and_then(|sketch| sketch.change_text(change)) else { return false };
         self.sketch_changed(changed, cx);
         true
     }
@@ -251,8 +253,8 @@ impl Outliner {
     /// Puts `mark` on the text selected in the field, on what is typed next when nothing is, or on the
     /// whole selected text box; or takes it off when all of that has it. False when there is no text box.
     pub(crate) fn mark_text(&mut self, mark: Mark, cx: &mut Context<Self>) -> bool {
-        let selection = self.text_box.state.read(cx).selected_range();
-        if let Some(typing) = self.sketch.as_mut().and_then(|sketch| sketch.typing.as_mut())
+        let selection = self.drawing.text_box.state.read(cx).selected_range();
+        if let Some(typing) = self.drawing.sketch.as_mut().and_then(|sketch| sketch.typing.as_mut())
             && selection.is_empty()
         {
             let marks = typing.marks(&selection);
@@ -260,7 +262,7 @@ impl Outliner {
             cx.notify();
             return true;
         }
-        let typing = self.sketch.as_ref().is_some_and(|sketch| sketch.typing.is_some());
+        let typing = self.drawing.sketch.as_ref().is_some_and(|sketch| sketch.typing.is_some());
         self.change_text(cx, |text| {
             let range = if typing { selection } else { 0..text.text.len() };
             let on = !text.marks_in(range.clone()).has(mark);
@@ -270,13 +272,13 @@ impl Outliner {
 
     /// Whether a text box is selected or typed in, so that the formatting shortcuts are for it.
     pub(crate) fn has_text_box(&self) -> bool {
-        self.sketch.as_ref().is_some_and(|sketch| sketch.typing.is_some() || sketch.selected_text().is_some())
+        self.drawing.sketch.as_ref().is_some_and(|sketch| sketch.typing.is_some() || sketch.selected_text().is_some())
     }
 
     /// The text box being typed in with the text its field holds now.
     fn typed(&self, cx: &App) -> Option<TextBox> {
-        let mut text = self.sketch.as_ref()?.typing.as_ref()?.text.clone();
-        let value = self.text_box.state.read(cx).value();
+        let mut text = self.drawing.sketch.as_ref()?.typing.as_ref()?.text.clone();
+        let value = self.drawing.text_box.state.read(cx).value();
         if text.text != *value {
             text.retype(&value, value.len(), None);
         }
@@ -290,8 +292,8 @@ impl Outliner {
         if self.stop_typing(window, cx) {
             return true;
         }
-        let Some(value) = self.sketch.as_mut().and_then(|sketch| sketch.start_typing(at, clicks)) else { return false };
-        let field = self.text_box.state.clone();
+        let Some(value) = self.drawing.sketch.as_mut().and_then(|sketch| sketch.start_typing(at, clicks)) else { return false };
+        let field = self.drawing.text_box.state.clone();
         field.update(cx, |field, cx| field.set_value(value, window, cx));
         // The Press Itself Would Take the Focus Back.
         window.defer(cx, move |window, cx| field.update(cx, |field, cx| field.focus(window, cx)));
@@ -317,7 +319,7 @@ impl Outliner {
             return true;
         }
         let Some(text) = self.typed(cx) else { return false };
-        let Some(sketch) = &mut self.sketch else { return false };
+        let Some(sketch) = &mut self.drawing.sketch else { return false };
         let changed = sketch.finish_typing(text);
         self.sketch_changed(changed, cx);
         true
@@ -335,13 +337,13 @@ impl Outliner {
         let spare = (text.steady_width(1. / scale.max(0.01)) - text.width) * scale;
         // The Field Measures Bold Text as Drawn, So Its Lines Break Where the Painted Ones Do.
         let marks = text.spans.iter().map(|span| TextDecoration::new(span.range.clone(), highlight(span.marks, size))).collect();
-        self.text_box.marks.set(marks, cx);
+        self.drawing.text_box.marks.set(marks, cx);
         // The Field Lies So That Its Caret Is Where the Painted One Is, and With It What an Input Method Shows.
-        let caret = self.text_box.state.read(cx).cursor();
+        let caret = self.drawing.text_box.state.read(cx).cursor();
         let lines = text.lines();
         let on = lines.partition_point(|line| line.start <= caret).saturating_sub(1);
         let indent = lines.get(on).map_or(0., |line| text.indent(line)) * scale;
-        let field = Editor::new(&self.text_box.state)
+        let field = Editor::new(&self.drawing.text_box.state)
             .appearance(false)
             .gutter_style(GutterStyle::default().with_gap(px(0.)))
             // Of an Editor's Menu Only What Is for Text.
@@ -403,7 +405,7 @@ impl Outliner {
         let palette = self.palette;
         let shown = sketch.typing.as_ref()?.shown.clone();
         let image = sketch.image.is_some().then_some((sketch.inked.drawing.width, sketch.inked.drawing.height));
-        let field = self.text_box.state.clone();
+        let field = self.drawing.text_box.state.clone();
         let (selecting, caret_colour) = (cx.theme().selection, cx.theme().caret);
         let outliner = cx.entity().downgrade();
         let item = Item::Text(text.clone());
@@ -461,7 +463,7 @@ impl Outliner {
                     // The Field Opens Its Menu, but Would Move the Caret by Its Own Lines.
                     MouseButton::Right => {
                         let pressed = pressed.clone();
-                        let selection = pressed.read_with(cx, |this, cx| this.text_box.state.read(cx).selected_range());
+                        let selection = pressed.read_with(cx, |this, cx| this.drawing.text_box.state.read(cx).selected_range());
                         let Ok(selection) = selection else { return };
                         let selection = if selection.contains(&at) { selection } else { at..at };
                         window.defer(cx, move |_, cx| {
@@ -481,7 +483,7 @@ impl Outliner {
                 if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
                     outliner
                         .update(cx, |this, _| {
-                            if let Some(typing) = this.sketch.as_mut().and_then(|sketch| sketch.typing.as_mut()) {
+                            if let Some(typing) = this.drawing.sketch.as_mut().and_then(|sketch| sketch.typing.as_mut()) {
                                 typing.pressed = None;
                             }
                         })
@@ -494,14 +496,14 @@ impl Outliner {
 
     /// Selects `range` of the text being typed, with the caret at its start when `reversed`.
     fn select_text(&mut self, range: Range<usize>, reversed: bool, cx: &mut Context<Self>) {
-        self.text_box.state.update(cx, |field, cx| field.set_selected_range_with_direction(range, reversed, cx));
+        self.drawing.text_box.state.update(cx, |field, cx| field.set_selected_range_with_direction(range, reversed, cx));
         cx.notify();
     }
 
     /// A press on the byte `at` of the text being typed: moves the caret there, or with `extend` the end
     /// of the selection; a second click selects the word and a third the paragraph.
     pub(crate) fn press_text(&mut self, at: usize, clicks: usize, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let field = self.text_box.state.read(cx);
+        let field = self.drawing.text_box.state.read(cx);
         let (value, selection, caret) = (field.value(), field.selected_range(), field.cursor());
         let anchor = if caret == selection.start { selection.end } else { selection.start };
         let pressed = match clicks {
@@ -513,9 +515,9 @@ impl Outliner {
                 start..value[at..].find('\n').map_or(value.len(), |index| at + index)
             }
         };
-        let Some(typing) = self.sketch.as_mut().and_then(|sketch| sketch.typing.as_mut()) else { return };
+        let Some(typing) = self.drawing.sketch.as_mut().and_then(|sketch| sketch.typing.as_mut()) else { return };
         typing.pressed = Some(pressed.clone());
-        self.text_box.state.update(cx, |field, cx| field.focus(window, cx));
+        self.drawing.text_box.state.update(cx, |field, cx| field.focus(window, cx));
         if extend {
             self.drag_text(at, cx);
         } else {
@@ -525,7 +527,7 @@ impl Outliner {
 
     /// Selects from what was pressed to the byte `at` while the button is held.
     pub(crate) fn drag_text(&mut self, at: usize, cx: &mut Context<Self>) {
-        let typing = self.sketch.as_ref().and_then(|sketch| sketch.typing.as_ref());
+        let typing = self.drawing.sketch.as_ref().and_then(|sketch| sketch.typing.as_ref());
         let Some(pressed) = typing.and_then(|typing| typing.pressed.clone()) else { return };
         if at < pressed.start {
             self.select_text(at..pressed.end, true, cx);
@@ -537,10 +539,10 @@ impl Outliner {
     /// Moves the caret to the line below it, or the one above, or with `extend` the end of the selection.
     /// From the last or the first line the field moves it, to the end or the start.
     fn move_caret(&mut self, down: bool, extend: bool, cx: &mut Context<Self>) {
-        let field = self.text_box.state.read(cx);
+        let field = self.drawing.text_box.state.read(cx);
         let (selection, caret) = (field.selected_range(), field.cursor());
         let y = field.prepaint_caret_geometry().map(|caret| caret.cursor_bounds().center().y);
-        let Some(typing) = self.sketch.as_mut().and_then(|sketch| sketch.typing.as_mut()) else { return };
+        let Some(typing) = self.drawing.sketch.as_mut().and_then(|sketch| sketch.typing.as_mut()) else { return };
         let typed = typing.shown.borrow();
         let row = typed.row_of(caret, y);
         let to = if down { row + 1 } else { row.wrapping_sub(1) };
@@ -570,7 +572,7 @@ impl Outliner {
         }
         let text = self.typed(cx).or_else(|| sketch.selected_text().cloned())?;
         let marks = match &sketch.typing {
-            Some(typing) => typing.marks(&self.text_box.state.read(cx).selected_range()),
+            Some(typing) => typing.marks(&self.drawing.text_box.state.read(cx).selected_range()),
             None => text.marks_in(0..text.text.len()),
         };
         let palette = self.palette;
@@ -656,7 +658,7 @@ impl Outliner {
                 let caret = value[..field.read(cx).selected_range().end].replace('\t', TextBox::TAB).len();
                 let tabbed = value.contains('\t');
                 let value = value.replace('\t', TextBox::TAB);
-                if let Some(typing) = self.sketch.as_mut().and_then(|sketch| sketch.typing.as_mut()) {
+                if let Some(typing) = self.drawing.sketch.as_mut().and_then(|sketch| sketch.typing.as_mut()) {
                     typing.follow(&value, caret);
                 }
                 if tabbed {

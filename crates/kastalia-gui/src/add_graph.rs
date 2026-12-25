@@ -20,7 +20,7 @@ use std::path::PathBuf;
 
 // Third Party Imports
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::Input;
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder;
@@ -41,6 +41,17 @@ use crate::theme::{mono_family, ui};
 
 /* === Structs === */
 
+/// The dialogs that add, copy and rename a graph: they share the name field and the error line.
+pub struct GraphForm {
+    /// What the Add Graph dialog is doing.
+    pub(crate) mode: AddMode,
+    pub(crate) name: Entity<InputState>,
+
+    /// The folder a new graph goes in.
+    pub(crate) location: PathBuf,
+    pub(crate) error: Option<String>,
+}
+
 /* === Enums === */
 
 /// What the Add Graph dialog is doing.
@@ -55,19 +66,30 @@ pub enum AddMode {
 
 /* === Implementations === */
 
+impl GraphForm {
+    pub fn new(window: &mut Window, cx: &mut App) -> Self {
+        Self {
+            mode: AddMode::Create,
+            name: cx.new(|cx| InputState::new(window, cx).placeholder("Graph name")),
+            location: PathBuf::new(),
+            error: None,
+        }
+    }
+}
+
 impl Outliner {
     /// Opens the Add Graph dialog on `mode`, with new graphs placed under the data folder by default.
     pub(crate) fn open_add_graph(&mut self, mode: AddMode, window: &mut Window, cx: &mut Context<Self>) {
-        self.add_mode = mode;
-        self.add_error = None;
-        self.add_location = self.library();
-        self.add_name.update(cx, |input, cx| input.set_value("", window, cx));
+        self.graph_form.mode = mode;
+        self.graph_form.error = None;
+        self.graph_form.location = self.library();
+        self.graph_form.name.update(cx, |input, cx| input.set_value("", window, cx));
         self.server.error = None;
         let outliner = cx.entity().downgrade();
         let (body, confirm, dismiss) = (outliner.clone(), outliner.clone(), outliner.clone());
         crate::dialog::Form::new("Add Graph", move |window, cx| {
             outliner
-                .update(cx, |this, cx| match this.add_mode {
+                .update(cx, |this, cx| match this.graph_form.mode {
                     AddMode::Create => this.create_from_dialog(window, cx),
                     AddMode::Open => {}
                     AddMode::Connect => this.server_create_graph(window, cx),
@@ -80,12 +102,12 @@ impl Outliner {
         .confirm(move |cx| {
             let this = confirm.upgrade()?;
             let this = this.read(cx);
-            match this.add_mode {
+            match this.graph_form.mode {
                 AddMode::Create => Some(Confirm::primary("Create Graph")),
                 // Opening Picks a Folder or File With Buttons of Its Own.
                 AddMode::Open => None,
                 AddMode::Connect => {
-                    let ready = !this.server.busy && !this.add_name.read(cx).value().trim().is_empty();
+                    let ready = !this.server.busy && !this.graph_form.name.read(cx).value().trim().is_empty();
                     this.server.session.is_some().then(|| Confirm::primary("Create on Server").enabled(ready))
                 }
             }
@@ -96,7 +118,7 @@ impl Outliner {
         .keep_open()
         .open(window, cx);
         self.list_chosen_account(window, cx);
-        self.add_name.update(cx, |input, cx| input.focus(window, cx));
+        self.graph_form.name.update(cx, |input, cx| input.focus(window, cx));
     }
 
     /// Lists the graphs of the server Add Graph shows: the one chosen before, else the first one
@@ -117,7 +139,7 @@ impl Outliner {
 
     fn render_add_graph(&self, outliner: WeakEntity<Self>, cx: &App) -> AnyElement {
         let palette = self.palette;
-        let mode = self.add_mode;
+        let mode = self.graph_form.mode;
         let action = |id: &'static str, text: &'static str, run: fn(&mut Self, &mut Window, &mut Context<Self>)| {
             let outliner = outliner.clone();
             Button::new(id).label(text).small().primary().on_click(move |_, window, cx| {
@@ -129,7 +151,7 @@ impl Outliner {
             AddMode::Create => v_stack()
                 .gap_1()
                 .child(field("Name"))
-                .child(Input::new(&self.add_name).small())
+                .child(Input::new(&self.graph_form.name).small())
                 .child(field("Location"))
                 .child(
                     h_stack()
@@ -142,7 +164,7 @@ impl Outliner {
                                 .font_family(mono_family())
                                 .text_size(ui(12.))
                                 .text_color(palette.muted)
-                                .child(self.add_location.display().to_string()),
+                                .child(self.graph_form.location.display().to_string()),
                         )
                         .child({
                             let outliner = outliner.clone();
@@ -181,10 +203,10 @@ impl Outliner {
                         let mode = [AddMode::Create, AddMode::Open, AddMode::Connect][(*index).min(2)];
                         outliner
                             .update(cx, |this, cx| {
-                                this.add_mode = mode;
-                                this.add_error = None;
+                                this.graph_form.mode = mode;
+                                this.graph_form.error = None;
                                 if mode == AddMode::Create {
-                                    this.add_name.update(cx, |input, cx| input.focus(window, cx));
+                                    this.graph_form.name.update(cx, |input, cx| input.focus(window, cx));
                                 }
                                 cx.notify();
                             })
@@ -195,7 +217,7 @@ impl Outliner {
                     .child(Tab::new().flex_1().label("From Server"))
             })
             .child(body)
-            .when_some(self.add_error.clone(), |dialog, error| {
+            .when_some(self.graph_form.error.clone(), |dialog, error| {
                 dialog.child(div().text_size(ui(13.)).text_color(palette.danger).child(error))
             })
             .into_any_element()
@@ -212,7 +234,7 @@ impl Outliner {
             let Ok(Ok(Some(paths))) = chosen.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
             this.update(cx, |this, cx| {
-                this.add_location = path;
+                this.graph_form.location = path;
                 cx.notify();
             })
             .ok();
@@ -221,8 +243,8 @@ impl Outliner {
     }
 
     pub(crate) fn create_from_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.add_name.read(cx).value().trim().to_owned();
-        match self.registry.create_in(&name, &self.add_location) {
+        let name = self.graph_form.name.read(cx).value().trim().to_owned();
+        match self.registry.create_in(&name, &self.graph_form.location) {
             Ok(graph) => {
                 let name = graph.name.clone();
                 self.finish_add(&name, window, cx);
@@ -270,13 +292,13 @@ impl Outliner {
     }
 
     fn finish_add(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.add_error = None;
+        self.graph_form.error = None;
         window.close_dialog(cx);
         self.switch_graph(name, window, cx);
     }
 
     fn fail_add(&mut self, error: String, cx: &mut Context<Self>) {
-        self.add_error = Some(error);
+        self.graph_form.error = Some(error);
         cx.notify();
     }
 }

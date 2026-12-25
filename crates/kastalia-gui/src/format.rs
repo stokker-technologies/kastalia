@@ -179,7 +179,7 @@ impl Outliner {
         {
             return;
         }
-        if self.editing.is_none() || self.coding.is_some() || self.in_fence(cx) {
+        if self.editing.is_none() || self.code_box.open.is_some() || self.in_fence(cx) {
             return;
         }
         let (value, selection) = {
