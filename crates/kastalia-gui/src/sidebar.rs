@@ -32,6 +32,9 @@ use kastalia_domain::NodeId;
 
 const WIDTH: f32 = 252.;
 
+/// The side of the banner's square logo.
+const BANNER_LOGO: Pixels = px(42.);
+
 /// The navigation entries: settings key, label, icon and route.
 pub(crate) const NAVIGATION: [(&str, &str, &str, Route); 6] = [
     ("journals", "Journals", "calendar-days", Route::Journals),
@@ -110,16 +113,16 @@ impl Outliner {
     fn render_banner(&self, cx: &App) -> impl IntoElement {
         let palette = self.palette;
         let pack = crate::pack::Pack::get(cx);
-        let logo = pack.crisp_logo(crate::pack::Treatment::Transparent, palette.dark, px(28.));
+        let logo = pack.crisp_logo(crate::pack::Treatment::Transparent, palette.dark, BANNER_LOGO);
         h_stack()
             .id("sidebar-banner")
+            .justify_center()
             .gap_2p5()
             .px_5()
-            .pt_4()
-            .pb_3()
+            .py_2()
             .border_b_1()
             .border_color(palette.rule)
-            .children(logo.map(|logo| img(logo).size(px(28.)).flex_none()))
+            .children(logo.map(|logo| img(logo).size(BANNER_LOGO).flex_none()))
             .child(
                 div()
                     .font_family(serif_family())
