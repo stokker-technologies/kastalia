@@ -12,6 +12,7 @@
 /* === Modules === */
 
 pub mod application;
+pub mod archive;
 pub mod error;
 pub mod journal;
 pub mod project;
