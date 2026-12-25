@@ -201,7 +201,7 @@ mod tests {
             // A Block Command: Offered by the Command Palette, Never by the Menu Bar.
             let menus = crate::menu::Menus::standard(&Default::default());
             assert!(!menus.commands().iter().any(|(name, _, _)| name == "Insert Timestamp"));
-            assert_eq!(crate::menu::Menus::block_commands().iter().any(|(name, _, _)| name == "Insert Timestamp"), enabled);
+            assert!(crate::menu::Menus::block_commands().iter().any(|(name, _, _)| name == "Insert Timestamp"));
         });
     }
 
