@@ -1,0 +1,29 @@
+name: Title
+run-name: Title / Validation
+'on':
+  pull_request:
+    types:
+    - opened
+    - edited
+    - reopened
+    - synchronize
+permissions: {}
+concurrency:
+  group: title-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  title:
+    # The Squash Commit Takes This Title, and git-cliff Plans Versions and Release Notes From It.
+    name: Check / Title
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+    - name: Require a Conventional Commit Title
+      env:
+        TITLE: ${{ github.event.pull_request.title }}
+      run: |
+        pattern='^(build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(\([a-z0-9._/-]+\))?!?: [^ ].*$'
+        if [[ ! "$TITLE" =~ $pattern ]]; then
+          echo "::error::Use a Conventional Commit title such as 'fix(plots): keep the cursor in place'"
+          exit 1
+        fi

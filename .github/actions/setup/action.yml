@@ -35,7 +35,7 @@ runs:
         libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev libasound2-dev libssl-dev
   - id: cargo
     name: Cache / Cargo Downloads
-    uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+    uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
     with:
       path: |-
         ${{ env.CARGO_HOME }}/registry/index
@@ -47,7 +47,7 @@ runs:
   - id: build
     name: Cache / Build
     if: inputs.build-cache != ''
-    uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+    uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
     with:
       path: target
       key: target-${{ runner.os }}-${{ inputs.build-cache }}-${{ hashFiles('Cargo.lock', 'mise.lock') }}
@@ -60,7 +60,7 @@ runs:
   # Only the Default Branch Saves the Tool Cache; Reviews and Releases Restore dev's Copy.
   # The Key Already Hashes the Tool List; the Purpose in the Prefix Keeps Each Job's Tool Cache Its Own Family, So Pruning Keeps One per Job.
   - name: Install Tools
-    uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8
+    uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
     with:
       install: true
       install_args: ${{ inputs.tools }}

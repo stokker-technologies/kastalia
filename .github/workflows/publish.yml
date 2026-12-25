@@ -30,7 +30,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         ref: ${{ env.TAG }}
         persist-credentials: false
@@ -77,7 +77,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         ref: ${{ env.TAG }}
         persist-credentials: false
@@ -106,7 +106,7 @@ jobs:
       run: echo "enabled=$([ -n "$AZURE_CLIENT_ID" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
     - name: Sign the Windows Binary
       if: steps.windows-signing.outputs.enabled == 'true'
-      uses: Azure/artifact-signing-action@29de24bf030cfee71b1ad0207ab4d69e74514a42
+      uses: Azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
       with:
         azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
         azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
@@ -140,7 +140,7 @@ jobs:
         done
     # Builds the Python Package With the Command Line Inside.
     - name: Install uv
-      uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
         version: 0.11.32
         enable-cache: false
@@ -151,7 +151,7 @@ jobs:
         APPIMAGE_EXTRACT_AND_RUN: '1'
     - name: Sign the Windows Installers
       if: steps.windows-signing.outputs.enabled == 'true'
-      uses: Azure/artifact-signing-action@29de24bf030cfee71b1ad0207ab4d69e74514a42
+      uses: Azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
       with:
         azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
         azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
@@ -165,7 +165,7 @@ jobs:
         timestamp-rfc3161: http://timestamp.acs.microsoft.com
         timestamp-digest: SHA256
         exclude-azure-cli-credential: 'true'
-    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: installers-${{ matrix.slug }}
         path: target/package/${{ env.BINARY }}-*
@@ -183,7 +183,7 @@ jobs:
       id-token: write
       attestations: write
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         ref: ${{ env.TAG }}
         persist-credentials: false
@@ -193,16 +193,16 @@ jobs:
       run: |-
         if [ -f crates/kastalia-server/Dockerfile ]; then echo present=true >> "$GITHUB_OUTPUT"; else echo present=false >> "$GITHUB_OUTPUT"; echo "No server image to build yet."; fi
     - if: steps.server.outputs.present == 'true'
-      uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
     - if: steps.server.outputs.present == 'true'
-      uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+      uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
       with:
         registry: ghcr.io
         username: ${{ github.actor }}
         password: ${{ github.token }}
     - id: meta
       if: steps.server.outputs.present == 'true'
-      uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302
+      uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
       with:
         images: ghcr.io/${{ github.repository_owner }}/${{ env.BINARY }}-server
         tags: |-
@@ -211,7 +211,7 @@ jobs:
           type=raw,value=latest
     - id: push
       if: steps.server.outputs.present == 'true'
-      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
       with:
         context: .
         file: crates/kastalia-server/Dockerfile
@@ -221,7 +221,7 @@ jobs:
         tags: ${{ steps.meta.outputs.tags }}
         labels: ${{ steps.meta.outputs.labels }}
     - if: steps.server.outputs.present == 'true'
-      uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+      uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
       with:
         subject-name: ghcr.io/${{ github.repository_owner }}/${{ env.BINARY }}-server
         subject-digest: ${{ steps.push.outputs.digest }}
@@ -236,7 +236,7 @@ jobs:
       id-token: write
       attestations: write
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         ref: ${{ env.TAG }}
         fetch-depth: 0
@@ -244,7 +244,7 @@ jobs:
     - uses: ./.github/actions/setup
       with:
         tools: rust git-cliff github:CycloneDX/cyclonedx-rust-cargo cargo:cargo-packager
-    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         pattern: installers-*
         path: target/package
@@ -285,7 +285,7 @@ jobs:
         if [ -f latest.json ]; then files+=(latest.json); fi
         sha256sum "${files[@]}" | tee SHA256SUMS
     - name: Attest Every Release Asset
-      uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+      uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
       with:
         subject-checksums: target/package/SHA256SUMS
     # As in dokime: the draft is published once every asset's digest matches what this run staged, so
