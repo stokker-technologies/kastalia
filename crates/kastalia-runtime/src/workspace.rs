@@ -1155,7 +1155,7 @@ impl Workspace {
 
     /// Attaches the file at `path` to `node`, under its file name.
     pub fn attach_path(&mut self, node: NodeId, path: impl AsRef<Path>) -> Result<FileId> {
-        let file = store_path(self.blobs.as_ref(), path.as_ref(), |_| true)?;
+        let file = store_path(self.blobs.as_ref(), path.as_ref())?;
         self.attach_stored_as(&self.actor.clone(), node, file)
     }
 
@@ -1183,7 +1183,7 @@ impl Workspace {
     }
 
     /// Like [`Workspace::place_files`], for files whose bytes are in the store already, such as ones a
-    /// worker put there with [`store_path`].
+    /// worker put there with [`store_path_unconfirmed`].
     pub fn place_stored(&mut self, block: NodeId, at: Option<usize>, files: Vec<File>) -> Result<Option<usize>> {
         use kastalia_domain::file_block;
 
@@ -1222,7 +1222,7 @@ impl Workspace {
     /// Adds a file block for each file at `paths` under `parent`, under its file name, like
     /// [`Workspace::add_files`].
     pub fn add_file_paths(&mut self, parent: NodeId, paths: &[impl AsRef<Path>]) -> Result<Vec<NodeId>> {
-        let rows = paths.iter().map(|path| store_path(self.blobs.as_ref(), path.as_ref(), |_| true)).collect::<Result<_>>()?;
+        let rows = paths.iter().map(|path| store_path(self.blobs.as_ref(), path.as_ref())).collect::<Result<_>>()?;
         self.add_stored(parent, rows)
     }
 
@@ -1461,10 +1461,18 @@ pub fn store_bytes(blobs: &dyn BlobStore, name: &str, bytes: &[u8]) -> Result<Fi
     })
 }
 
-/// Copies the file at `path` into `blobs` and returns its row, under its file name. It takes as long as
-/// the disk does, so it runs off the UI thread, and never holds the whole file in memory. `progress`
-/// hears how many bytes were read so far; the copy stops when it returns false.
-pub fn store_path(blobs: &dyn BlobStore, path: &Path, mut progress: impl FnMut(u64) -> bool) -> Result<File> {
+/// Copies the file at `path` into `blobs` and returns its row, under its file name, once the disk holds it.
+pub fn store_path(blobs: &dyn BlobStore, path: &Path) -> Result<File> {
+    let file = store_path_unconfirmed(blobs, path, |_| true)?;
+    blobs.confirm(&file.hash)?;
+    Ok(file)
+}
+
+/// Like [`store_path`], without waiting for the disk to confirm the bytes: the caller does with
+/// [`BlobStore::confirm`], after it shows the file. Copying a large file still takes a while, so it runs
+/// off the UI thread, and never holds the whole file in memory. `progress` hears how many bytes were read
+/// so far; the copy stops when it returns false.
+pub fn store_path_unconfirmed(blobs: &dyn BlobStore, path: &Path, mut progress: impl FnMut(u64) -> bool) -> Result<File> {
     struct Watched<'a> {
         file: std::fs::File,
         read: u64,
@@ -1486,7 +1494,7 @@ pub fn store_path(blobs: &dyn BlobStore, path: &Path, mut progress: impl FnMut(u
         read: 0,
         progress: &mut progress,
     };
-    let (hash, size) = blobs.put_from(&mut watched, None)?;
+    let (hash, size) = blobs.put_unconfirmed(&mut watched)?;
     Ok(File {
         id: FileId::generate(),
         hash,

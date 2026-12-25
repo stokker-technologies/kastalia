@@ -33,6 +33,7 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::native_menu::NativeMenu;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -59,6 +60,8 @@ const TILE_GAP: f32 = 12.;
 const IMAGE_MAX_HEIGHT: f32 = 420.;
 /// The height of an image's caption line under its picture.
 const CAPTION_LINE: f32 = 26.;
+/// What the red card of a file whose bytes are not here says.
+const MISSING: &str = "This file is damaged or missing. Delete it and add it again.";
 
 /* === Macros === */
 
@@ -157,9 +160,26 @@ impl Attachments {
         self.sizes.borrow_mut().insert(hash.to_owned(), size);
         size
     }
+
+    /// Forgets what the header of the image stored under `hash` said.
+    fn forget(&self, hash: &str) {
+        self.sizes.borrow_mut().remove(hash);
+    }
 }
 
 impl Outliner {
+    /// Whether the bytes of `file` are not here, as when they were damaged. Files on their way from a
+    /// server are not in the graph yet, so something is wrong with such a file.
+    pub(crate) fn file_missing(&self, file: &File) -> bool {
+        self.workspace.blobs().local_path(&file.hash).is_err()
+    }
+
+    /// Forgets what was read from the file stored under `hash`, when its bytes came or went.
+    pub(crate) fn forget_contents(&self, hash: &str, cx: &mut Context<Self>) {
+        self.attachments.forget(hash);
+        self.media.update(cx, |player, _| player.forget(hash));
+    }
+
     /// The rows of an outline, each a block `depth` levels deep, as shown in the embeds `hosts`.
     pub(crate) fn render_rows(&self, rows: Vec<(NodeId, usize)>, hosts: &[NodeId], cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = Vec::new();
@@ -234,6 +254,7 @@ impl Outliner {
         self.file_card(held, line, false, cx)
             .id(("file", at))
             .test_support()
+            .when(self.file_missing(&held.file), |card| card.tooltip(|window, cx| Tooltip::new(MISSING).build(window, cx)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
@@ -245,11 +266,12 @@ impl Outliner {
     }
 
     /// How a file looks wherever it stands in text, `line` tall: its icon, name and size, how long a
-    /// video is, and the caption of a file without a picture to show it under.
+    /// video is, and the caption of a file without a picture to show it under. A file whose bytes are not
+    /// here is red, with a "!" for its icon.
     pub(crate) fn file_card(&self, held: &InlineFile, line: Pixels, selected: bool, cx: &App) -> Div {
         let palette = self.palette;
         let file = &held.file;
-        let available = self.workspace.blobs().local_path(&file.hash).is_ok();
+        let missing = self.file_missing(file);
         let video = crate::media::video(file);
         let duration = video.then(|| self.media.read(cx).duration_label(file)).flatten();
         let image = shows_as_image(file);
@@ -265,14 +287,21 @@ impl Outliner {
             .px_2()
             .rounded(px(5.))
             .border_1()
-            .border_color(if selected { palette.accent } else { palette.rule })
+            .border_color(match (selected, missing) {
+                (true, _) => palette.accent,
+                (false, true) => palette.danger.opacity(0.45),
+                (false, false) => palette.rule,
+            })
             .bg(palette.plate)
+            .when(missing, |card| card.bg(palette.danger.opacity(0.12)))
             .text_size(ui(13.))
             .font_weight(FontWeight::NORMAL)
             .cursor_pointer()
-            .hover(move |card| card.border_color(palette.accent))
+            .hover(move |card| card.border_color(if missing { palette.danger } else { palette.accent }))
             .child(icon(
-                if image {
+                if missing {
+                    "circle-alert"
+                } else if image {
                     "image"
                 } else if crate::media::audio(file) {
                     "music"
@@ -281,10 +310,10 @@ impl Outliner {
                 } else {
                     "paperclip"
                 },
-                palette.muted,
+                if missing { palette.danger } else { palette.muted },
                 14.,
             ))
-            .child(div().min_w_0().truncate().text_color(if available { palette.ink } else { palette.faint }).child(file.name.clone()))
+            .child(div().min_w_0().truncate().text_color(if missing { palette.danger } else { palette.ink }).child(file.name.clone()))
             .children(duration.map(|time| small(time, palette.muted)))
             .child(small(size_text(file.size), palette.faint))
             .children(caption.map(|caption| div().min_w_0().truncate().italic().text_color(palette.muted).child(caption)))
@@ -370,6 +399,7 @@ impl Outliner {
         self.file_card(held, line, selected, cx)
             .id("card")
             .test_support()
+            .when(self.file_missing(&held.file), |card| card.tooltip(|window, cx| Tooltip::new(MISSING).build(window, cx)))
             .max_w(width)
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, _| this.pressed_file = Some(pressed.clone())))
             .into_any_element()

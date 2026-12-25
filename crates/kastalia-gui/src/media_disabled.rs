@@ -35,6 +35,7 @@ pub(crate) struct MediaPlayer {}
 
 impl MediaPlayer {
     pub(crate) fn close(&mut self, _: &mut Context<Self>) {}
+    pub(crate) fn forget(&mut self, _: &str) {}
     pub(crate) fn duration_label(&self, _: &File) -> Option<String> {
         None
     }

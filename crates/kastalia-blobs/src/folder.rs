@@ -19,6 +19,8 @@
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
+use std::{panic, thread};
 
 // Third Party Imports
 use sha2::{Digest, Sha256};
@@ -35,6 +37,14 @@ use harmos_storage::StorageFuture;
 /// never look inside it: its entries are not shaped like hashes.
 pub const TRASH: &str = ".trash";
 
+/// The folder under the root that damaged blobs are set aside in, laid out like the root itself. They are
+/// missing to every reader, and go for good when the trash does.
+pub const DAMAGED: &str = ".damaged";
+
+/// The folder under the root with an empty file, named by its hash, for each blob the disk has not
+/// confirmed yet. One that is still there when a graph opens names a blob a power cut may have damaged.
+pub const UNCONFIRMED: &str = ".unconfirmed";
+
 /// How the name of a file still being written under the root starts. It is no hash, so it is no blob.
 pub const UPLOAD: &str = ".upload-";
 
@@ -44,6 +54,9 @@ const UPLOAD_KEPT: std::time::Duration = std::time::Duration::from_secs(24 * 60 
 /// The bytes read, hashed and written at once.
 const PIECE: usize = 1024 * 1024;
 
+/// How many pieces are on their way from the reader to the disk at once.
+const PIECES: usize = 4;
+
 /* === Macros === */
 
 /* === Type Aliases === */
@@ -51,11 +64,16 @@ const PIECE: usize = 1024 * 1024;
 /* === Structs === */
 
 /// Blobs under `root`, as `root/ab/abcdef…`. A blob is written to a temporary file and renamed into
-/// place, so a crash never leaves a partial blob under a hash.
+/// place, so a crash never leaves a partial blob under a hash. A power cut can, for a blob that came with
+/// [`BlobStore::put_unconfirmed`], until the disk confirms it.
 #[derive(Clone, Debug)]
 pub struct Folder {
     root: PathBuf,
     outcome: OpenOutcome,
+
+    /// Held while a blob moves into place or out of it, so one just stored is never set aside for the
+    /// damaged one it replaces.
+    moving: Arc<Mutex<()>>,
 }
 
 /// A blob being written to a [`Folder`], hashed on the way. It joins the store with
@@ -97,7 +115,7 @@ impl BlobWriter {
         {
             return Err(Error::Corrupt(expected.to_owned()));
         }
-        self.folder.persist(self.temporary, &hash)?;
+        self.folder.persist(self.temporary, &hash, true)?;
         Ok((hash, self.size))
     }
 }
@@ -109,6 +127,7 @@ impl Folder {
         Self {
             root: root.into(),
             outcome: OpenOutcome::Current,
+            moving: Arc::default(),
         }
     }
 
@@ -125,7 +144,7 @@ impl Folder {
             temporary.as_file().sync_all()?;
             temporary.persist(&stamp).map_err(|error| error.error)?;
         }
-        Ok(Self { root, outcome })
+        Ok(Self { root, outcome, moving: Arc::default() })
     }
 
     /// Opens a root beside the process that writes it, such as a read-only reader of a graph:
@@ -133,7 +152,7 @@ impl Folder {
     pub fn open_read_only(root: impl Into<PathBuf>) -> Result<Self> {
         let root = root.into();
         let (_, outcome) = read_stamp(&root)?;
-        Ok(Self { root, outcome })
+        Ok(Self { root, outcome, moving: Arc::default() })
     }
 
     /// The folder the blobs live in.
@@ -193,7 +212,7 @@ impl Folder {
         if digest_of(&mut file)?.0 != hash {
             return Err(Error::Corrupt(hash.to_owned()));
         }
-        self.persist(file, hash)
+        self.persist(file, hash, true)
     }
 
     /// Reads the blob `hash` through and fails when it is missing or damaged, without keeping it in
@@ -209,22 +228,80 @@ impl Folder {
 
     /// Stores `bytes` already known to hash to `hash`.
     pub(crate) fn put_hashed(&self, hash: &str, bytes: &[u8]) -> Result<()> {
-        if self.root.join(relative(hash)?).exists() {
+        if self.root.join(relative(hash)?).exists() && !self.mark(hash)?.exists() {
             return Ok(());
         }
         let mut temporary = self.upload()?;
         temporary.write_all(bytes)?;
-        self.persist(temporary, hash)
+        self.persist(temporary, hash, true)
     }
 
-    /// Moves a whole file into place as the blob `hash`, once the disk holds it.
-    fn persist(&self, temporary: NamedTempFile, hash: &str) -> Result<()> {
+    /// Stores what `reader` yields, and waits for the disk to hold it when `confirmed`.
+    fn take_in(&self, reader: &mut dyn Read, expected: Option<&str>, confirmed: bool) -> Result<(String, u64)> {
+        let mut temporary = self.upload()?;
+        let (hash, size) = copy_hashed(reader, temporary.as_file_mut())?;
+        if let Some(expected) = expected
+            && hash != expected
+        {
+            return Err(Error::Corrupt(expected.to_owned()));
+        }
+        self.persist(temporary, &hash, confirmed)?;
+        Ok((hash, size))
+    }
+
+    /// The file that says the disk has not confirmed the blob `hash`.
+    fn mark(&self, hash: &str) -> Result<PathBuf> {
+        check(hash)?;
+        Ok(self.root.join(UNCONFIRMED).join(hash))
+    }
+
+    fn moving(&self) -> MutexGuard<'_, ()> {
+        self.moving.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Like [`BlobStore::settle`], for a caller that holds [`Folder::moving`].
+    fn settle_held(&self, hash: &str) -> Result<bool> {
+        let mark = self.mark(hash)?;
+        let whole = match self.verify(hash) {
+            Ok((path, _)) => {
+                sync(&path)?;
+                true
+            }
+            Err(Error::Missing(_)) => false,
+            Err(Error::Corrupt(_)) => {
+                let aside = self.root.join(DAMAGED).join(relative(hash)?);
+                move_aside(&self.local_path(hash)?, &aside)?;
+                false
+            }
+            Err(error) => return Err(error),
+        };
+        remove_if_there(&mark)?;
+        Ok(whole)
+    }
+
+    /// Moves a whole file into place as the blob `hash`: once the disk holds it when `confirmed`, else at
+    /// once, marked as one a power cut may damage.
+    fn persist(&self, temporary: NamedTempFile, hash: &str, confirmed: bool) -> Result<()> {
         let path = self.root.join(relative(hash)?);
-        if path.exists() {
+        let mark = self.mark(hash)?;
+        if path.exists() && !mark.exists() {
             return Ok(());
         }
         fs::create_dir_all(path.parent().unwrap_or(&self.root))?;
-        temporary.as_file().sync_all()?;
+        if confirmed {
+            temporary.as_file().sync_all()?;
+        }
+        let _moving = self.moving();
+        // One That Is There but Unconfirmed May Be Damaged, So It Stays Only Once It Reads Right.
+        if path.exists() && (!mark.exists() || self.settle_held(hash)?) {
+            return Ok(());
+        }
+        if !confirmed {
+            // The Mark Comes First: File Systems Keep the Order in Which Names Were Made, So No Power Cut
+            // Leaves the Blob Without It.
+            fs::create_dir_all(self.root.join(UNCONFIRMED))?;
+            fs::File::create(&mark)?;
+        }
         match temporary.persist_noclobber(&path) {
             Ok(_) => Ok(()),
             // Another Writer Stored the Same Bytes First.
@@ -256,9 +333,45 @@ impl BlobStore for Folder {
     }
 
     fn put_from(&self, reader: &mut dyn Read, expected: Option<&str>) -> Result<(String, u64)> {
-        let mut writer = self.writer()?;
-        pieces(reader, |piece| writer.write_all(piece))?;
-        writer.finish(expected)
+        self.take_in(reader, expected, true)
+    }
+
+    fn put_unconfirmed(&self, reader: &mut dyn Read) -> Result<(String, u64)> {
+        self.take_in(reader, None, false)
+    }
+
+    fn confirm(&self, hash: &str) -> Result<()> {
+        let mark = self.mark(hash)?;
+        if !mark.exists() {
+            return Ok(());
+        }
+        match self.local_path(hash) {
+            Ok(path) => sync(&path)?,
+            Err(Error::Missing(_)) => {}
+            Err(error) => return Err(error),
+        }
+        Ok(remove_if_there(&mark)?)
+    }
+
+    fn unconfirmed(&self) -> Result<Vec<String>> {
+        let marks = match fs::read_dir(self.root.join(UNCONFIRMED)) {
+            Ok(marks) => marks,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error.into()),
+        };
+        let mut hashes = Vec::new();
+        for mark in marks {
+            let name = mark?.file_name().to_string_lossy().into_owned();
+            if check(&name).is_ok() {
+                hashes.push(name);
+            }
+        }
+        Ok(hashes)
+    }
+
+    fn settle(&self, hash: &str) -> Result<bool> {
+        let _moving = self.moving();
+        self.settle_held(hash)
     }
 
     fn copy_to(&self, hash: &str, writer: &mut dyn Write) -> Result<u64> {
@@ -283,6 +396,7 @@ impl BlobStore for Folder {
         temporary.write_all(bytes)?;
         temporary.as_file().sync_all()?;
         temporary.persist(path).map_err(|error| error.error)?;
+        remove_if_there(&self.mark(&key)?)?;
         Ok(key)
     }
 
@@ -337,17 +451,7 @@ impl BlobStore for Folder {
     /// Moves the blob into the trash rather than deleting it, stamped with the time it went, so a
     /// build that still needs it, or a restore, can bring it back until [`BlobStore::purge`] lets it go.
     fn remove(&self, hash: &str) -> Result<()> {
-        let path = self.root.join(relative(hash)?);
-        let trashed = self.trashed(hash)?;
-        fs::create_dir_all(trashed.parent().unwrap_or(&self.root))?;
-        match fs::rename(&path, &trashed) {
-            Ok(()) => {}
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(error.into()),
-        }
-        // Renaming Keeps the Old Time; the Trash Counts From the Removal.
-        fs::OpenOptions::new().write(true).open(&trashed)?.set_modified(std::time::SystemTime::now())?;
-        Ok(())
+        Ok(move_aside(&self.root.join(relative(hash)?), &self.trashed(hash)?)?)
     }
 
     fn restore(&self, hash: &str) -> Result<bool> {
@@ -366,28 +470,29 @@ impl BlobStore for Folder {
 
     fn purge(&self, kept: std::time::Duration) -> Result<usize> {
         self.drop_unfinished()?;
-        let trash = self.root.join(TRASH);
-        let shards = match fs::read_dir(&trash) {
-            Ok(shards) => shards,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(0),
-            Err(error) => return Err(error.into()),
-        };
         let now = std::time::SystemTime::now();
         let mut purged = 0;
-        for shard in shards {
-            let shard = shard?.path();
-            if !shard.is_dir() {
-                continue;
-            }
-            for blob in fs::read_dir(&shard)? {
-                let blob = blob?;
-                if check(&blob.file_name().to_string_lossy()).is_err() {
+        for folder in [TRASH, DAMAGED] {
+            let shards = match fs::read_dir(self.root.join(folder)) {
+                Ok(shards) => shards,
+                Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                Err(error) => return Err(error.into()),
+            };
+            for shard in shards {
+                let shard = shard?.path();
+                if !shard.is_dir() {
                     continue;
                 }
-                let removed = blob.metadata()?.modified()?;
-                if now.duration_since(removed).is_ok_and(|age| age >= kept) {
-                    fs::remove_file(blob.path())?;
-                    purged += 1;
+                for blob in fs::read_dir(&shard)? {
+                    let blob = blob?;
+                    if check(&blob.file_name().to_string_lossy()).is_err() {
+                        continue;
+                    }
+                    let removed = blob.metadata()?.modified()?;
+                    if now.duration_since(removed).is_ok_and(|age| age >= kept) {
+                        fs::remove_file(blob.path())?;
+                        purged += 1;
+                    }
                 }
             }
         }
@@ -424,6 +529,99 @@ fn pieces(reader: &mut dyn Read, mut take: impl FnMut(&[u8]) -> std::io::Result<
             Err(error) if error.kind() == ErrorKind::Interrupted => {}
             Err(error) => return Err(error),
         }
+    }
+}
+
+/// Copies what `reader` yields to `file` and returns its hash and size. A second thread writes, so a large
+/// file takes as long as its slowest step rather than all of them in turn.
+fn copy_hashed(reader: &mut dyn Read, file: &mut fs::File) -> std::io::Result<(String, u64)> {
+    let mut hash = Sha256::new();
+    let mut piece = Vec::new();
+    let mut size = next_piece(reader, &mut piece, &mut hash)?;
+    if piece.len() < PIECE {
+        file.write_all(&piece)?;
+        return Ok((crate::hex(&hash.finalize()), size));
+    }
+    let (full, to_write) = mpsc::sync_channel::<Vec<u8>>(PIECES);
+    let (empty, to_fill) = mpsc::channel::<Vec<u8>>();
+    let copied = thread::scope(|scope| {
+        let writer = scope.spawn(move || -> std::io::Result<()> {
+            for piece in to_write {
+                file.write_all(&piece)?;
+                // The Reader Is Done When Nobody Takes the Buffer Back.
+                empty.send(piece).ok();
+            }
+            Ok(())
+        });
+        let mut buffers = 1;
+        let copied = loop {
+            let last = piece.len() < PIECE;
+            // The Writer Stops Early Only When It Failed, Which Joining It Tells.
+            if full.send(piece).is_err() || last {
+                break Ok(());
+            }
+            piece = match to_fill.try_recv() {
+                Ok(piece) => piece,
+                Err(_) if buffers < PIECES => {
+                    buffers += 1;
+                    Vec::new()
+                }
+                Err(_) => match to_fill.recv() {
+                    Ok(piece) => piece,
+                    Err(_) => break Ok(()),
+                },
+            };
+            match next_piece(reader, &mut piece, &mut hash) {
+                Ok(read) => size += read,
+                Err(error) => break Err(error),
+            }
+        };
+        drop(full);
+        copied.and(writer.join().unwrap_or_else(|panicked| panic::resume_unwind(panicked)))
+    });
+    copied.map(|()| (crate::hex(&hash.finalize()), size))
+}
+
+/// Fills `piece` anew from `reader`, adds it to `hash` and returns its size: less than [`PIECE`] at the end.
+fn next_piece(reader: &mut dyn Read, piece: &mut Vec<u8>, hash: &mut Sha256) -> std::io::Result<u64> {
+    piece.resize(PIECE, 0);
+    let mut filled = 0;
+    while filled < PIECE {
+        match reader.read(&mut piece[filled..]) {
+            Ok(0) => break,
+            Ok(read) => filled += read,
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    piece.truncate(filled);
+    hash.update(&piece);
+    Ok(filled as u64)
+}
+
+/// Waits until the disk holds the file at `path`.
+fn sync(path: &Path) -> std::io::Result<()> {
+    // Windows Flushes Only a File Open for Writing.
+    fs::OpenOptions::new().write(true).open(path)?.sync_all()
+}
+
+/// Moves the file at `path`, if there is one, to `aside`, stamped with the time it went.
+fn move_aside(path: &Path, aside: &Path) -> std::io::Result<()> {
+    if let Some(folder) = aside.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    match fs::rename(path, aside) {
+        // Renaming Keeps the Old Time; What Is Aside Is Kept for a While From Its Removal.
+        Ok(()) => fs::OpenOptions::new().write(true).open(aside)?.set_modified(std::time::SystemTime::now()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn remove_if_there(path: &Path) -> std::io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
     }
 }
 
@@ -492,4 +690,85 @@ fn a_file_streams_in_and_out_and_only_whole_and_right_ones_stay() {
     fs::write(folder.local_path(&key).unwrap(), b"damaged").unwrap();
     assert!(matches!(folder.verify(&key), Err(Error::Corrupt(_))));
     assert!(matches!(folder.copy_to(&key, &mut Vec::new()), Err(Error::Corrupt(_))));
+}
+
+#[test]
+fn copying_keeps_every_byte_and_reports_the_side_that_failed() {
+    struct Failing(usize);
+    impl Read for Failing {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            let read = buffer.len().min(self.0);
+            self.0 -= read;
+            match read {
+                0 => Err(std::io::Error::other("stopped")),
+                _ => Ok(read),
+            }
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("copy");
+    for size in [0, 1, PIECE - 1, PIECE, PIECE + 1, 9 * PIECE, 9 * PIECE + 7] {
+        let bytes: Vec<u8> = (0..size).map(|at| (at % 251) as u8).collect();
+        let copied = copy_hashed(&mut bytes.as_slice(), &mut fs::File::create(&path).unwrap()).unwrap();
+        assert_eq!(copied, (hash(&bytes), size as u64));
+        assert!(fs::read(&path).unwrap() == bytes, "{size}");
+    }
+    for size in [0, 9 * PIECE + 7] {
+        let failed = copy_hashed(&mut Failing(size), &mut fs::File::create(&path).unwrap()).unwrap_err();
+        assert_eq!(failed.to_string(), "stopped");
+    }
+    let bytes = vec![0; 20 * PIECE];
+    let mut read_only = fs::File::open(&path).unwrap();
+    assert!(copy_hashed(&mut bytes.as_slice(), &mut read_only).is_err(), "a disk that refuses ends the copy");
+}
+
+#[test]
+fn a_blob_is_marked_until_the_disk_confirms_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let folder = Folder::new(tmp.path());
+    let (key, size) = folder.put_unconfirmed(&mut b"abc".as_slice()).unwrap();
+    assert_eq!((key.as_str(), size), (hash(b"abc").as_str(), 3));
+    assert_eq!(folder.get(&key).unwrap(), b"abc", "it reads right away");
+    assert_eq!(folder.unconfirmed().unwrap(), [key.as_str()]);
+    assert_eq!(folder.list().unwrap(), [key.as_str()], "its mark is no blob");
+    folder.confirm(&key).unwrap();
+    assert!(folder.unconfirmed().unwrap().is_empty());
+
+    folder.put_unconfirmed(&mut b"abc".as_slice()).unwrap();
+    assert!(folder.unconfirmed().unwrap().is_empty(), "one the disk holds stays confirmed");
+    folder.put(b"kept").unwrap();
+    assert!(folder.unconfirmed().unwrap().is_empty(), "the other ways in wait for the disk");
+}
+
+#[test]
+fn a_blob_a_power_cut_damaged_is_set_aside_and_comes_back_when_stored_again() {
+    let tmp = tempfile::tempdir().unwrap();
+    let folder = Folder::new(tmp.path());
+    let damage = |bytes: &[u8]| {
+        let (key, _) = folder.put_unconfirmed(&mut b"abc".as_slice()).unwrap();
+        fs::write(folder.local_path(&key).unwrap(), bytes).unwrap();
+        key
+    };
+    let key = damage(b"");
+    assert!(!folder.settle(&key).unwrap());
+    assert!(matches!(folder.local_path(&key), Err(Error::Missing(_))));
+    assert!(folder.unconfirmed().unwrap().is_empty());
+    assert!(folder.list().unwrap().is_empty());
+    assert!(tmp.path().join(DAMAGED).join(relative(&key).unwrap()).is_file(), "what is left of it is kept for a while");
+    assert_eq!(folder.purge(std::time::Duration::ZERO).unwrap(), 1);
+
+    // Stored Again Before Anything Checked It: the Damaged One Makes Way, However the Bytes Come.
+    let key = damage(b"abx");
+    folder.put_unconfirmed(&mut b"abc".as_slice()).unwrap();
+    assert_eq!(folder.get(&key).unwrap(), b"abc");
+    assert!(folder.settle(&key).unwrap(), "a whole one stays");
+    assert!(folder.unconfirmed().unwrap().is_empty());
+    folder.remove(&key).unwrap();
+    folder.purge(std::time::Duration::ZERO).unwrap();
+    let key = damage(b"ab");
+    folder.put(b"abc").unwrap();
+    assert_eq!(folder.get(&key).unwrap(), b"abc");
+    assert!(folder.unconfirmed().unwrap().is_empty());
+
+    assert!(!folder.settle(&hash(b"never stored")).unwrap());
 }
