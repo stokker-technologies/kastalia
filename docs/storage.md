@@ -12,7 +12,8 @@ Every page, block, property and reference is a row you can query with ordinary S
 
 - The app opens the database in **WAL mode** (`PRAGMA journal_mode = WAL`). Readers never block the
   writer, and a reader only ever sees whole committed transactions. Every app change, including undo
-  and redo, is one transaction.
+  and redo, is one transaction. The app writes on a thread of its own (`Workspace::save_in_background`),
+  so a row can follow the screen by a moment while the disk is busy.
 - Readers should open the file read-only, for example `sqlite3 -readonly graph.db` or
   `file:graph.db?mode=ro` as a URI. They should also set a busy timeout.
 - `PRAGMA application_id` is `0x53594C4C` ("SYLL").

@@ -95,7 +95,7 @@ pub(crate) fn upgrade(tx: &Transaction<'_>) -> Result<()> {
     let projected = merge.projection();
     let mut ids = merge.affected(&delta);
     ids.extend(graph.nodes.keys().chain(graph.tombstones.keys()).copied());
-    batch::write_nodes(tx, &projected.graph, &merge, &ids)?;
+    batch::write_rows(tx, &batch::rows(&projected.graph, &merge, &ids))?;
     tx.execute("UPDATE meta SET value=?1 WHERE key='hlc'", [clock.packed().to_string()])?;
     Ok(())
 }

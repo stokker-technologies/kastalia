@@ -69,7 +69,7 @@ impl Outliner {
         let Some(file) = self.workspace.read(|graph| graph.node(block).and_then(|node| file_block::find(node, hash))) else { return };
         let file = file.file;
         let Ok(path) = self.workspace.blobs().local_path(&file.hash) else { return };
-        let Some((width, height)) = self.attachments.image_size(&file.hash, &path) else { return };
+        let Some((width, height)) = self.attachments.image_size(&file.hash, &path).flatten() else { return };
         let image = Backdrop {
             hash: file.hash,
             size: (width.max(1) as f32, height.max(1) as f32),

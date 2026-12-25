@@ -765,6 +765,8 @@ mod tests {
         let snippets = no_worker();
         assert!(segments("no math here", &palette, &math, &snippets, 1., &|_, _| None).is_none());
         assert!(segments("broken $frac(1$ only", &palette, &math, &snippets, 1., &|_, _| None).is_none());
+        assert!(segments("so $a^2$ holds", &palette, &math, &snippets, 1., &|_, _| None).is_none(), "the source shows meanwhile");
+        math.settle();
         let segments = segments("so $a^2$ holds", &palette, &math, &snippets, 1., &|_, _| None).unwrap();
         assert_eq!(segments.len(), 5);
         assert!(matches!(&segments[4], Segment::LineEnd { caret: 14, blank: false, more: false }));
@@ -777,6 +779,8 @@ mod tests {
     #[::core::prelude::v1::test]
     fn display_math_drops_the_spaces_around_it() {
         let math = Math::new();
+        segments("so $ x^2 $ ends", &Palette::light(), &math, &no_worker(), 1., &|_, _| None);
+        math.settle();
         let segments = segments("so $ x^2 $ ends", &Palette::light(), &math, &no_worker(), 1., &|_, _| None).unwrap();
         let texts: Vec<_> = segments
             .iter()

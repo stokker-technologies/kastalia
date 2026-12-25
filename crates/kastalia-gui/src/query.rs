@@ -72,13 +72,16 @@ const SUGGESTIONS: usize = 10;
 
 /* === Type Aliases === */
 
+/// The property keys, and the revision they were read at unless some of its edits were not stored yet.
+type Keys = (Option<u64>, Rc<Vec<String>>);
+
 /* === Structs === */
 
 /// The answers of the query blocks drawn lately, and each table's sort and rows shown.
 #[derive(Default)]
 pub struct Queries {
     answers: RefCell<HashMap<NodeId, Rc<Answer>>>,
-    keys: RefCell<Option<(u64, Rc<Vec<String>>)>>,
+    keys: RefCell<Option<Keys>>,
     /// A table's sort chosen by a header click: the column and whether descending.
     sorts: RefCell<HashMap<NodeId, (usize, bool)>>,
     shown: RefCell<HashMap<NodeId, usize>>,
@@ -87,7 +90,8 @@ pub struct Queries {
 /// What a query block's text asks for and what it found.
 pub struct Answer {
     body: String,
-    revision: u64,
+    /// The graph's revision, unless some of its edits were not stored yet.
+    revision: Option<u64>,
     today: Day,
     pub statement: Statement,
     pub problems: Vec<Problem>,
@@ -134,6 +138,11 @@ impl Queries {
     /// The answer last computed for `block`, if any, without running anything.
     pub fn cached(&self, block: NodeId) -> Option<Rc<Answer>> {
         self.answers.borrow().get(&block).cloned()
+    }
+
+    /// Whether any query block was drawn lately.
+    pub fn any(&self) -> bool {
+        !self.answers.borrow().is_empty()
     }
 }
 
@@ -192,12 +201,14 @@ impl Outliner {
     /// The answer for the query block `block` holding `body`: kept while the graph, the text and the
     /// day stay the same, run again otherwise.
     pub(crate) fn query_answer(&self, block: NodeId, body: &str) -> Rc<Answer> {
-        let revision = self.workspace.revision();
+        // The Database Answers, So Until the Latest Edit Is Stored the Last Answer Stays.
+        let settled = self.workspace.is_settled();
+        let revision = settled.then(|| self.workspace.revision());
         let scope = QueryScope::now();
         let today = scope.context.today;
         if let Some(answer) = self.queries.answers.borrow().get(&block)
             && answer.body == body
-            && answer.revision == revision
+            && (!settled || answer.revision == revision)
             && answer.today == today
         {
             return answer.clone();
@@ -229,11 +240,12 @@ impl Outliner {
         answer
     }
 
-    /// The graph's property keys, read once per revision.
+    /// The graph's property keys, read once per stored revision.
     fn property_keys(&self) -> Rc<Vec<String>> {
-        let revision = self.workspace.revision();
+        let settled = self.workspace.is_settled();
+        let revision = settled.then(|| self.workspace.revision());
         if let Some((at, keys)) = self.queries.keys.borrow().as_ref()
-            && *at == revision
+            && (!settled || *at == revision)
         {
             return keys.clone();
         }

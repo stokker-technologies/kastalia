@@ -175,7 +175,10 @@ impl Outliner {
             }
         };
         let (opening, migration) = (self.typst.opening, self.old_templates());
+        let settling = self.workspace.settling();
         let working = cx.background_spawn(async move {
+            // The Pass Reads the Change Log From the Disk.
+            settling.wait().await;
             // Before the Pass, Which Loads the Person's Folder Along With the Graph's.
             let moved = migration
                 .map(|(old, chosen)| kastalia_export::template::migrate(&old, chosen.as_deref(), &user).map_err(|error| error.to_string()));

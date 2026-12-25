@@ -119,16 +119,20 @@ impl Outliner {
         if self.busy_with_backup(cx) {
             return;
         }
-        self.commit_text(window, cx);
-        let written = self.workspace.save_pending();
-        if self.report(written).is_none() {
+        if !self.commit_text(window, cx) {
             return cx.notify();
         }
         let Some(database) = self.workspace.path().map(Path::to_owned) else { return };
         let (graph, blobs) = (self.graph_name.clone(), self.workspace.blob_store());
         let progress = self.start_backup(format!("Backing up {graph}"), cx);
-        let path = target.clone();
-        let saved = cx.background_spawn(async move { archive::save(&database, blobs.as_ref(), &path, progress.hear()) });
+        let (path, settling) = (target.clone(), self.workspace.settling());
+        let saved = cx.background_spawn(async move {
+            // The Backup Is Read From the Disk, So It Waits for the Edits Still on Their Way There.
+            if !settling.wait().await {
+                return Err("recent edits could not be saved".to_owned());
+            }
+            archive::save(&database, blobs.as_ref(), &path, progress.hear()).map_err(|error| error.to_string())
+        });
         cx.spawn(async move |this, cx| {
             let saved = saved.await;
             this.update(cx, |this, cx| {
@@ -384,6 +388,7 @@ mod tests {
             let today = this.workspace.today().unwrap();
             let block = this.workspace.read(|graph| graph.node(today).unwrap().children[0]);
             this.workspace.place_files(block, None, &[("plan.pdf".to_owned(), b"the plan".to_vec())]).unwrap();
+            this.workspace.save_pending().unwrap();
         });
         (window, outliner)
     }

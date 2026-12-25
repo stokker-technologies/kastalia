@@ -442,8 +442,9 @@ or clock. A snippet has a 3-second deadline, and the worker arms the app's globa
 past 512 MB ends it. Its answer is a coloured image on the text's baseline, kept per project fingerprint, source, size,
 scale and ink; the GUI's `snippet` module asks for missing ones off the UI thread. The
 `Formulas` cache keys on source, size and scale, and the GUI's `Math` keeps the tinted image per
-theme colour, so a frame that draws a block again only looks both up; a new window scale or the
-cache limit hands the old images back to the window. Formulas are set 1.2 times the text size so
+theme colour, so a frame that draws a block again only looks both up; a new one is typeset off the
+UI thread while its source shows. A new window scale hands the old images back to the window, as
+does the cache limit for those no longer shown. Formulas are set 1.2 times the text size so
 their lowercase matches Roboto's x-height. The math font is bundled, so nothing is fetched or read
 from the system.
 
@@ -583,7 +584,11 @@ import report counts them instead. The reader refuses schema majors it was not w
 
 The workspace persists the exact originals, ledger changes, structural history, affected
 projection rows, clock and receipts in one transaction. Failed writes retain the prepared
-batch for retry before another publication. The store restores the merge indexes from SQLite.
+batch for retry before another publication. In the app this transaction runs on a writer thread
+(`kastalia-storage`'s `Writer`): an edit copies out the rows it changed, hands them over and returns,
+so typing and drawing never wait for the disk. Calls from sync, agents and plugins start once earlier
+edits are stored, and are answered once their own are. Quitting and switching graphs wait for the
+writer. The store restores the merge indexes from SQLite.
 On larger graphs, building the search index overlaps loading merge state. A restored
 merge keeps the newest explicit scalar candidate even when masked by a birth or waiting
 for a missing node. SQLite retains the complete operation log for deduplication and transfer. [docs/storage.md](storage.md) is the format contract for other readers.
@@ -614,6 +619,7 @@ unchanged.
 | `app` | The `Outliner` view state, actions, key bindings and every command that commits an edit |
 | `sidebar` | Graph switcher, finder, navigation, favorites, recent pages and the create button |
 | `page` | Page, journal and reference rendering |
+| `stream` | The main column as a list of items (a page's head, each block, each referencing page) that lays out and draws only the ones in view, keeps the focused one drawn, and scrolls to a block |
 | `media` | Recording probes, session playback, inline audio controls and the compact player |
 | `panels` | The right sidebar and its panels (Pages, Agent Edits with agent pairing), chosen under View > Panels |
 | `views` | Tags, properties and the headings the views share |
@@ -636,7 +642,8 @@ unchanged.
 | `snippet` | Asking `kastalia-math`'s sandboxed worker for Typst snippet images off the UI thread and keeping them at the window's scale |
 | `format` | Formatting while editing: the shortcuts and the toolbar over a selection, block markup from slash commands, and Markdown habits converted as typed |
 | `export` | The Export dialog: the pages, the format and where to save |
-| `math` | Formula images: typeset by `kastalia-math`, tinted with the theme's ink and cached |
+| `math` | Formula images: typeset by `kastalia-math` off the UI thread, tinted with the theme's ink and cached |
+| `later` | What a frame needs but must not wait for (formulas, the pictures of drawings, image sizes): asked for while drawing, worked out on a background thread, then drawn |
 | `theme` | Palettes, the bundled Roboto fonts and reading theme files |
 | `pack` | The organization pack: finding the installed `organization/` folder, its label, organization, logos, icon, themes, fonts, radii and update policy, and the compiled-in fallback |
 | `menu` | The menu bar's commands; `Menus::add` extends a menu for later contributions such as plugins |

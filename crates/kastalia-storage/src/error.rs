@@ -73,6 +73,10 @@ pub enum Error {
     #[error("this relay log belongs to graph {stored}, not {wanted}")]
     ForeignRelay { stored: String, wanted: String },
 
+    /// The writer's last attempt failed; its saves wait in memory and are tried again.
+    #[error("{0}")]
+    Unsaved(String),
+
     #[error("stored node {id} has unknown {field} {value:?}")]
     Corrupt { id: String, field: &'static str, value: String },
 }

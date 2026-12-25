@@ -62,6 +62,7 @@ mod graph_view;
 mod graphs;
 mod image_board;
 mod keymap;
+mod later;
 mod layouts;
 mod lock;
 mod math;
@@ -103,6 +104,7 @@ mod slash;
 mod snippet;
 mod sources;
 mod spelling;
+mod stream;
 mod sync_status;
 mod syntax;
 mod system;
@@ -188,6 +190,10 @@ pub(crate) fn open(path: PathBuf, remotes: Option<&[kastalia_registry::Remote]>)
         Workspace::open_with_project(&path, links.as_deref(), &user).map_err(|source| Error::Workspace { path: path.clone(), source })?;
     collect(&workspace);
     arrange(&mut workspace);
+    // The Window Never Waits for the Disk. GPUI's Test Scheduler Refuses Wakes From the Writer's Thread.
+    if !cfg!(test) {
+        workspace.save_in_background().map_err(|source| Error::Workspace { path: path.clone(), source })?;
+    }
     tracing::info!(path = %path.display(), "opened graph");
     Ok(workspace)
 }
