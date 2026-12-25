@@ -719,18 +719,18 @@ impl Outliner {
             };
             let (url, account) = (url.to_owned(), account.to_owned());
             return self.switch_then(&staying, window, cx, move |this, opened, window, cx| match opened {
-                true => this.drop_account(&url, &account, going, window, cx),
+                true => this.finish_removal(&url, &account, going, window, cx),
                 false => {
                     this.account.attempt.error = Some("The open graph cannot be closed yet. Try again in a moment.".into());
                     cx.notify();
                 }
             });
         }
-        self.drop_account(url, account, going, window, cx);
+        self.finish_removal(url, account, going, window, cx);
     }
 
     /// Forgets the account and deletes `going`, its graphs here, none of which is open.
-    fn drop_account(&mut self, url: &str, account: &str, going: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+    fn finish_removal(&mut self, url: &str, account: &str, going: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         let server = self.account_server();
         self.forget_account(url, account, window, cx);
         self.end_account_form(format!("Logged out of {server}."), window, cx);
