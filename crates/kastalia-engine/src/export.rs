@@ -334,7 +334,7 @@ impl Exporter {
             let done = read(host, principal, move |graph| graph.workspace_mut()?.commit_project(prepared).map_err(Error::from)).await??;
             match done {
                 Some((report, _)) if !report.pending.is_empty() => {
-                    let names = report.pending.join(", ");
+                    let names = report.pending.into_keys().collect::<Vec<_>>().join(", ");
                     return Err(Error::Export(format!("these Typst files have not arrived yet: {names}. Try again in a moment.")));
                 }
                 Some((_, project)) => return Ok(project),

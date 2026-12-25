@@ -357,31 +357,6 @@ impl Store {
         self.counter
     }
 
-    /// Identity of the current attachment operation, including a detach.
-    pub fn file_version(&self, file: FileId) -> Option<(NodeId, i64)> {
-        self.merge.ledger().get(&kastalia_domain::merge::Field::File(file)).map(|v| (v.device, v.counter))
-    }
-
-    /// Follow the winning file's observed predecessors. An old or unknown predecessor
-    /// cannot prove that a local publication was incorporated.
-    pub fn observed_file(&self, file: FileId, local: i64) -> Result<bool> {
-        let Some(v) = self.merge.ledger().get(&kastalia_domain::merge::Field::File(file)) else { return Ok(false) };
-        let (mut device, mut counter) = (v.device, v.counter);
-        let mut query = self.connection.prepare("SELECT edit FROM changes WHERE device=?1 AND counter=?2")?;
-        // Bound work on an untrusted log, including cycles in supplied edit names.
-        for _ in 0..128 {
-            if device == self.device && counter == local {
-                return Ok(true);
-            }
-            let Some(edit) = query.query_row(params![device.to_string(), counter], |row| row.get::<_, String>(0)).optional()? else {
-                break;
-            };
-            let Some((id, n)) = predecessor(&edit) else { break };
-            (device, counter) = (id, n);
-        }
-        Ok(false)
-    }
-
     pub fn cursor(&self, link: i64) -> Result<i64> {
         Ok(self.connection.query_row("SELECT cursor FROM sync_links WHERE link=?1", [link], |r| r.get(0))?)
     }
@@ -526,13 +501,6 @@ fn epoch(db: &Connection, link: i64) -> Result<i64> {
     Ok(db.query_row("SELECT coalesce((SELECT CAST(value AS INTEGER) FROM sync_state WHERE key='outbox/'||?1),0)", [link], |r| r.get(0))?)
 }
 
-/// Relationship of a winning attachment to a local publication.
-pub enum FileHistory {
-    Observed,
-    Concurrent(Option<String>),
-    Unknown,
-}
-
 fn predecessor(edit: &str) -> Option<(NodeId, i64)> {
     let (device, counter) = edit.strip_prefix("typst/")?.split_once('/')?;
     Some((NodeId::parse(device)?, counter.parse().ok()?))
@@ -546,46 +514,37 @@ impl Log {
         Ok(Self { connection, pending: BTreeMap::new() })
     }
 
-    /// Find the last common attachment when two writers have already published.
-    /// Follow only predecessors of this file and bound traversal of untrusted logs.
-    pub fn file_history(&self, file: FileId, local: (NodeId, i64), winner: (NodeId, i64)) -> Result<FileHistory> {
-        let mut query = self.connection.prepare("SELECT edit,payload FROM changes WHERE device=?1 AND counter=?2 AND op='file'")?;
-        let mut seen = BTreeMap::<_, Option<String>>::new();
-        for start in [winner, local] {
-            let mut current = start;
-            let mut reached_root = false;
-            for _ in 0..128 {
-                if start == winner && current == local {
-                    return Ok(FileHistory::Observed);
-                }
-                if let Some(hash) = seen.get(&current) {
-                    return Ok(if start == winner { FileHistory::Unknown } else { FileHistory::Concurrent(hash.clone()) });
-                }
-                let Some((edit, payload)) = query
-                    .query_row(params![current.0.to_string(), current.1], |row| Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?)))
-                    .optional()?
-                else {
-                    return Ok(FileHistory::Unknown);
-                };
-                let Some(Op::File(set)) = decode_op(&kastalia_protocol::decode(&payload)?) else { return Ok(FileHistory::Unknown) };
-                if set.file != file {
-                    return Ok(FileHistory::Unknown);
-                }
-                if start == winner {
-                    seen.insert(current, set.entry.map(|f| f.hash));
-                }
-                if edit == "typst" {
-                    reached_root = true;
-                    break;
-                }
-                let Some(parent) = predecessor(&edit) else { return Ok(FileHistory::Unknown) };
-                current = parent;
+    /// Whether the version of `file` that won was written by someone who had seen `local`, by way of
+    /// the version each write names as the one it replaced. A log that cannot tell means no.
+    pub fn file_follows(&self, file: FileId, local: (NodeId, i64)) -> Result<bool> {
+        let Some((mut version, _)) = self.file_winner(file)? else { return Ok(false) };
+        let mut query = self.connection.prepare("SELECT edit FROM changes WHERE device=?1 AND counter=?2")?;
+        // Bound work on an untrusted log, including cycles in supplied edit names.
+        for _ in 0..128 {
+            if version == local {
+                return Ok(true);
             }
-            if !reached_root {
-                return Ok(FileHistory::Unknown);
-            }
+            let edit = query.query_row(params![version.0.to_string(), version.1], |row| row.get::<_, String>(0)).optional()?;
+            let Some(replaced) = edit.as_deref().and_then(predecessor) else { break };
+            version = replaced;
         }
-        Ok(FileHistory::Concurrent(None))
+        Ok(false)
+    }
+
+    /// When the version of `file` that won was written, in milliseconds since 1970.
+    pub fn file_written(&self, file: FileId) -> Result<Option<i64>> {
+        let Some((_, hlc)) = self.file_winner(file)? else { return Ok(None) };
+        Ok(Some(kastalia_domain::merge::Hlc::from_packed(hlc)?.physical_ms()))
+    }
+
+    fn file_winner(&self, file: FileId) -> Result<Option<((NodeId, i64), i64)>> {
+        let found: Option<(String, i64, i64)> = self
+            .connection
+            .query_row("SELECT device,counter,hlc FROM ledger WHERE entity=?1 AND field='file'", [NodeId(file.0).to_string()], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .optional()?;
+        found.map(|(device, counter, hlc)| Ok(((parse_id(&device)?, counter), hlc))).transpose()
     }
 
     /// The latest sequence number.

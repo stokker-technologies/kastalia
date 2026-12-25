@@ -12,7 +12,7 @@
 /* === Imports === */
 
 use hayagriva::{Library, io};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use yaml_rust2::parser::{Event, Parser};
 use yaml_rust2::scanner::Marker;
 
@@ -121,67 +121,6 @@ pub fn append(text: &str, entries: impl IntoIterator<Item = Entry>) -> Result<(S
     Ok((updated, report))
 }
 
-/// Combine independent edits without serializing the original entries. An ambiguous
-/// mapping, reorder, conflicting edit or changed interpretation requires a conflict copy.
-pub fn merge(base: Option<&[u8]>, ours: Option<&[u8]>, theirs: Option<&[u8]>) -> Option<Vec<u8>> {
-    let base = std::str::from_utf8(base.unwrap_or_default()).ok()?;
-    let ours = std::str::from_utf8(ours?).ok()?;
-    let theirs = std::str::from_utf8(theirs?).ok()?;
-    let original = parse(base).ok()?;
-    let left = parse(ours).ok()?;
-    let right = parse(theirs).ok()?;
-
-    // Appends preserve even comments between the last entry and the new keys.
-    if let (Some(a), Some(b)) = (ours.strip_prefix(base), theirs.strip_prefix(base))
-        && (base.is_empty() || base.ends_with('\n') || [a, b].iter().all(|tail| tail.starts_with('\n') || tail.starts_with("\r\n")))
-        && left.len() > original.len()
-        && right.len() > original.len()
-    {
-        for text in [a, b] {
-            if !text.trim().is_empty() && parse(text).ok()?.keys().any(|key| original.get(key).is_some()) {
-                return None;
-            }
-        }
-        let mut combined = theirs.to_owned();
-        join(&mut combined, a);
-        if let Ok(all) = parse(&combined)
-            && all.keys().all(|key| left.get(key).is_some() || right.get(key).is_some())
-            && left.iter().chain(right.iter()).all(|entry| all.get(entry.key()) == Some(entry))
-        {
-            return Some(combined.into_bytes());
-        }
-    }
-
-    let (header, before) = split(base, &original)?;
-    let (a, local) = split(ours, &left)?;
-    let (b, remote) = split(theirs, &right)?;
-    let mut output = select(header, a, b)?.to_owned();
-    let mut expected = Library::new();
-    let mut seen = HashSet::new();
-    for key in right.keys().chain(left.keys()).chain(original.keys()) {
-        if !seen.insert(key) {
-            continue;
-        }
-        let entry = select(original.get(key), left.get(key), right.get(key))?;
-        let raw = select(before.get(key), local.get(key), remote.get(key))?;
-        match (raw, entry) {
-            (Some(raw), Some(entry)) => {
-                join(&mut output, raw);
-                expected.push(entry);
-            }
-            (None, None) => {}
-            _ => return None,
-        }
-    }
-    // Do not silently undo a reordering or move a key past a comment.
-    for side in [&left, &right] {
-        if !side.keys().filter(|key| expected.get(key).is_some()).eq(expected.keys().filter(|key| side.get(key).is_some())) {
-            return None;
-        }
-    }
-    (parse(&output).ok()? == expected).then(|| output.into_bytes())
-}
-
 /* === Private Functions === */
 
 pub(crate) fn parse(text: &str) -> Result<Library, Error> {
@@ -212,33 +151,6 @@ pub(crate) fn join(out: &mut String, more: &str) {
         out.push('\n');
     }
     out.push_str(more);
-}
-
-fn select<T: PartialEq>(base: T, ours: T, theirs: T) -> Option<T> {
-    if ours == base || ours == theirs {
-        Some(theirs)
-    } else if theirs == base {
-        Some(ours)
-    } else {
-        None
-    }
-}
-
-fn split<'a>(text: &'a str, library: &Library) -> Option<(&'a str, BTreeMap<String, &'a str>)> {
-    let parts = parts(text);
-    if !library.keys().eq(parts.iter().map(|part| part.key.as_str())) {
-        return None;
-    }
-    let mut offset = text.len();
-    let mut entries = BTreeMap::new();
-    for part in parts.into_iter().rev() {
-        offset = offset.checked_sub(part.text.len())?;
-        if !text.get(offset..)?.starts_with(part.text) || offset > 0 && !text[..offset].ends_with('\n') {
-            return None;
-        }
-        entries.insert(part.key, part.text);
-    }
-    Some((&text[..offset], entries))
 }
 
 fn parts(text: &str) -> Vec<Part<'_>> {
@@ -367,22 +279,6 @@ mod tests {
     }
 
     #[test]
-    fn never_splice_a_continued_comment_into_a_live_entry() {
-        let base = "a: {type: Book}\n# ";
-        let ours = format!("{base}draft: {{type: Book}}\nb: {{type: Book}}\n");
-        let theirs = format!("{base}\nc: {{type: Book}}\n");
-        for (left, right) in [(&ours, &theirs), (&theirs, &ours)] {
-            if let Some(bytes) = merge(Some(base.as_bytes()), Some(left.as_bytes()), Some(right.as_bytes())) {
-                let text = std::str::from_utf8(&bytes).unwrap();
-                assert!(text.contains("# draft:"));
-                let entries = parse(text).unwrap();
-                assert_eq!(entries.len(), 3);
-                assert!(entries.get("draft").is_none());
-            }
-        }
-    }
-
-    #[test]
     fn imported_and_cited_organization_keeps_its_written_name() {
         let text = "acme: {type: Book, author: {name: \"Acme, Inc.\"}}\n";
         let bib = Bibliography::read(text);
@@ -419,24 +315,9 @@ mod tests {
     }
 
     #[test]
-    fn independent_changes_and_conflicts() {
-        let base = b"# keep\na: {type: Book}\nb: {type: Book}\n";
-        let ours = b"# keep\na: {type: Web}\nb: {type: Book}\n";
-        let theirs = b"# keep\na: {type: Book}\nb: {type: Report}\n";
-        let result = merge(Some(base), Some(ours), Some(theirs)).unwrap();
-        assert_eq!(result, b"# keep\na: {type: Web}\nb: {type: Report}\n");
-        assert!(merge(Some(base), Some(ours), Some(b"a: {type: Tweet}")).is_none());
-        assert!(merge(None, Some(ours), Some(b"oops: [")).is_none());
-    }
-
-    #[test]
-    fn malformed_middle_and_reordered_entries() {
+    fn a_malformed_entry_leaves_the_others_readable() {
         let bib = Bibliography::read("a: {type: Book}\nbad: [\nc: {type: Web}\n");
         assert!(bib.get("a").is_some() && bib.get("c").is_some());
         assert_eq!(bib.problems[0].key.as_deref(), Some("bad"));
-        let base = b"a: {type: Book}\nb: {type: Book}\n";
-        let reordered = b"b: {type: Book}\na: {type: Book}\n";
-        let changed = b"a: {type: Web}\nb: {type: Book}\n";
-        assert!(merge(Some(base), Some(reordered), Some(changed)).is_none());
     }
 }
