@@ -37,9 +37,6 @@ pub struct GraphRecord {
     pub name: Vec<u8>,
     pub created_at: i64,
 
-    /// Where the graph's folder is: relative to the graph library, or absolute.
-    pub folder: String,
-
     /// The member list its owner signed, and that list's version; 0 before the first one.
     pub list: Vec<u8>,
     pub version: i64,
@@ -189,12 +186,9 @@ pub enum Changed {
 impl Control {
     // --- Graphs ---
 
-    /// Records a graph without a member list, whose folder is `folder`.
-    pub fn add_graph(&mut self, id: &str, owner: &str, folder: &str) -> Result<()> {
-        self.connection.execute(
-            "INSERT INTO graphs (id, owner, name, created_at, folder) VALUES (?1, ?2, x'', ?3, ?4)",
-            params![id, owner, now(), folder],
-        )?;
+    /// Records a graph without a member list.
+    pub fn add_graph(&mut self, id: &str, owner: &str) -> Result<()> {
+        self.connection.execute("INSERT INTO graphs (id, owner, name, created_at) VALUES (?1, ?2, x'', ?3)", params![id, owner, now()])?;
         Ok(())
     }
 
@@ -213,16 +207,16 @@ impl Control {
     pub fn graphs(&self, account: &str, after: Option<(i64, &str)>, limit: usize) -> Result<Vec<(GraphRecord, Role)>> {
         let mut statement = self.connection.prepare(
             "SELECT * FROM (
-                 SELECT id, owner, name, created_at, folder, list, version, deleted_at, 'owner' AS role FROM graphs WHERE owner = ?1
+                 SELECT id, owner, name, created_at, list, version, deleted_at, 'owner' AS role FROM graphs WHERE owner = ?1
                  UNION ALL
-                 SELECT g.id, g.owner, g.name, g.created_at, g.folder, g.list, g.version, g.deleted_at, m.role
+                 SELECT g.id, g.owner, g.name, g.created_at, g.list, g.version, g.deleted_at, m.role
                  FROM graphs g JOIN members m ON m.graph = g.id WHERE m.account = ?1 AND (m.expires_at IS NULL OR m.expires_at > ?5)
              )
              WHERE deleted_at IS NULL AND (?2 IS NULL OR (created_at, id) > (?2, ?3))
              ORDER BY created_at, id LIMIT ?4",
         )?;
         let (created_at, id) = after.unzip();
-        let rows = statement.query_map(params![account, created_at, id, limit_of(limit), now()], |row| Ok((graph(row)?, role(row, 8)?)))?;
+        let rows = statement.query_map(params![account, created_at, id, limit_of(limit), now()], |row| Ok((graph(row)?, role(row, 7)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -593,7 +587,7 @@ pub(super) fn insert_pin(connection: &Connection, graph: &str, account: &str, nu
 }
 
 /// The columns [`graph`] reads, in its order.
-const GRAPH: &str = "SELECT id, owner, name, created_at, folder, list, version FROM graphs";
+const GRAPH: &str = "SELECT id, owner, name, created_at, list, version FROM graphs";
 
 fn graph(row: &Row<'_>) -> rusqlite::Result<GraphRecord> {
     Ok(GraphRecord {
@@ -601,9 +595,8 @@ fn graph(row: &Row<'_>) -> rusqlite::Result<GraphRecord> {
         owner: row.get(1)?,
         name: row.get(2)?,
         created_at: row.get(3)?,
-        folder: row.get(4)?,
-        list: row.get(5)?,
-        version: row.get(6)?,
+        list: row.get(4)?,
+        version: row.get(5)?,
     })
 }
 
@@ -652,7 +645,7 @@ mod tests {
             };
             control.create_account(id, &keys, None, None).unwrap();
         }
-        control.add_graph("g", "ana", "").unwrap();
+        control.add_graph("g", "ana").unwrap();
         assert_eq!(control.change_graphs("ana", &[next(1, &[], &[], &["ana"])]).unwrap(), Changed::Done);
         control
     }
@@ -840,7 +833,7 @@ mod tests {
     #[test]
     fn several_graphs_change_together_or_not_at_all() {
         let mut control = shared();
-        control.add_graph("h", "kim", "").unwrap();
+        control.add_graph("h", "kim").unwrap();
         let other = Change {
             graph: "h".into(),
             ..next(1, &[], &[], &[])
@@ -873,7 +866,7 @@ mod tests {
     fn lists_page_by_their_order() {
         let mut control = shared();
         for id in ["b", "c", "a"] {
-            control.add_graph(id, "ana", "").unwrap();
+            control.add_graph(id, "ana").unwrap();
         }
         control.connection.execute("UPDATE graphs SET created_at = 7 WHERE id <> 'g'", []).unwrap();
         let ids = |after: Option<(i64, &str)>| {

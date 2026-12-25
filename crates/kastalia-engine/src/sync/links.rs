@@ -27,6 +27,7 @@ use super::sharing::Pin;
 use super::{PRINCIPAL, Role};
 use crate::error::{Error, Result};
 use crate::host::{Access, Host, Outcome};
+use kastalia_domain::NodeId;
 
 /* === Constants === */
 
@@ -130,31 +131,31 @@ pub fn pin_at(database: &Path, server: &str, account: &str) -> Result<Option<Pin
     Ok(kastalia_storage::Log::open(database)?.pin_for(server, account)?.and_then(|pin| Pin::from_bytes(&pin)))
 }
 
+/// The id of the graph at `database`, open or not.
+pub fn graph_at(database: &Path) -> Result<NodeId> {
+    Ok(kastalia_storage::Store::id_at(database)?)
+}
+
 /// How many changes of the graph at `database` the account `account` on `server` does not have yet.
 pub fn unsent(database: &Path, server: &str, account: &str) -> Result<i64> {
     Ok(kastalia_storage::Log::open(database)?.pending_for(server, account)?)
 }
 
 /// Follows every one of `destinations` for the graph `host` owns, whose database is `database`. The
-/// answer has one entry per destination, `None` where this device is signed out. A graph this device
-/// hosts follows nobody, so its answer is empty.
+/// answer has one entry per destination, `None` where this device is signed out.
 pub async fn follow_all(host: &Host, database: &Path, destinations: &[Destination]) -> Result<Vec<Option<Replica>>> {
     let entries: Vec<(String, String)> = destinations.iter().map(|to| (to.url.clone(), to.account.clone())).collect();
     let linked = host
         .run(PRINCIPAL.to_owned(), Access::Write, move |graph| {
             let store = graph.workspace_mut()?.store_mut();
-            if store.is_hosting() {
-                return Ok::<_, Error>(None);
-            }
             let entries: Vec<(&str, &str)> = entries.iter().map(|(url, account)| (url.as_str(), account.as_str())).collect();
-            Ok(Some((store.graph_id(), store.reconcile_links(&entries)?)))
+            Ok::<_, Error>((store.graph_id(), store.reconcile_links(&entries)?))
         })
         .await;
-    let linked = match linked {
+    let (graph, links) = match linked {
         Some(Outcome::Ran(linked)) => linked?,
         Some(Outcome::Declined) | None => return Err(Error::Sync("the graph was closed".into())),
     };
-    let Some((graph, links)) = linked else { return Ok(Vec::new()) };
     let addresses: Vec<_> = destinations.iter().map(Destination::address).collect();
     let follow = |((to, link), address): ((&Destination, i64), &Option<ServerAddress>)| {
         let server = address.clone()?;

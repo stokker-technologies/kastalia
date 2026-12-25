@@ -19,7 +19,7 @@ use kastalia_protocol::sync::v1 as pb;
 
 // Local Imports
 use kastalia_domain::NodeId;
-use kastalia_storage::{Envelope, Role, store::encode_op};
+use kastalia_storage::{Envelope, Role};
 
 /* === Public Functions === */
 
@@ -81,9 +81,4 @@ pub fn server_role(role: server_pb::Role) -> Option<Role> {
         server_pb::Role::Editor => Some(Role::Editor),
         server_pb::Role::Owner => Some(Role::Owner),
     }
-}
-
-/// The snapshot operations of a graph, encoded.
-pub fn snapshot_ops(graph: &kastalia_domain::Graph) -> Vec<kastalia_protocol::model::v1::Op> {
-    kastalia_domain::snapshot(graph).iter().map(encode_op).collect()
 }

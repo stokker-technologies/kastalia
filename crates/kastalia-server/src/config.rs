@@ -46,8 +46,8 @@ pub struct Config {
     /// The folder that holds the account database and deleted graphs.
     pub data: PathBuf,
 
-    /// The graph library: a folder per graph, with its `graph.db` and `files`. `data/graphs` for a
-    /// server of its own; the app's library when the app runs it.
+    /// The folder of the graphs it relays, one folder each: `graphs` in `data` for a server of its own,
+    /// `shared` for the one the app runs.
     pub library: PathBuf,
 
     /// Where to listen for gRPC, gRPC-Web and health checks.
@@ -86,8 +86,8 @@ pub struct Config {
     /// How long a device may go unused before its token stops working.
     pub device_idle: Duration,
 
-    /// Whether the server opens its recorded graphs itself. The app attaches the graphs it has
-    /// open instead, so it never opens one twice.
+    /// Whether the server relays its graphs as soon as it starts. The app's relays only the graph the
+    /// app has open; see [`crate::Server::open_graph`].
     pub open_graphs: bool,
 
     /// Built-in backups, on once at least one recipient is set.

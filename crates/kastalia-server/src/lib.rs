@@ -15,8 +15,7 @@
 //! signed in, or with the phrase. Each device gets an opaque token, stored hashed and checked on
 //! every call. Each account owns its graphs, which are end-to-end encrypted: the server relays
 //! sealed, signed operations it cannot open, to whoever the member list the owner signed names.
-//! Graphs shared from the app's device go to the sync service that powers Share From This Device
-//! instead.
+//! Share From This Device is the same server inside the app, which follows it like every other device.
 
 /* === Modules === */
 
@@ -37,4 +36,4 @@ mod server;
 pub use config::Config;
 pub use graphs::{Attached, GraphOptions, Serving, serve_graph};
 pub use kastalia_storage::control::Keys;
-pub use server::{Error, LOCAL_OWNER, OWN_DEVICE, Result, Server, Session, SharedGraph, now};
+pub use server::{Error, LOCAL_OWNER, OWN_DEVICE, Result, Server, Session, now};

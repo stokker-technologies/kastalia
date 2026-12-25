@@ -7,11 +7,11 @@
  * ***
  */
 
-// The sync service for the graphs the server keeps for accounts. Every such graph is end-to-end
+// The sync service: relays graphs between the devices of the people on them. Every graph is end-to-end
 // encrypted, so the server never opens it: it keeps an append-only log of the sealed, signed
 // operations members upload, numbers each on receipt and streams the log back, and keeps sealed
-// files under the locators members compute. Graphs shared from the app's own PC still go to the
-// [`HostService`], which the [`SyncRouter`] picks for the graphs it serves.
+// files under the locators members compute. The app's own server relays the graph shared from it the
+// same way: the app follows it like every other device.
 
 /* === Imports === */
 
@@ -27,9 +27,9 @@ use std::sync::{Arc, Mutex, RwLock, Weak};
 use kastalia_crypto::envelope::{Header, signing_message};
 use kastalia_crypto::{DevicePublic, Signature};
 use kastalia_engine::service::MESSAGE_LIMIT as MAX_MESSAGE;
+use kastalia_engine::sync::Role;
 use kastalia_engine::sync::parts::{Arrived, Incoming, read_part};
 use kastalia_engine::sync::sealed::{ENCRYPTION_HEADER, MEMBERS_HEADER, SEALED};
-use kastalia_engine::sync::{Caller, Gate, HostService, Presence, Role};
 use kastalia_protocol::sync::v1::{self as pb, sync_service_server::SyncService, sync_service_server::SyncServiceServer};
 use kastalia_storage::control::Control;
 use kastalia_storage::relay::{self, Relay, Sealed};
@@ -41,6 +41,7 @@ use tonic::{Request, Response, Status};
 
 // Local Imports
 use crate::plans::Quota;
+use crate::server::{OWN_DEVICE, Session};
 use kastalia_domain::NodeId;
 
 /* === Constants === */
@@ -66,12 +67,12 @@ pub(crate) struct Relays {
     shared: Arc<Shared>,
 }
 
-/// The sync service the server answers: the host service for graphs shared from this device, the
-/// relay for every other graph.
-#[derive(Clone)]
-pub(crate) struct SyncRouter {
-    pub(crate) host: HostService,
-    pub(crate) relays: Relays,
+/// Someone calling the service for a graph.
+struct Caller {
+    /// The device, which tells this caller's presence apart from others'.
+    id: String,
+    account: String,
+    role: Role,
 }
 
 /// A closed graph, until the last stream following it lets go of its log and files.
@@ -85,7 +86,6 @@ impl Released {
 }
 
 struct Shared {
-    gate: Box<dyn Gate>,
     control: Arc<Mutex<Control>>,
     host_name: String,
     quota: Arc<Quota>,
@@ -111,17 +111,21 @@ struct Graph {
 
     /// Bumped when someone loses access, so live streams check whether theirs still stands.
     access: watch::Sender<u64>,
-    presence: broadcast::Sender<Presence>,
-    present: Mutex<HashMap<String, Presence>>,
+    presence: broadcast::Sender<pb::Presence>,
+    present: Mutex<HashMap<String, pb::Presence>>,
 }
 
 /* === Implementations === */
 
 impl Relays {
-    pub(crate) fn new(host_name: &str, control: Arc<Mutex<Control>>, gate: impl Gate, quota: Arc<Quota>) -> Self {
+    /// The gRPC routes to serve.
+    pub(crate) fn routes(&self) -> Routes {
+        Routes::new(SyncServiceServer::new(self.clone()).max_decoding_message_size(MAX_MESSAGE).max_encoding_message_size(MAX_MESSAGE))
+    }
+
+    pub(crate) fn new(host_name: &str, control: Arc<Mutex<Control>>, quota: Arc<Quota>) -> Self {
         Self {
             shared: Arc::new(Shared {
-                gate: Box::new(gate),
                 control,
                 host_name: host_name.to_owned(),
                 quota,
@@ -132,9 +136,9 @@ impl Relays {
 
     /// Starts relaying the graph `id` from `folder`, making its log on first use.
     pub(crate) fn open(&self, id: &str, folder: &Path) -> crate::Result<()> {
-        let log = Relay::open(folder.join(relay::FILE), id)?;
         let files = folder.join(FILES);
         std::fs::create_dir_all(&files)?;
+        let log = Relay::open(folder.join(relay::FILE), id)?;
         let incoming = Incoming::open(&files)?;
         let head = log.head()?;
         let stored = std::fs::read_dir(&files)?.map(|file| Ok(file?.metadata()?.len())).sum::<std::io::Result<u64>>()?;
@@ -198,11 +202,23 @@ impl Relays {
         Ok((found, caller))
     }
 
-    /// The caller behind `extensions`, when their role on the graph is at least `needs`.
+    /// The caller behind `extensions`, when they are on the graph with at least the role `needs`.
     fn check(&self, extensions: &tonic::Extensions, graph: &str, needs: Role) -> Result<Caller, Status> {
-        let id = NodeId::parse(graph).ok_or_else(|| Status::invalid_argument("not a graph id"))?;
-        match self.shared.gate.admit(extensions, id)? {
-            Some(caller) if caller.role >= needs => Ok(caller),
+        NodeId::parse(graph).ok_or_else(|| Status::invalid_argument("not a graph id"))?;
+        let session = extensions.get::<Session>().ok_or_else(|| Status::unauthenticated("sign in first"))?;
+        let (account, device) = (&session.account.id, &session.device.id);
+        let role = {
+            let control = self.shared.control.lock().expect("control lock");
+            // Streams Ask Again When Access Changes, and Their Device May Be Signed Out by Then.
+            let live = device == OWN_DEVICE || control.is_signed_in(device).map_err(unavailable)?;
+            if live { control.role(graph, account).map_err(unavailable)? } else { None }
+        };
+        match role {
+            Some(role) if role >= needs => Ok(Caller {
+                id: device.clone(),
+                account: account.clone(),
+                role,
+            }),
             Some(_) => Err(Status::permission_denied("your role on this graph does not allow this")),
             None => Err(Status::permission_denied("this graph is not shared with you")),
         }
@@ -222,7 +238,7 @@ impl Relays {
 }
 
 impl Graph {
-    fn announce(&self, presence: Presence) {
+    fn announce(&self, presence: pb::Presence) {
         let mut present = self.present.lock().expect("presence lock");
         match presence.online {
             true => present.insert(presence.device.clone(), presence.clone()),
@@ -272,8 +288,6 @@ impl SyncService for Relays {
             role: kastalia_engine::sync::convert::role_to_pb(Some(caller.role)) as i32,
             head,
             host_name: self.shared.host_name.clone(),
-            // Sealed: Members Have It From the Account Service.
-            graph_name: String::new(),
         });
         let metadata = response.metadata_mut();
         metadata.insert("kastalia-account", caller.account.parse().map_err(internal)?);
@@ -282,14 +296,6 @@ impl SyncService for Relays {
         let mark = self.shared.control.lock().expect("control lock").members_mark(&graph).map_err(internal)?;
         metadata.insert(MEMBERS_HEADER, mark.parse().map_err(internal)?);
         Ok(response)
-    }
-
-    async fn join(&self, _: Request<pb::JoinRequest>) -> Result<Response<pb::JoinResponse>, Status> {
-        Err(Status::unimplemented("join a graph with a share code instead"))
-    }
-
-    async fn get_snapshot(&self, _: Request<pb::GetSnapshotRequest>) -> Result<Response<pb::GetSnapshotResponse>, Status> {
-        Err(Status::unimplemented("this graph is end-to-end encrypted: pull its log instead"))
     }
 
     async fn push(&self, request: Request<pb::PushRequest>) -> Result<Response<pb::PushResponse>, Status> {
@@ -360,7 +366,7 @@ impl SyncService for Relays {
         let mut head = found.head.subscribe();
         let mut closed = found.closed.subscribe();
         let mut presence = found.presence.subscribe();
-        let present: Vec<Presence> = found.present.lock().expect("presence lock").values().cloned().collect();
+        let present: Vec<pb::Presence> = found.present.lock().expect("presence lock").values().cloned().collect();
         tokio::spawn(async move {
             for other in present.into_iter().filter(|other| other.device != me) {
                 if sender.send(Ok(presence_event(other))).await.is_err() {
@@ -417,10 +423,10 @@ impl SyncService for Relays {
                     }
                 }
             }
-            found.announce(Presence {
+            found.announce(pb::Presence {
                 device: me,
                 account,
-                ..Presence::default()
+                ..pb::Presence::default()
             });
         });
         Ok(Response::new(Box::pin(tokio_stream::wrappers::ReceiverStream::new(receiver))))
@@ -430,15 +436,14 @@ impl SyncService for Relays {
         let graph = request.get_ref().graph.clone();
         let (found, Caller { id: device, account, .. }) = self.admit(&request, &graph, Role::Viewer)?;
         let present = request.into_inner();
-        if !present.page.is_empty() || !present.block.is_empty() || present.sealed.len() > MAX_PRESENCE {
-            return Err(Status::invalid_argument("this graph is end-to-end encrypted: seal where you are"));
+        if present.sealed.len() > MAX_PRESENCE {
+            return Err(Status::invalid_argument("too long for where someone is"));
         }
-        found.announce(Presence {
+        found.announce(pb::Presence {
             device,
             account,
             sealed: present.sealed,
             online: true,
-            ..Presence::default()
         });
         Ok(Response::new(pb::PresentResponse {}))
     }
@@ -503,100 +508,6 @@ impl SyncService for Relays {
     }
 }
 
-#[tonic::async_trait]
-impl SyncService for SyncRouter {
-    type SubscribeStream = Stream_;
-
-    async fn hello(&self, request: Request<pb::HelloRequest>) -> Result<Response<pb::HelloResponse>, Status> {
-        match self.hosts(&request.get_ref().graph) {
-            true => self.host.hello(request).await,
-            false => self.relays.hello(request).await,
-        }
-    }
-
-    async fn join(&self, request: Request<pb::JoinRequest>) -> Result<Response<pb::JoinResponse>, Status> {
-        match self.hosts(&request.get_ref().graph) {
-            true => self.host.join(request).await,
-            false => self.relays.join(request).await,
-        }
-    }
-
-    async fn get_snapshot(&self, request: Request<pb::GetSnapshotRequest>) -> Result<Response<pb::GetSnapshotResponse>, Status> {
-        match self.hosts(&request.get_ref().graph) {
-            true => self.host.get_snapshot(request).await,
-            false => self.relays.get_snapshot(request).await,
-        }
-    }
-
-    async fn push(&self, request: Request<pb::PushRequest>) -> Result<Response<pb::PushResponse>, Status> {
-        match self.hosts(&request.get_ref().graph) {
-            true => self.host.push(request).await,
-            false => self.relays.push(request).await,
-        }
-    }
-
-    async fn pull(&self, request: Request<pb::PullRequest>) -> Result<Response<pb::PullResponse>, Status> {
-        match self.hosts(&request.get_ref().graph) {
-            true => self.host.pull(request).await,
-            false => self.relays.pull(request).await,
-        }
-    }
-
-    async fn subscribe(&self, request: Request<pb::SubscribeRequest>) -> Result<Response<Self::SubscribeStream>, Status> {
-        match self.hosts(&request.get_ref().graph) {
-            true => Ok(self.host.subscribe(request).await?.map(|stream| stream as Stream_)),
-            false => self.relays.subscribe(request).await,
-        }
-    }
-
-    async fn present(&self, request: Request<pb::PresentRequest>) -> Result<Response<pb::PresentResponse>, Status> {
-        match self.hosts(&request.get_ref().graph) {
-            true => self.host.present(request).await,
-            false => self.relays.present(request).await,
-        }
-    }
-
-    async fn get_blob(&self, request: Request<pb::GetBlobRequest>) -> Result<Response<pb::GetBlobResponse>, Status> {
-        match self.hosts(&request.get_ref().graph) {
-            true => self.host.get_blob(request).await,
-            false => self.relays.get_blob(request).await,
-        }
-    }
-
-    async fn put_blob(&self, request: Request<pb::PutBlobRequest>) -> Result<Response<pb::PutBlobResponse>, Status> {
-        match self.hosts(&request.get_ref().graph) {
-            true => self.host.put_blob(request).await,
-            false => self.relays.put_blob(request).await,
-        }
-    }
-
-    async fn begin_blob(&self, request: Request<pb::BeginBlobRequest>) -> Result<Response<pb::BeginBlobResponse>, Status> {
-        match self.hosts(&request.get_ref().graph) {
-            true => self.host.begin_blob(request).await,
-            false => self.relays.begin_blob(request).await,
-        }
-    }
-
-    async fn put_blob_part(&self, request: Request<pb::PutBlobPartRequest>) -> Result<Response<pb::PutBlobPartResponse>, Status> {
-        match self.hosts(&request.get_ref().graph) {
-            true => self.host.put_blob_part(request).await,
-            false => self.relays.put_blob_part(request).await,
-        }
-    }
-}
-
-impl SyncRouter {
-    /// The gRPC routes to serve.
-    pub(crate) fn routes(&self) -> Routes {
-        Routes::new(SyncServiceServer::new(self.clone()).max_decoding_message_size(MAX_MESSAGE).max_encoding_message_size(MAX_MESSAGE))
-    }
-
-    /// Whether the graph is one this device shares from the app, rather than one the server relays.
-    fn hosts(&self, graph: &str) -> bool {
-        NodeId::parse(graph).is_some_and(|id| self.host.is_shared(id)) && !self.relays.relays(graph)
-    }
-}
-
 /* === Private Functions === */
 
 /// The sealed operation a message carries, once its signature checks out over its clear fields.
@@ -646,17 +557,9 @@ fn to_pb(op: Sealed) -> pb::Envelope {
     }
 }
 
-fn presence_event(presence: Presence) -> pb::SubscribeResponse {
+fn presence_event(presence: pb::Presence) -> pb::SubscribeResponse {
     pb::SubscribeResponse {
-        event: Some(pb::subscribe_response::Event::Presence(pb::Presence {
-            device: presence.device,
-            name: presence.name,
-            page: presence.page,
-            block: presence.block,
-            online: presence.online,
-            account: presence.account,
-            sealed: presence.sealed,
-        })),
+        event: Some(pb::subscribe_response::Event::Presence(presence)),
     }
 }
 

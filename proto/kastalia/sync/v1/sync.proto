@@ -2,11 +2,11 @@
 
 // Sync
 //
-// The sync service: how replicas of a graph exchange operations with the graph's host, which gives
-// every operation a sequence number. A desktop that shares a graph from this PC serves it to its
-// peers, and `kastalia-server` will serve the same service. Every call is unary or a server stream,
-// so the protocol also works over gRPC-Web. The caller's identity comes from the transport: the
-// peer's device key on a peer connection, or an account on a server.
+// The sync service: how the devices that share a graph exchange its operations through a server, which
+// gives every operation a sequence number. `kastalia-server` serves it, and so does a desktop that
+// shares a graph from this PC, whose app runs the same server. Every graph is end-to-end encrypted, so
+// a server relays what it cannot read. Every call is unary or a server stream, so the protocol also
+// works over gRPC-Web. The caller's identity is its account's on the server.
 
 syntax = "proto3";
 
@@ -26,10 +26,6 @@ option csharp_namespace = "Kastalia.Sync.V1";
 service SyncService {
   // Says who the caller is to the host and what it may do with a graph.
   rpc Hello(HelloRequest) returns (HelloResponse);
-  // Redeems an invite for the caller's device, granting the invite's role.
-  rpc Join(JoinRequest) returns (JoinResponse);
-  // Reads the whole graph as operations at one sequence number, to start a replica.
-  rpc GetSnapshot(GetSnapshotRequest) returns (GetSnapshotResponse);
   // Sends operations made on a replica; the host sequences and applies them.
   rpc Push(PushRequest) returns (PushResponse);
   // Reads sequenced operations after a sequence number, in pages.
@@ -64,46 +60,10 @@ message HelloResponse {
   Role role = 1;
   // The latest sequence number the host has given out.
   int64 head = 2;
-  // The host's display name, such as "Dana's PC".
+  // The server's name.
   string host_name = 3;
-  // The graph's name on the host.
-  string graph_name = 4;
-}
-
-// Redeems an invite.
-message JoinRequest {
-  // The graph's id.
-  string graph = 1;
-  // The invite's id, from the invite link.
-  string invite = 2;
-  // The invite's secret, from the invite link's fragment.
-  string secret = 3;
-  // The name the joining person chose to show to others.
-  string name = 4;
-}
-
-// The role an invite granted.
-message JoinResponse {
-  // The role the caller's device now has.
-  Role role = 1;
-  // The graph's name on the host.
-  string graph_name = 2;
-  // The host's display name.
-  string host_name = 3;
-}
-
-// Asks for a snapshot.
-message GetSnapshotRequest {
-  // The graph's id.
-  string graph = 1;
-}
-
-// The whole graph as operations that recreate it.
-message GetSnapshotResponse {
-  // The sequence number the snapshot stands at; pull after it.
-  int64 head = 1;
-  // Operations that build the graph from nothing, tombstones included.
-  repeated kastalia.model.v1.Op ops = 2;
+  reserved 4;
+  reserved "graph_name";
 }
 
 // Operations made on a replica.
@@ -161,12 +121,10 @@ message SubscribeResponse {
 message PresentRequest {
   // The graph's id.
   string graph = 1;
-  // The page the caller is on, empty when none.
-  string page = 2;
-  // The block the caller is editing, empty when none.
-  string block = 3;
-  // Both, sealed under the graph's key, in an end-to-end encrypted graph.
+  // The page the caller is on and the block it is editing, sealed under the graph's key.
   bytes sealed = 4;
+  reserved 2, 3;
+  reserved "page", "block";
 }
 
 // Presence was shared.
@@ -305,18 +263,14 @@ message Operations {
 message Presence {
   // The replica's device key.
   string device = 1;
-  // Its display name.
-  string name = 2;
-  // The page it is on, empty when none.
-  string page = 3;
-  // The block it is editing, empty when none.
-  string block = 4;
   // False when it left.
   bool online = 5;
-  // Its account's id. In an end-to-end encrypted graph the member list has its name.
+  // Its account's id, which the member list has a name for.
   string account = 6;
-  // The page and block, sealed under the graph's key, in an end-to-end encrypted graph.
+  // The page it is on and the block it is editing, sealed under the graph's key.
   bytes sealed = 7;
+  reserved 2 to 4;
+  reserved "name", "page", "block";
 }
 
 // === Enums === //

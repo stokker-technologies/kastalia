@@ -192,13 +192,12 @@ not reach that server.
 
 ## End-to-End Encryption
 
-Every graph that syncs with a server is end-to-end encrypted, with no opt-out. Servers store
+Every graph that syncs is end-to-end encrypted, with no opt-out, also one shared from this device,
+whose app runs a server like any other. Servers store
 and relay sealed envelopes and blobs, check roles and signatures, and never hold a graph key.
 The local `graph.db` stays plaintext and relies on disk encryption, and keeps the graph keys it
 holds. `kastalia-crypto` holds the primitives and pins their formats with test vectors; the
-replica's side is `kastalia-engine::sync::sealed`, the server's `kastalia-server` relay. A graph
-shared from this device is served from the app's own plaintext copy over the encrypted tunnel, so
-its peers sync without sealing.
+replica's side is `kastalia-engine::sync::sealed`, the server's `kastalia-server` relay.
 
 - **Account key.** Random, made on the first device, for one server. It opens graph keys sealed to it
   (X-Wing: X25519 with ML-KEM-768) and signs enrollments and member lists (Ed25519 with ML-DSA-65;

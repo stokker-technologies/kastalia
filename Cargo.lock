@@ -7505,7 +7505,6 @@ dependencies = [
  "kastalia-engine",
  "kastalia-mcp",
  "kastalia-protocol",
- "kastalia-runtime",
  "kastalia-storage",
  "kastalia-transport",
  "object_store",

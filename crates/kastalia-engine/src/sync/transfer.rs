@@ -58,7 +58,6 @@ struct Parts {
     sender: mpsc::Sender<Vec<u8>>,
     part: Vec<u8>,
     skip: u64,
-    sent: bool,
 }
 
 /// Reads the parts a channel brings as one stream.
@@ -71,7 +70,7 @@ struct Arriving {
 struct Source {
     client: Client,
     request: pb::GetBlobRequest,
-    epoch: Option<u32>,
+    epoch: u32,
     first: pb::GetBlobResponse,
 }
 
@@ -120,17 +119,13 @@ impl Drop for Progress<'_> {
 
 impl Parts {
     fn send(&mut self) -> std::io::Result<()> {
-        self.sent = true;
         let part = std::mem::take(&mut self.part);
         self.sender.blocking_send(part).map_err(|_| std::io::Error::other("the transfer stopped"))
     }
 
-    /// Sends what is left; an empty file is one empty part.
+    /// Sends what is left.
     fn finish(mut self) -> std::io::Result<()> {
-        if self.part.is_empty() && self.sent {
-            return Ok(());
-        }
-        self.send()
+        if self.part.is_empty() { Ok(()) } else { self.send() }
     }
 }
 
@@ -193,11 +188,8 @@ pub(super) async fn upload(options: &Link, files: &Folder, hash: &str, size: u64
 /// so an unreachable server cannot hold up another, and the first to answer sends the rest. A file of
 /// more than `most` bytes counts as missing.
 pub(super) async fn recover(options: &Link, files: &Folder, hash: &str, size: u64, most: u64, stats: &watch::Sender<Stats>) -> Result<u64> {
-    // A Sealed Graph Asks Only by Locator, So No Server Learns Which File It Holds.
-    let places: Vec<_> = match &options.sealer() {
-        Some(sealer) => sealer.file_locators(hash)?.into_iter().map(|(epoch, locator)| (Some(epoch), locator)).collect(),
-        None => vec![(None, hash.to_owned())],
-    };
+    // Files Are Asked for by Locator, So No Server Learns Which One It Holds.
+    let places = options.sealer().file_locators(hash)?;
     let mut answers = JoinSet::new();
     for server in std::iter::once(&options.server).chain(&options.sources) {
         for (epoch, place) in &places {
@@ -234,14 +226,9 @@ async fn send(options: &Link, files: &Folder, hash: &str, stats: &watch::Sender<
     let graph = options.graph.to_string();
     let path = files.local_path(hash)?;
     let length = std::fs::metadata(&path)?.len();
-    // A Sealed File Goes Up Under Its Locator; the Same File Always Seals the Same Way.
-    let (place, key, total) = match &options.sealer() {
-        Some(sealer) => {
-            let (locator, key) = sealer.file_key(hash)?;
-            (locator, Some(Arc::new(key)), blob::sealed_len(length))
-        }
-        None => (hash.to_owned(), None, length),
-    };
+    // A File Goes Up Sealed, Under Its Locator; the Same File Always Seals the Same Way.
+    let (place, key) = options.sealer().file_key(hash)?;
+    let (key, total) = (Arc::new(key), blob::sealed_len(length));
     let begin = pb::BeginBlobRequest {
         graph: graph.clone(),
         hash: place.clone(),
@@ -307,20 +294,13 @@ async fn send(options: &Link, files: &Folder, hash: &str, stats: &watch::Sender<
 
 /// Sends a file in one message, to a host that knows no parts.
 async fn send_whole(
-    client: &mut Client, graph: String, files: &Folder, hash: &str, place: String, key: Option<Arc<BlobKey>>, total: u64,
+    client: &mut Client, graph: String, files: &Folder, hash: &str, place: String, key: Arc<BlobKey>, total: u64,
 ) -> Result<Sent> {
     if total > MAX_WHOLE {
         return Err(Error::Sync("The server must be updated before it can store files over 256 MB.".into()));
     }
-    let sealed = key.is_some();
     let (files, name) = (files.clone(), hash.to_owned());
-    let read = spawn_blocking(move || -> Result<Vec<u8>> {
-        let data = files.get(&name)?;
-        match key {
-            Some(key) => blob::seal(&key, &data).map_err(crypto),
-            None => Ok(data),
-        }
-    });
+    let read = spawn_blocking(move || -> Result<Vec<u8>> { blob::seal(&key, &files.get(&name)?).map_err(crypto) });
     let data = match read.await.map_err(stopped)? {
         Ok(data) => data,
         Err(Error::Blob(kastalia_blobs::Error::Corrupt(_))) => return Ok(Sent::Damaged),
@@ -338,8 +318,7 @@ async fn send_whole(
         Err(error) if error.code() != tonic::Code::NotFound => return Err(status(error)),
         _ => {}
     }
-    let locator = if sealed { place.clone() } else { String::new() };
-    let request = pb::PutBlobRequest { graph, data, locator };
+    let request = pb::PutBlobRequest { graph, data, locator: place.clone() };
     let stored = tokio::time::timeout(transfer_time(total), client.put_blob(request)).await.map_err(timeout)?.map_err(status)?;
     if stored.into_inner().hash != place {
         return Err(Error::Sync(format!("The server did not store file {hash}")));
@@ -353,16 +332,9 @@ async fn receive(
 ) -> Result<u64> {
     // A Host That Knows No Parts Sent the Whole File.
     let total = if source.first.size == 0 { source.first.data.len() as u64 } else { source.first.size };
-    let key = match (source.epoch, &options.sealer()) {
-        (Some(epoch), Some(sealer)) => Some(sealer.file_key_of(epoch, hash)?),
-        _ => None,
-    };
+    let key = options.sealer().file_key_of(source.epoch, hash)?;
     // Text That Names a File Carries No Size Here.
-    let expected = match key {
-        _ if size == u64::MAX => total,
-        Some(_) => blob::sealed_len(size),
-        None => size,
-    };
+    let expected = if size == u64::MAX { total } else { blob::sealed_len(size) };
     if total != expected || total > most {
         return Err(kastalia_storage::Error::MissingBlob(hash.to_owned()).into());
     }
@@ -371,12 +343,7 @@ async fn receive(
     let storing = spawn_blocking(move || -> Result<u64> {
         let mut writer = files.writer()?;
         let mut arriving = Arriving { parts, part: Cursor::default() };
-        match key {
-            Some(key) => blob::open_stream(&key, &mut arriving, &mut writer).map_err(crypto)?,
-            None => {
-                std::io::copy(&mut arriving, &mut writer)?;
-            }
-        }
+        blob::open_stream(&key, &mut arriving, &mut writer).map_err(crypto)?;
         // A Stream Cut Short Does Not Hash Right, So It Is Never Stored.
         Ok(writer.finish(Some(&name))?.1)
     });
@@ -414,25 +381,13 @@ async fn next_part(client: &mut Client, request: &pb::GetBlobRequest) -> Result<
     }
 }
 
-/// Reads the file at `path`, sealed under `key` when there is one, as parts that start after `skip`
-/// bytes. The channel holds one part ahead of the one being sent, and ends early when reading fails.
-fn parts_of(path: PathBuf, key: Option<Arc<BlobKey>>, skip: u64) -> mpsc::Receiver<Vec<u8>> {
+/// Reads the file at `path`, sealed under `key`, as parts that start after `skip` bytes. The channel holds one part ahead of the one being sent, and ends early when reading fails.
+fn parts_of(path: PathBuf, key: Arc<BlobKey>, skip: u64) -> mpsc::Receiver<Vec<u8>> {
     let (sender, receiver) = mpsc::channel(1);
     spawn_blocking(move || {
-        let mut parts = Parts {
-            sender,
-            part: Vec::new(),
-            skip,
-            sent: skip > 0,
-        };
+        let mut parts = Parts { sender, part: Vec::new(), skip };
         let read = || -> Result<()> {
-            let mut file = std::fs::File::open(&path)?;
-            match &key {
-                Some(key) => blob::seal_stream(key, file, &mut parts).map_err(crypto)?,
-                None => {
-                    std::io::copy(&mut file, &mut parts)?;
-                }
-            }
+            blob::seal_stream(&key, std::fs::File::open(&path)?, &mut parts).map_err(crypto)?;
             Ok(parts.finish()?)
         };
         // The Receiver Tells a File Cut Short by Its Length.
@@ -451,7 +406,7 @@ fn stopped(error: tokio::task::JoinError) -> Error {
 mod tests {
     use super::*;
 
-    async fn read(path: PathBuf, key: Option<Arc<BlobKey>>, skip: u64) -> Vec<Vec<u8>> {
+    async fn read(path: PathBuf, key: Arc<BlobKey>, skip: u64) -> Vec<Vec<u8>> {
         let mut parts = parts_of(path, key, skip);
         let mut out = Vec::new();
         while let Some(part) = parts.recv().await {
@@ -469,16 +424,14 @@ mod tests {
         let key = Arc::new(BlobKey::new(&kastalia_crypto::GraphKey::generate(1).unwrap(), &[7; 32]).unwrap());
         let sealed = blob::seal(&key, &bytes).unwrap();
         assert_eq!(sealed.len() as u64, blob::sealed_len(bytes.len() as u64));
-        for (key, whole) in [(None, &bytes), (Some(key), &sealed)] {
-            let parts = read(path.clone(), key.clone(), 0).await;
-            assert_eq!(parts.iter().map(Vec::len).collect::<Vec<_>>(), [PART, PART, whole.len() - 2 * PART]);
-            assert!(parts.concat() == *whole);
-            for skip in [1, PART, PART + 70_000] {
-                assert!(read(path.clone(), key.clone(), skip as u64).await.concat() == whole[skip..]);
-            }
+        let parts = read(path.clone(), key.clone(), 0).await;
+        assert_eq!(parts.iter().map(Vec::len).collect::<Vec<_>>(), [PART, PART, sealed.len() - 2 * PART]);
+        assert!(parts.concat() == sealed);
+        for skip in [1, PART, PART + 70_000] {
+            assert!(read(path.clone(), key.clone(), skip as u64).await.concat() == sealed[skip..]);
         }
         std::fs::write(&path, b"").unwrap();
-        assert_eq!(read(path, None, 0).await, [Vec::<u8>::new()], "an empty file is one empty part");
+        assert_eq!(read(path, key.clone(), 0).await, [blob::seal(&key, b"").unwrap()], "an empty file is one part");
     }
 
     #[test]

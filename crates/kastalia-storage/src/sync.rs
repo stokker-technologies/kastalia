@@ -34,6 +34,10 @@ use kastalia_protocol::model::v1 as proto;
 
 /* === Constants === */
 
+/// What the link to this device's own server, which shares the graph from here, is called in place of
+/// an address, since the server's port changes from run to run.
+pub const THIS_DEVICE: &str = "this-device";
+
 /// The columns [`envelope`] reads, in its order.
 const COLUMNS: &str = "c.device,c.counter,c.hlc,c.at,c.actor,c.cause,c.edit,c.batch,c.payload";
 const PENDING: &str = "FROM changes c WHERE c.provisional=0 AND NOT EXISTS
@@ -152,7 +156,8 @@ impl Store {
     }
 
     /// Reconcile the registry as a set. A disconnected row keeps its receipts for
-    /// rejoining, and its id is never reused by a different account.
+    /// rejoining, and its id is never reused by a different account. The link to this device's own
+    /// server is not the registry's, so it stays as it is.
     pub fn reconcile_links(&mut self, entries: &[(&str, &str)]) -> Result<Vec<i64>> {
         let tx = self.connection.transaction()?;
         let mut links = Vec::new();
@@ -161,8 +166,8 @@ impl Store {
             links.push(bind(&tx, self.graph_id, server, account, unique)?);
         }
         let active = {
-            let mut query = tx.prepare("SELECT link FROM sync_links WHERE server<>'' AND status<>'disconnected'")?;
-            query.query_map([], |r| r.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?
+            let mut query = tx.prepare("SELECT link FROM sync_links WHERE server NOT IN ('',?1) AND status<>'disconnected'")?;
+            query.query_map([THIS_DEVICE], |r| r.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?
         };
         for id in active {
             if !links.contains(&id) {
@@ -247,14 +252,34 @@ impl Store {
         Ok(link)
     }
 
+    /// Whether this device's own server shares the graph.
+    pub fn is_shared_here(&self) -> Result<bool> {
+        let query = "SELECT EXISTS(SELECT 1 FROM sync_links WHERE server=?1 AND status<>'disconnected')";
+        Ok(self.connection.query_row(query, [THIS_DEVICE], |r| r.get(0))?)
+    }
+
+    /// Links the graph to this device's own server as `account`. What was remembered of its members
+    /// goes: the server is this device, and may have started over.
+    pub fn share_here(&mut self, account: &str) -> Result<i64> {
+        let link = self.add_link(THIS_DEVICE, account)?;
+        self.connection.execute("DELETE FROM sync_state WHERE key=?1", [format!("pin/{link}")])?;
+        Ok(link)
+    }
+
+    /// Stops following this device's own server. The link keeps its receipts for sharing again.
+    pub fn stop_sharing_here(&mut self) -> Result<()> {
+        self.connection.execute("UPDATE sync_links SET status='disconnected' WHERE server=?1", [THIS_DEVICE])?;
+        Ok(())
+    }
+
     pub fn link_role(&self, link: i64) -> Result<String> {
         Ok(self.connection.query_row("SELECT role FROM sync_links WHERE link=?1", [link], |r| r.get(0))?)
     }
 
-    pub fn matches_link(&self, link: i64, server: &str, account: &str) -> Result<bool> {
+    pub fn matches_link(&self, link: i64, account: &str) -> Result<bool> {
         Ok(self.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sync_links WHERE link=?1 AND server=?2 AND account=?3 AND graph=?4 AND status<>'disconnected')",
-            params![link, server, account, self.graph_id.to_string()],
+            "SELECT EXISTS(SELECT 1 FROM sync_links WHERE link=?1 AND account=?2 AND graph=?3 AND status<>'disconnected')",
+            params![link, account, self.graph_id.to_string()],
             |r| r.get(0),
         )?)
     }

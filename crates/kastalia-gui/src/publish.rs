@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Sizable as _, WindowExt as _};
 use gpui_kit::*;
-use kastalia_engine::sync::{Role, follow_state, graphs_on, publishable, publishable_at, set_follow_state, sharing};
+use kastalia_engine::sync::{publishable, publishable_at, put_online, set_follow_state};
 use kastalia_registry::{Auth, Remote};
 
 // Local Imports
@@ -133,20 +133,10 @@ impl Outliner {
         let closed: Option<PathBuf> = (!graph.name.eq_ignore_ascii_case(&self.graph_name)).then(|| graph.path.clone());
         let (server_name, me, publisher) = (graph.name.clone(), self.display_name(), session.clone());
         let publishing = async move {
-            let (server, identity) = (publisher.address(), &publisher.identity);
-            let graph = id.to_string();
-            // An Earlier Attempt May Have Got This Far.
-            let known = graphs_on(&server, identity).await.map_err(refusal)?.iter().any(|listed| listed.id == graph);
-            if !known {
-                sharing::publish(&server, identity, &graph, &server_name, &me).await.map_err(refusal)?;
-            }
-            let values = follow_state(&server, id).await.map_err(refusal)?;
-            if values.account != identity.id || values.role != Role::Owner {
-                return Err("Log in as the owner of this graph on that server.".into());
-            }
+            let values = put_online(&publisher.address(), &publisher.identity, id, &server_name, &me).await.map_err(refusal)?;
             if let Some(database) = closed {
-                let written = values.clone();
-                tokio::task::spawn_blocking(move || set_follow_state(&database, &written))
+                let (written, url) = (values.clone(), publisher.url.clone());
+                tokio::task::spawn_blocking(move || set_follow_state(&database, &url, &written))
                     .await
                     .map_err(|error| error.to_string())?
                     .map_err(|error| error.to_string())?;
@@ -158,7 +148,7 @@ impl Outliner {
             let open = name.eq_ignore_ascii_case(&this.graph_name);
             if open {
                 let store = this.workspace.store_mut();
-                if let Err(error) = values.install(store) {
+                if let Err(error) = values.install(store, &session.url) {
                     this.server.error = Some(format!("Cannot publish {name}: {error}"));
                     return cx.notify();
                 }

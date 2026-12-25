@@ -208,28 +208,19 @@ pub(crate) fn settings_page(entity: &Entity<Outliner>, cx: &App) -> SettingPage 
     page.group(SettingGroup::new().item(pairing.item()))
 }
 
-/// A lock beside a graph synced end-to-end encrypted, naming its servers on hover; `None` for a
-/// graph kept only here or shared from a PC, whose sync is not sealed. `held_keys` says whether
-/// the open graph holds keys, which is certain; other graphs go by their links.
-pub(crate) fn encryption_badge(
-    id: impl Into<ElementId>, graph: &kastalia_registry::Graph, held_keys: Option<bool>, palette: &Palette,
-) -> Option<AnyElement> {
-    let servers: Vec<String> = graph
-        .remotes
-        .iter()
-        .filter(|remote| remote.is_server() && !remote.url.starts_with("iroh:"))
-        .map(|remote| remote.host().to_owned())
-        .collect();
-    if servers.is_empty() || held_keys == Some(false) {
+/// A lock beside a graph that syncs with a server, which is always end-to-end encrypted; `None` for
+/// one that is on no server.
+pub(crate) fn encryption_badge(id: impl Into<ElementId>, graph: &kastalia_registry::Graph, palette: &Palette) -> Option<AnyElement> {
+    if !graph.remotes.iter().any(kastalia_registry::Remote::is_server) {
         return None;
     }
-    let tip = format!("End-to-end encrypted. {} stores only data it cannot read.", servers.join(", "));
+    let tip = "End-to-end encrypted. Its servers store only data they cannot read.";
     Some(
         div()
             .id(id.into())
             .flex_none()
             .child(crate::components::icon("lock", palette.muted, 13.))
-            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx))
             .into_any_element(),
     )
 }

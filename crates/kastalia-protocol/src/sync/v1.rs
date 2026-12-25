@@ -17,62 +17,9 @@ pub struct HelloResponse {
     /// The latest sequence number the host has given out.
     #[prost(int64, tag = "2")]
     pub head: i64,
-    /// The host's display name, such as "Dana's PC".
+    /// The server's name.
     #[prost(string, tag = "3")]
     pub host_name: ::prost::alloc::string::String,
-    /// The graph's name on the host.
-    #[prost(string, tag = "4")]
-    pub graph_name: ::prost::alloc::string::String,
-}
-/// Redeems an invite.
-#[allow(clippy::all)]
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct JoinRequest {
-    /// The graph's id.
-    #[prost(string, tag = "1")]
-    pub graph: ::prost::alloc::string::String,
-    /// The invite's id, from the invite link.
-    #[prost(string, tag = "2")]
-    pub invite: ::prost::alloc::string::String,
-    /// The invite's secret, from the invite link's fragment.
-    #[prost(string, tag = "3")]
-    pub secret: ::prost::alloc::string::String,
-    /// The name the joining person chose to show to others.
-    #[prost(string, tag = "4")]
-    pub name: ::prost::alloc::string::String,
-}
-/// The role an invite granted.
-#[allow(clippy::all)]
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct JoinResponse {
-    /// The role the caller's device now has.
-    #[prost(enumeration = "Role", tag = "1")]
-    pub role: i32,
-    /// The graph's name on the host.
-    #[prost(string, tag = "2")]
-    pub graph_name: ::prost::alloc::string::String,
-    /// The host's display name.
-    #[prost(string, tag = "3")]
-    pub host_name: ::prost::alloc::string::String,
-}
-/// Asks for a snapshot.
-#[allow(clippy::all)]
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct GetSnapshotRequest {
-    /// The graph's id.
-    #[prost(string, tag = "1")]
-    pub graph: ::prost::alloc::string::String,
-}
-/// The whole graph as operations that recreate it.
-#[allow(clippy::all)]
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct GetSnapshotResponse {
-    /// The sequence number the snapshot stands at; pull after it.
-    #[prost(int64, tag = "1")]
-    pub head: i64,
-    /// Operations that build the graph from nothing, tombstones included.
-    #[prost(message, repeated, tag = "2")]
-    pub ops: ::prost::alloc::vec::Vec<crate::model::v1::Op>,
 }
 /// Operations made on a replica.
 #[allow(clippy::all)]
@@ -158,13 +105,7 @@ pub struct PresentRequest {
     /// The graph's id.
     #[prost(string, tag = "1")]
     pub graph: ::prost::alloc::string::String,
-    /// The page the caller is on, empty when none.
-    #[prost(string, tag = "2")]
-    pub page: ::prost::alloc::string::String,
-    /// The block the caller is editing, empty when none.
-    #[prost(string, tag = "3")]
-    pub block: ::prost::alloc::string::String,
-    /// Both, sealed under the graph's key, in an end-to-end encrypted graph.
+    /// The page the caller is on and the block it is editing, sealed under the graph's key.
     #[prost(bytes = "vec", tag = "4")]
     pub sealed: ::prost::alloc::vec::Vec<u8>,
 }
@@ -357,22 +298,13 @@ pub struct Presence {
     /// The replica's device key.
     #[prost(string, tag = "1")]
     pub device: ::prost::alloc::string::String,
-    /// Its display name.
-    #[prost(string, tag = "2")]
-    pub name: ::prost::alloc::string::String,
-    /// The page it is on, empty when none.
-    #[prost(string, tag = "3")]
-    pub page: ::prost::alloc::string::String,
-    /// The block it is editing, empty when none.
-    #[prost(string, tag = "4")]
-    pub block: ::prost::alloc::string::String,
     /// False when it left.
     #[prost(bool, tag = "5")]
     pub online: bool,
-    /// Its account's id. In an end-to-end encrypted graph the member list has its name.
+    /// Its account's id, which the member list has a name for.
     #[prost(string, tag = "6")]
     pub account: ::prost::alloc::string::String,
-    /// The page and block, sealed under the graph's key, in an end-to-end encrypted graph.
+    /// The page it is on and the block it is editing, sealed under the graph's key.
     #[prost(bytes = "vec", tag = "7")]
     pub sealed: ::prost::alloc::vec::Vec<u8>,
 }
@@ -516,53 +448,6 @@ pub mod sync_service_client {
             let mut req = request.into_request();
             req.extensions_mut()
                 .insert(GrpcMethod::new("kastalia.sync.v1.SyncService", "Hello"));
-            self.inner.unary(req, path, codec).await
-        }
-        /// Redeems an invite for the caller's device, granting the invite's role.
-        pub async fn join(
-            &mut self,
-            request: impl tonic::IntoRequest<super::JoinRequest>,
-        ) -> std::result::Result<tonic::Response<super::JoinResponse>, tonic::Status> {
-            self.inner
-                .ready()
-                .await
-                .map_err(|e| {
-                    tonic::Status::unknown(
-                        format!("Service was not ready: {}", e.into()),
-                    )
-                })?;
-            let codec = tonic_prost::ProstCodec::default();
-            let path = http::uri::PathAndQuery::from_static(
-                "/kastalia.sync.v1.SyncService/Join",
-            );
-            let mut req = request.into_request();
-            req.extensions_mut()
-                .insert(GrpcMethod::new("kastalia.sync.v1.SyncService", "Join"));
-            self.inner.unary(req, path, codec).await
-        }
-        /// Reads the whole graph as operations at one sequence number, to start a replica.
-        pub async fn get_snapshot(
-            &mut self,
-            request: impl tonic::IntoRequest<super::GetSnapshotRequest>,
-        ) -> std::result::Result<
-            tonic::Response<super::GetSnapshotResponse>,
-            tonic::Status,
-        > {
-            self.inner
-                .ready()
-                .await
-                .map_err(|e| {
-                    tonic::Status::unknown(
-                        format!("Service was not ready: {}", e.into()),
-                    )
-                })?;
-            let codec = tonic_prost::ProstCodec::default();
-            let path = http::uri::PathAndQuery::from_static(
-                "/kastalia.sync.v1.SyncService/GetSnapshot",
-            );
-            let mut req = request.into_request();
-            req.extensions_mut()
-                .insert(GrpcMethod::new("kastalia.sync.v1.SyncService", "GetSnapshot"));
             self.inner.unary(req, path, codec).await
         }
         /// Sends operations made on a replica; the host sequences and applies them.
@@ -782,19 +667,6 @@ pub mod sync_service_server {
             &self,
             request: tonic::Request<super::HelloRequest>,
         ) -> std::result::Result<tonic::Response<super::HelloResponse>, tonic::Status>;
-        /// Redeems an invite for the caller's device, granting the invite's role.
-        async fn join(
-            &self,
-            request: tonic::Request<super::JoinRequest>,
-        ) -> std::result::Result<tonic::Response<super::JoinResponse>, tonic::Status>;
-        /// Reads the whole graph as operations at one sequence number, to start a replica.
-        async fn get_snapshot(
-            &self,
-            request: tonic::Request<super::GetSnapshotRequest>,
-        ) -> std::result::Result<
-            tonic::Response<super::GetSnapshotResponse>,
-            tonic::Status,
-        >;
         /// Sends operations made on a replica; the host sequences and applies them.
         async fn push(
             &self,
@@ -955,94 +827,6 @@ pub mod sync_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = HelloSvc(inner);
-                        let codec = tonic_prost::ProstCodec::default();
-                        let mut grpc = tonic::server::Grpc::new(codec)
-                            .apply_compression_config(
-                                accept_compression_encodings,
-                                send_compression_encodings,
-                            )
-                            .apply_max_message_size_config(
-                                max_decoding_message_size,
-                                max_encoding_message_size,
-                            );
-                        let res = grpc.unary(method, req).await;
-                        Ok(res)
-                    };
-                    Box::pin(fut)
-                }
-                "/kastalia.sync.v1.SyncService/Join" => {
-                    #[allow(non_camel_case_types)]
-                    struct JoinSvc<T: SyncService>(pub Arc<T>);
-                    impl<T: SyncService> tonic::server::UnaryService<super::JoinRequest>
-                    for JoinSvc<T> {
-                        type Response = super::JoinResponse;
-                        type Future = BoxFuture<
-                            tonic::Response<Self::Response>,
-                            tonic::Status,
-                        >;
-                        fn call(
-                            &mut self,
-                            request: tonic::Request<super::JoinRequest>,
-                        ) -> Self::Future {
-                            let inner = Arc::clone(&self.0);
-                            let fut = async move {
-                                <T as SyncService>::join(&inner, request).await
-                            };
-                            Box::pin(fut)
-                        }
-                    }
-                    let accept_compression_encodings = self.accept_compression_encodings;
-                    let send_compression_encodings = self.send_compression_encodings;
-                    let max_decoding_message_size = self.max_decoding_message_size;
-                    let max_encoding_message_size = self.max_encoding_message_size;
-                    let inner = self.inner.clone();
-                    let fut = async move {
-                        let method = JoinSvc(inner);
-                        let codec = tonic_prost::ProstCodec::default();
-                        let mut grpc = tonic::server::Grpc::new(codec)
-                            .apply_compression_config(
-                                accept_compression_encodings,
-                                send_compression_encodings,
-                            )
-                            .apply_max_message_size_config(
-                                max_decoding_message_size,
-                                max_encoding_message_size,
-                            );
-                        let res = grpc.unary(method, req).await;
-                        Ok(res)
-                    };
-                    Box::pin(fut)
-                }
-                "/kastalia.sync.v1.SyncService/GetSnapshot" => {
-                    #[allow(non_camel_case_types)]
-                    struct GetSnapshotSvc<T: SyncService>(pub Arc<T>);
-                    impl<
-                        T: SyncService,
-                    > tonic::server::UnaryService<super::GetSnapshotRequest>
-                    for GetSnapshotSvc<T> {
-                        type Response = super::GetSnapshotResponse;
-                        type Future = BoxFuture<
-                            tonic::Response<Self::Response>,
-                            tonic::Status,
-                        >;
-                        fn call(
-                            &mut self,
-                            request: tonic::Request<super::GetSnapshotRequest>,
-                        ) -> Self::Future {
-                            let inner = Arc::clone(&self.0);
-                            let fut = async move {
-                                <T as SyncService>::get_snapshot(&inner, request).await
-                            };
-                            Box::pin(fut)
-                        }
-                    }
-                    let accept_compression_encodings = self.accept_compression_encodings;
-                    let send_compression_encodings = self.send_compression_encodings;
-                    let max_decoding_message_size = self.max_decoding_message_size;
-                    let max_encoding_message_size = self.max_encoding_message_size;
-                    let inner = self.inner.clone();
-                    let fut = async move {
-                        let method = GetSnapshotSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

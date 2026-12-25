@@ -10,7 +10,7 @@
 // Sharing a graph: who can open it, and the links that let people in.
 //
 // Every share goes through a server. A graph on a server is shared there; a local graph is shared from
-// This Device, the app's own server (`crate::peers`). Either way the graph's owner signs the list of
+// This Device, whose own server the app runs (`crate::peers`). Either way the graph's owner signs the list of
 // people and links, and hands out links, `kastalia://connect/<server>#<secret>`, that people open with
 // File > Add Server…, and tokens in the same form, with which machines such as CI jobs open it.
 
@@ -186,7 +186,7 @@ impl Outliner {
                 graph,
             }));
         }
-        if self.peers.hosting.is_none() {
+        if !self.peers.shares_here() {
             return Ok(None);
         }
         Ok(Some(Target {
@@ -219,7 +219,7 @@ impl Outliner {
         let changes = change.is_some();
         let database = self.workspace.path().map(Path::to_path_buf);
         let asking = async move {
-            let ((url, account), graph) = (target.session.key(), target.graph.clone());
+            let ((url, account), graph) = (target.session.link(), target.graph.clone());
             let pin = tokio::task::spawn_blocking(move || pin_at(&database?, &url, &account).ok().flatten());
             let pins: Pins = pin.await.ok().flatten().map(|pin| (graph, pin)).into_iter().collect();
             target.ask(pins, change).await
@@ -404,7 +404,7 @@ impl Outliner {
                 .into_any_element();
         }
         let local = remote.is_none();
-        if local && self.peers.hosting.is_none() {
+        if local && !self.peers.shares_here() {
             return self.render_share_intro(cx).into_any_element();
         }
         let share = &self.share;
@@ -463,7 +463,7 @@ impl Outliner {
                         .label("Stop Sharing")
                         .small()
                         .ghost()
-                        .on_click(cx.listener(|this, _, _, cx| this.stop_sharing(cx))),
+                        .on_click(cx.listener(|this, _, window, cx| this.stop_sharing(window, cx))),
                 ),
             )
         })

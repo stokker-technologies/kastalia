@@ -30,7 +30,8 @@ use kastalia_engine::model::{NodeId, Position};
 use kastalia_engine::sync::account::{self, SignedIn};
 use kastalia_engine::sync::sharing::{self, Change, Invitation, NewLink, Pins};
 use kastalia_engine::sync::{
-    Identity, Replica, ReplicaOptions, Role, ServerGraph, Status, follow_state, graphs_on, join_server, publishable_at, set_follow_state,
+    Identity, Replica, ReplicaOptions, Role, ServerGraph, Status, follow_state, graphs_on, join_server, publishable_at, put_online,
+    set_follow_state,
 };
 use kastalia_engine::{Access, Graph, Host, Outcome};
 use kastalia_server::{Config, LOCAL_OWNER, OWN_DEVICE, Server};
@@ -435,8 +436,8 @@ async fn a_local_graph_published_to_a_server_keeps_its_id_and_uploads_its_pages(
     owner.publish(id, "Plans").await;
     assert_eq!(owner.graphs().await[0].id, id.to_string(), "the server keeps the local graph's id");
     let values = follow_state(&owner.server, id).await.unwrap();
-    let target = database.clone();
-    let link = tokio::task::spawn_blocking(move || set_follow_state(&target, &values)).await.unwrap().unwrap();
+    let (target, url) = (database.clone(), owner.server.url.clone());
+    let link = tokio::task::spawn_blocking(move || set_follow_state(&target, &url, &values)).await.unwrap().unwrap();
     assert_eq!(publishable_at(&database).unwrap(), id, "another server adopts the same id");
 
     let path = database.clone();
@@ -583,7 +584,7 @@ async fn a_restart_drops_half_made_graphs_and_moves_deleted_ones_aside() {
         std::fs::read_dir(data.path().join("deleted")).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
     assert_eq!(moved.len(), 1);
     assert!(moved[0].starts_with(&id.to_string()));
-    tokio::task::spawn_blocking(move || reopened.close(Duration::from_secs(5))).await.unwrap();
+    reopened.stop_serving();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -695,32 +696,58 @@ async fn the_server_answers_through_an_iroh_tunnel_with_the_same_sign_in() {
 async fn a_graph_shared_from_the_apps_server_syncs_through_a_tunnel_with_a_share_link() {
     use kastalia_transport::{Options, Peer, SecretKey, web};
 
-    // The App's Server Shares the Graph It Has Open, Where the App Keeps It.
+    // A Graph an Older Version of the App Shared From Its Own Database.
+    let library = tempfile::tempdir().unwrap();
+    let folder = library.path().join("Notes");
+    let (database, id, page) = tokio::task::spawn_blocking(move || {
+        let mut graph = Graph::create(&folder).unwrap();
+        graph.workspace_mut().unwrap().start_hosting().unwrap();
+        let page = graph.create_page("Plans", &["from the host".into()]).unwrap();
+        let made = (graph.path().unwrap().to_owned(), graph.id(), page);
+        graph.close().unwrap();
+        made
+    })
+    .await
+    .unwrap();
+
+    // The App Puts It on Its Own Server and Follows It There, As on Any Other.
     let data = tempfile::tempdir().unwrap();
     let config = Config {
         open_graphs: false,
         ..Config::local(data.path())
     };
     let server = tokio::task::spawn_blocking(move || Server::open(config)).await.unwrap().unwrap();
-    let library = tempfile::tempdir().unwrap();
-    let folder = library.path().join("Notes");
-    let (host, database, id) = tokio::task::spawn_blocking(move || {
-        let mut graph = Graph::create(&folder).unwrap();
-        graph.workspace_mut().unwrap().start_hosting().unwrap();
-        let (database, id) = (graph.path().unwrap().to_owned(), graph.id());
-        (Host::spawn(graph).unwrap().0, database, id)
-    })
-    .await
-    .unwrap();
-    let page = on(&host, |graph| graph.create_page("Plans", &["from the host".into()]).unwrap()).await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let local = format!("http://{}", listener.local_addr().unwrap());
     let serving = server.clone();
     tokio::spawn(async move { serving.serve_on(listener, std::future::pending()).await.unwrap() });
     let owner = at_home(&server, &local).await;
-    let shared = server.share_graph(id, "Notes", &database, host.clone()).unwrap();
-    owner.publish(id, "Notes").await;
-    assert!(!server.config().library.join(id.to_string()).exists(), "the graph stays where it lives");
+    assert!(!server.open_graph(id).unwrap(), "the server does not have it yet");
+    let state = put_online(&owner.server, &owner.identity, id, "Notes", "Dana").await.unwrap();
+    let path = database.clone();
+    let (host, link) = tokio::task::spawn_blocking(move || {
+        let mut graph = Graph::open(path).unwrap();
+        let workspace = graph.workspace_mut().unwrap();
+        let link = state.install_here(workspace.store_mut()).unwrap();
+        workspace.stop_hosting().unwrap();
+        // The List of Servers Says Nothing About This Link, Which Stays.
+        workspace.store_mut().reconcile_links(&[]).unwrap();
+        assert!(workspace.store().is_shared_here().unwrap());
+        (Host::spawn(graph).unwrap().0, link)
+    })
+    .await
+    .unwrap();
+    assert!(publishable_at(&database).is_err(), "it is shared from here already");
+    let options = ReplicaOptions {
+        check_interval: Some(Duration::from_secs(1)),
+        graph: id,
+        server: owner.server.clone(),
+        database,
+        link,
+        sources: vec![],
+        identity: Some(Arc::clone(&owner.identity)),
+    };
+    let _sync = Replica::start(host.clone(), options, "This Device");
     let link = owner.share(id, Role::Editor, Some(1)).await;
 
     // Through the Tunnel, the Link Signs Ana In, and She Follows and Edits the Graph.
@@ -736,12 +763,15 @@ async fn a_graph_shared_from_the_apps_server_syncs_through_a_tunnel_with_a_share
     let shared_graph = sharing::settle(&owner.server, &owner.identity, &id.to_string(), None, &[]).await.unwrap();
     assert_eq!(shared_graph.names()[&ana.account.id], "Ana");
 
-    // The Graph Stays Where It Was; Once It Is No Longer Shared, Ana Is Told So.
-    assert!(!data.path().join("graphs").join(id.to_string()).exists(), "the server keeps no copy of its own");
-    drop(shared);
+    // Closed, Nobody Reaches It. Opened Again, It Is Shared With the Same People.
+    server.close_graph(id);
     let elsewhere = tempfile::tempdir().unwrap();
-    let refused = join_server(&ana.server, id, &elsewhere.path().join("Notes"), Some(ana.identity)).await;
-    assert!(refused.is_err(), "nobody reaches a graph its host stopped sharing");
+    let folder = elsewhere.path().join("Notes");
+    assert!(join_server(&ana.server, id, &folder, Some(Arc::clone(&ana.identity))).await.is_err(), "the app has it closed");
+    assert!(server.open_graph(id).unwrap());
+    put_online(&owner.server, &owner.identity, id, "Notes", "Dana").await.unwrap();
+    let joined = join_server(&ana.server, id, &folder, Some(Arc::clone(&ana.identity))).await.unwrap();
+    assert_eq!((joined.graph_name.as_str(), joined.role), ("Notes", Role::Editor));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

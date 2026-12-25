@@ -58,6 +58,10 @@ const DEVICE_IDLE: Duration = Duration::from_secs(90 * 24 * 60 * 60);
 /// tunnel's key, so people keep trusting them after a restart.
 const OWNER_KEY: &str = "owner.key";
 
+/// The folder in the data folder with what the app's server keeps of the graphs shared from here: their
+/// sealed changes and files, as any server has them.
+const SHARED: &str = "shared";
+
 /// The app's one server, started on first use and kept for the life of the process.
 static EMBEDDED: OnceLock<Result<Embedded, String>> = OnceLock::new();
 
@@ -189,7 +193,7 @@ impl Outliner {
             return None;
         }
         let database = self.workspace.path()?;
-        let embedded = match embedded(&self.data_dir, &self.library()) {
+        let embedded = match embedded(&self.data_dir) {
             Ok(embedded) => embedded,
             Err(error) => {
                 tracing::warn!(%error, "cannot start the app's server; agents cannot reach the graph");
@@ -385,8 +389,8 @@ impl Outliner {
             self.status = Some("Your organization has disabled agent pairing.".into());
             return cx.notify();
         }
-        let paired = embedded(&self.data_dir, &self.library())
-            .and_then(|embedded| embedded.server.pair_agent(principal, false).map_err(|error| error.to_string()));
+        let paired =
+            embedded(&self.data_dir).and_then(|embedded| embedded.server.pair_agent(principal, false).map_err(|error| error.to_string()));
         match paired {
             Ok(token) => self.agent_token = Some((principal.to_owned(), token)),
             Err(error) => self.status = Some(format!("Cannot pair the agent: {error}").into()),
@@ -396,8 +400,8 @@ impl Outliner {
 
     /// Unpairs `principal`: its token stops working at once.
     pub(crate) fn unpair_agent(&mut self, principal: &str, cx: &mut Context<Self>) {
-        let unpaired = embedded(&self.data_dir, &self.library())
-            .and_then(|embedded| embedded.server.unpair_agent(principal).map_err(|error| error.to_string()));
+        let unpaired =
+            embedded(&self.data_dir).and_then(|embedded| embedded.server.unpair_agent(principal).map_err(|error| error.to_string()));
         if let Err(error) = unpaired {
             self.status = Some(format!("Cannot unpair the agent: {error}").into());
         }
@@ -459,24 +463,33 @@ pub(crate) async fn settled(outliner: &WeakEntity<Outliner>, cx: &mut AsyncApp) 
     }
 }
 
-/// The app's server, started the first time it is needed: control data in `data_dir`, graphs in
-/// `library`, listening on a free loopback port.
-pub(crate) fn embedded(data_dir: &Path, library: &Path) -> Result<&'static Embedded, String> {
-    EMBEDDED.get_or_init(|| start_embedded(data_dir, library)).as_ref().map_err(Clone::clone)
+/// The app's server, started the first time it is needed: its data in `data_dir`, listening on a free
+/// loopback port.
+pub(crate) fn embedded(data_dir: &Path) -> Result<&'static Embedded, String> {
+    EMBEDDED.get_or_init(|| start_embedded(data_dir)).as_ref().map_err(Clone::clone)
 }
 
 /// The app's server for screens that show it, unless the app runs without one: in tests, or with
 /// `KASTALIA_NO_SERVICE` set.
-pub(crate) fn embedded_shown(data_dir: &Path, library: &Path) -> Option<&'static Embedded> {
+pub(crate) fn embedded_shown(data_dir: &Path) -> Option<&'static Embedded> {
     if cfg!(test) || std::env::var_os(DISABLE).is_some() {
         return None;
     }
-    embedded(data_dir, library).ok()
+    embedded(data_dir).ok()
 }
 
 /// Whether `url` is the app's own server, once it runs.
 pub(crate) fn is_this_device(url: &str) -> bool {
     matches!(EMBEDDED.get(), Some(Ok(embedded)) if embedded.url == url)
+}
+
+/// Deletes what the app's own server keeps of the graph `id`, once the graph itself is deleted.
+pub(crate) fn delete_shared(id: kastalia_domain::NodeId) {
+    if let Some(Ok(embedded)) = EMBEDDED.get()
+        && let Err(error) = embedded.server.delete_graph(LOCAL_OWNER, &id.to_string())
+    {
+        tracing::warn!(%error, "cannot delete what this device's server keeps of a deleted graph");
+    }
 }
 
 /// The app's Tokio runtime, built the first time it is needed.
@@ -490,11 +503,11 @@ pub(crate) fn runtime() -> std::io::Result<&'static tokio::runtime::Runtime> {
 
 /* === Private Functions === */
 
-fn start_embedded(data_dir: &Path, library: &Path) -> Result<Embedded, String> {
+fn start_embedded(data_dir: &Path) -> Result<Embedded, String> {
     let runtime = runtime().map_err(|error| error.to_string())?;
     let config = Config {
         data: data_dir.to_owned(),
-        library: library.to_owned(),
+        library: data_dir.join(SHARED),
         address: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
         name: crate::product!().to_owned(),
         identifier: String::new(),

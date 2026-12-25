@@ -47,7 +47,7 @@ const OWNER: i64 = 1;
 const OPERATOR: i64 = 2;
 
 /// The control database's schema version, kept in `user_version`.
-pub const VERSION: i64 = 8;
+pub const VERSION: i64 = 9;
 
 /// The oldest version that can be brought up to date. Version 7 replaced every key and sealed every
 /// name, so nothing from before can be carried over: a server moves an older database aside and starts
@@ -65,7 +65,7 @@ pub const MACHINE_IDLE: i64 = DAY;
 
 const DAY: i64 = 24 * 60 * 60 * 1000;
 
-/// The schema of version 7; [`logins`] adds version 8.
+/// The schema of version 7; [`logins`] adds version 8 and [`ONE_LIBRARY`] version 9.
 ///
 /// Every BLOB is public, signed or sealed by devices. `accounts.number` counts the changes of an
 /// account's keys, and a graph key's `number` is the count of the key it is sealed to, so the
@@ -203,6 +203,13 @@ CREATE TABLE audit (
     action TEXT NOT NULL,
     detail TEXT NOT NULL DEFAULT ''
 );
+";
+
+/// Version 9 keeps every graph in the server's library. A graph an app shared from where it had it keeps
+/// its members and keys, and the app uploads it again; one nobody was let into yet is shared anew.
+const ONE_LIBRARY: &str = "
+DELETE FROM graphs WHERE version = 0 AND folder NOT IN ('', id);
+ALTER TABLE graphs DROP COLUMN folder;
 ";
 
 /* === Structs === */
@@ -432,11 +439,15 @@ impl Control {
             0 => {
                 transaction.execute_batch(SCHEMA)?;
                 transaction.execute_batch(logins::SCHEMA)?;
+                transaction.execute_batch(ONE_LIBRARY)?;
                 transaction.execute("INSERT INTO server (key, value) VALUES ('id', lower(hex(randomblob(16))))", [])?;
                 transaction.pragma_update(None, "user_version", VERSION)?;
             }
-            7 => {
-                transaction.execute_batch(logins::SCHEMA)?;
+            7 | 8 => {
+                if found == 7 {
+                    transaction.execute_batch(logins::SCHEMA)?;
+                }
+                transaction.execute_batch(ONE_LIBRARY)?;
                 transaction.pragma_update(None, "user_version", VERSION)?;
             }
             VERSION => {}
@@ -1311,7 +1322,7 @@ mod tests {
     fn a_change_with_the_phrase_replaces_the_keys_for_good() {
         let mut control = Control::open_in_memory().unwrap();
         join(&mut control, "ana", None).unwrap();
-        control.add_graph("g", "ana", "").unwrap();
+        control.add_graph("g", "ana").unwrap();
         control.put_graph_keys(0, &[graph_key("g", "ana", 5)]).unwrap();
         assert!(!control.change_keys("ana", &change(2, keys("new", "new words"), None, true), None).unwrap(), "the first change is 1");
         assert!(control.change_keys("ana", &change(1, keys("ana", "new words"), None, true), None).unwrap());
@@ -1328,7 +1339,7 @@ mod tests {
         let mut control = Control::open_in_memory().unwrap();
         join(&mut control, "ana", None).unwrap();
         control.finish_sign_in("", "ana", &device("phone"), "token phone").unwrap();
-        control.add_graph("g", "ana", "").unwrap();
+        control.add_graph("g", "ana").unwrap();
         control.put_graph_keys(0, &[graph_key("g", "ana", 5)]).unwrap();
 
         // Whoever Has the Phone Keeps Only It, First With New Words and Then With a New Key.
@@ -1374,7 +1385,7 @@ mod tests {
         control.set_delete_at("ana", Some(now() - 1)).unwrap();
         assert_eq!(control.accounts_to_delete().unwrap(), ["ana"]);
         control.set_delete_at("kim", Some(LATER)).unwrap();
-        control.add_graph("g", "kim", "").unwrap();
+        control.add_graph("g", "kim").unwrap();
         control.put_graph_keys(0, &[graph_key("g", "ana", 1)]).unwrap();
         control.delete_account("ana").unwrap();
         assert!(control.account("ana").unwrap().is_none() && control.account_graph_keys("ana", 0).unwrap().is_empty());
@@ -1435,7 +1446,7 @@ mod tests {
         assert!(control.unused_accounts(0).unwrap().is_empty());
         assert_eq!(control.unused_accounts(LATER).unwrap(), ["ana"], "whoever runs the server stays");
         for graph in ["one", "two"] {
-            control.add_graph(graph, "ana", "").unwrap();
+            control.add_graph(graph, "ana").unwrap();
             let sql = "INSERT INTO members (graph, account, role, added_at) VALUES (?1, 'kim', 'viewer', 0)";
             control.connection.execute(sql, [graph]).unwrap();
         }
@@ -1449,9 +1460,19 @@ mod tests {
         let path = folder.path().join("control.db");
         let connection = Connection::open(&path).unwrap();
         connection.execute_batch(SCHEMA).unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO accounts (id, kind, keys, profile, created_at) VALUES ('local', 'person', x'', x'', 1);
+                 INSERT INTO graphs (id, owner, name, created_at, folder, version) VALUES
+                     ('kept', 'local', x'', 1, 'kept', 1), ('shared', 'local', x'', 1, '/home/dana/Notes', 3),
+                     ('unshared', 'local', x'', 1, '/home/dana/Diary', 0);",
+            )
+            .unwrap();
         connection.pragma_update(None, "user_version", 7).unwrap();
         drop(connection);
         let mut control = Control::open(&path).unwrap();
+        let graphs: Vec<_> = control.all_graphs().unwrap().into_iter().map(|graph| (graph.id, graph.version)).collect();
+        assert_eq!(graphs, [("kept".to_owned(), 1), ("shared".to_owned(), 3)], "a graph shared from an app keeps its members");
         join(&mut control, "ana", None).unwrap();
         assert_eq!(control.login_of("ana").unwrap(), None);
         assert_eq!(Control::version_at(&path).unwrap(), Some(VERSION));
