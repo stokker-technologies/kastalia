@@ -12,28 +12,28 @@
 // same voice are found again instead of being synthesized twice. A translation is inserted at the
 // caret, or in place of the selection. Google Cloud uses the person's key from the system keychain.
 // On-device translation and transcription need only the downloaded models.
+//
+// `models` holds the models on this device, `listen` Speech to Text and Dictate, `fill` Fill Missing Audio.
 
 /* === Modules === */
+
+mod fill;
+mod listen;
+mod models;
 
 /* === Re-Exports === */
 
 /* === Imports === */
 
 // Standard Library Imports
-use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
-use std::sync::{
-    Mutex,
-    atomic::{AtomicBool, Ordering},
-};
 use std::time::Duration;
 
 // Third Party Imports
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
@@ -43,19 +43,18 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 // Local Imports
+use self::listen::{Listening, recognition_choices};
+use self::models::{Models, TRANSLATION_LANGUAGES, model_row, transfer, translation_models};
 use crate::app::Outliner;
 use crate::components::{h_stack, label, v_stack};
 use crate::dialog::{Confirm, Form};
 use crate::settings::LanguagePair;
 use crate::settings_dialog::{Pick, Row, dropdown, page};
-use crate::snippet::BlockSpeech;
 use crate::theme::ui;
-use kastalia_domain::{Graph, NodeId};
-use kastalia_runtime::workspace::{FileBatch, WorkspaceSession};
-use kastalia_voice::LocalModel;
-use kastalia_voice::TRANSLATION_PAIRS;
+use kastalia_domain::NodeId;
+use kastalia_runtime::workspace::WorkspaceSession;
 use kastalia_voice::{
-    Clip, Error, GoogleRecognize, GoogleSpeech, GoogleTranslate, Language, Passage, Recognizer, Speaker, Speech, Synthesizer, Translations,
+    Error, GoogleRecognize, GoogleSpeech, GoogleTranslate, Language, Passage, Recognizer, Speaker, Speech, Synthesizer, Translations,
     Translator, Voice, clip_key,
 };
 
@@ -68,12 +67,6 @@ const KEY: &str = "google-cloud-api-key";
 const GOOGLE: &str = "google";
 
 const LOCAL: &str = "local";
-
-const TRANSLATION_LANGUAGES: [(&str, &str); 6] =
-    [("de", "German"), ("ru", "Russian"), ("zh", "Chinese"), ("it", "Italian"), ("fr", "French"), ("es", "Spanish")];
-
-/// The most cards Fill Missing Audio speaks in one go.
-const FILL_LIMIT: usize = 200;
 
 /// The speaking rates offered.
 const RATES: [f32; 5] = [0.5, 0.75, 1., 1.25, 1.5];
@@ -90,9 +83,6 @@ const DEFAULT_TARGET: &str = "en";
 /// The width of a language or voice menu.
 const SELECT_WIDTH: f32 = 220.;
 
-/// The longest dictation, the most Google transcribes in one request.
-const MAX_DICTATION: Duration = Duration::from_secs(60);
-
 /* === Macros === */
 
 gpui_kit::actions!(kastalia, [TextToSpeech, Translate, FillMissingAudio, SpeechToText, Dictate]);
@@ -102,26 +92,6 @@ gpui_kit::actions!(kastalia, [TextToSpeech, Translate, FillMissingAudio, SpeechT
 type Choices = SelectState<SearchableVec<Choice>>;
 
 /* === Structs === */
-
-/// Clips staged on a worker, still subject to a final check against the open graph.
-struct AudioFill {
-    batch: FileBatch,
-    targets: HashMap<NodeId, (String, bool)>,
-    report: FillReport,
-}
-
-#[derive(Default)]
-struct FillReport {
-    added: usize,
-    reused: usize,
-    different: usize,
-    changed: usize,
-    skipped: usize,
-    problem: Option<String>,
-    stopped: Option<String>,
-    attachment: Option<String>,
-    unsaved: bool,
-}
 
 /// One row of a language or voice menu: its code, and what the menu shows.
 #[derive(Clone, Debug, PartialEq)]
@@ -153,78 +123,6 @@ struct VoiceTarget {
     range: Range<usize>,
 }
 
-/// A model download in progress.
-struct Download {
-    model: &'static LocalModel,
-    blocked: Option<&'static str>,
-    done: Arc<std::sync::atomic::AtomicU64>,
-    cancel: Arc<std::sync::atomic::AtomicBool>,
-}
-
-/// What Speech to Text and Dictate listen to.
-#[derive(Default)]
-struct Listening {
-    /// The attached clip, by its name and blob hash; `None` to dictate.
-    clip: Option<(String, String)>,
-
-    // Bind audio to the provider validated when this dialog opened.
-    recognizer: Option<Arc<dyn Recognizer>>,
-    dialog: Option<DialogId>,
-    session: Arc<ListenSession>,
-    phase: Phase,
-}
-
-#[derive(Default)]
-struct ListenSession {
-    cancelled: AtomicBool,
-    // Only transfer the handle under this lock. Device startup and joins happen outside it.
-    capture: Mutex<Option<kastalia_media::Capture>>,
-}
-
-/// Owned only by the dialog builder, never by a rendered button or a background job.
-struct Dismiss(Arc<ListenSession>);
-
-impl Drop for Dismiss {
-    fn drop(&mut self) {
-        self.0.cancel();
-    }
-}
-
-impl Listening {
-    fn current(&self, id: DialogId) -> bool {
-        self.dialog == Some(id) && self.session.active()
-    }
-}
-
-impl ListenSession {
-    fn active(&self) -> bool {
-        !self.cancelled.load(Ordering::Acquire)
-    }
-
-    fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Release);
-        self.capture.lock().unwrap().take();
-    }
-
-    fn start(&self) -> Result<(), kastalia_media::Error> {
-        let capture = kastalia_media::Microphone::start_while(MAX_DICTATION, || self.active())?;
-        let mut slot = self.capture.lock().unwrap();
-        if self.active() {
-            *slot = capture;
-        }
-        Ok(())
-    }
-}
-
-#[derive(Default, PartialEq, Eq)]
-enum Phase {
-    #[default]
-    Idle,
-    Starting,
-    Recording,
-    Stopping,
-}
-
 /// What both dialogs hold while one is open.
 pub struct VoiceForm {
     mode: Mode,
@@ -235,7 +133,6 @@ pub struct VoiceForm {
     language: Entity<Choices>,
     voice: Entity<Choices>,
     services: Option<Services>,
-    local_translator: Option<Arc<Translations>>,
 
     /// The provider's voices and languages, loaded once per key.
     voices: Vec<Voice>,
@@ -262,12 +159,8 @@ pub struct VoiceForm {
     /// Counts requests, so only the answer to the latest one is shown.
     generation: u64,
 
-    models: kastalia_voice::Models,
-    installed: HashMap<&'static str, bool>,
-    scan: u64,
-    removing: Option<&'static str>,
-    download: Option<Download>,
-    model_errors: HashMap<&'static str, String>,
+    /// The speech and translation models on this device.
+    models: Entity<Models>,
 
     listening: Listening,
 }
@@ -284,126 +177,6 @@ enum Mode {
 /* === Traits === */
 
 /* === Implementations === */
-
-impl AudioFill {
-    fn prepare(
-        batch: FileBatch, blocks: Vec<(NodeId, String)>, spoken: Vec<Result<BlockSpeech, String>>,
-        mut speak: impl FnMut(String) -> Result<Clip, Error>,
-    ) -> Self {
-        let mut fill = Self {
-            batch,
-            targets: HashMap::new(),
-            report: FillReport::default(),
-        };
-        let report = &mut fill.report;
-        let mut made = 0;
-        report.different = spoken.iter().filter(|words| matches!(words, Ok(BlockSpeech::Different))).count();
-        for ((block, content), words) in blocks.into_iter().zip(spoken) {
-            let text = match words {
-                Ok(BlockSpeech::Silent | BlockSpeech::Different) => continue,
-                Ok(BlockSpeech::Words(text)) => text,
-                Err(error) => {
-                    report.skipped += 1;
-                    report.problem.get_or_insert(error);
-                    continue;
-                }
-            };
-            if made == FILL_LIMIT {
-                break;
-            }
-            let clip = match speak(text) {
-                Ok(clip) => clip,
-                Err(error) => {
-                    let message = explain(&error, Mode::Speak);
-                    if matches!(
-                        error,
-                        Error::InvalidKey(_) | Error::ApiNotEnabled(_) | Error::PermissionDenied(_) | Error::Network(_) | Error::Quota(_)
-                    ) {
-                        report.stopped = Some(message);
-                        break;
-                    }
-                    report.skipped += 1;
-                    report.problem.get_or_insert(message);
-                    continue;
-                }
-            };
-            made += 1;
-            let name = clip.key.file_name(clip.audio.format);
-            match fill.batch.stage(block, &name, &clip.audio.bytes) {
-                Ok(()) => {
-                    fill.targets.insert(block, (content, clip.cached));
-                }
-                Err(error) => {
-                    report.attachment.get_or_insert_with(|| error.to_string());
-                }
-            }
-        }
-        fill
-    }
-
-    fn attach(mut self, workspace: &mut kastalia_runtime::Workspace, current: bool, editing: Option<&(NodeId, String)>) -> FillReport {
-        let mut report = self.report;
-        let (mut added, mut reused) = (0, 0);
-        workspace.read(|graph| {
-            self.batch.retain(|block| {
-                let (original, cached) = &self.targets[&block];
-                let unchanged = current
-                    && editing.is_none_or(|(id, text)| *id != block || text == original)
-                    && graph.node(block).is_some_and(|node| node.content == *original && !has_clip(graph, node));
-                if unchanged {
-                    added += 1;
-                    reused += usize::from(*cached);
-                } else {
-                    report.changed += 1;
-                }
-                unchanged
-            })
-        });
-        let revision = workspace.revision();
-        let result = self.batch.commit(workspace);
-        // A failed SQLite write can leave the entire edit applied in memory.
-        if result.is_ok() || workspace.revision() != revision {
-            (report.added, report.reused) = (added, reused);
-        }
-        if let Err(error) = result {
-            report.unsaved = !workspace.is_saved();
-            report.attachment.get_or_insert_with(|| error.to_string());
-        }
-        report
-    }
-}
-
-impl FillReport {
-    fn message(&self, speaking: &str) -> String {
-        let mut parts = Vec::new();
-        if self.added > 0 || self.attachment.is_some() {
-            let plural = if self.added == 1 { "" } else { "s" };
-            let reused = if self.reused > 0 { format!(", {} already made", self.reused) } else { String::new() };
-            parts.push(format!("Added audio in {speaking} to {} card{plural}{reused}.", self.added));
-        }
-        if let Some(error) = &self.attachment {
-            if self.unsaved {
-                parts.push(format!("Not saved: {error}. Recent edits are kept in memory until the next save."));
-            } else {
-                parts.push(format!("Could not attach audio: {error}"));
-            }
-        }
-        if let Some(error) = &self.stopped {
-            parts.push(format!("Stopped. {error}"));
-        }
-        if self.different > 0 {
-            let blocks = if self.different == 1 { "1 block has".to_owned() } else { format!("{} blocks have", self.different) };
-            parts.push(format!("{blocks} cards that speak different words; give each its own block."));
-        }
-        if self.changed > 0 {
-            parts.push(format!("Skipped {} because the block, audio or Typst project changed.", self.changed));
-        }
-        if let Some(error) = &self.problem {
-            parts.push(format!("Skipped {}. {error}", self.skipped));
-        }
-        if parts.is_empty() { "No cards on this page need audio.".to_owned() } else { parts.join(" ") }
-    }
-}
 
 impl SearchableListItem for Choice {
     type Value = String;
@@ -471,7 +244,6 @@ impl VoiceForm {
             language,
             voice,
             services: None,
-            local_translator: None,
             voices: Vec::new(),
             languages: Vec::new(),
             result: None,
@@ -484,50 +256,10 @@ impl VoiceForm {
             google_confirmed: true,
             key: None,
             generation: 0,
-            models: kastalia_voice::Models::new(crate::settings::cache_dir().join("models")),
-            installed: HashMap::new(),
-            scan: 0,
-            removing: None,
-            download: None,
-            model_errors: HashMap::new(),
+            models: cx.new(|_| Models::new(kastalia_voice::Models::new(crate::settings::cache_dir().join("models")))),
             listening: Listening::default(),
         };
         (form, subscriptions)
-    }
-
-    fn missing_models(&self, group: &[&'static LocalModel]) -> Option<Vec<&'static LocalModel>> {
-        let mut missing = Vec::new();
-        for &model in group {
-            if !*self.installed.get(model.id)? {
-                missing.push(model);
-            }
-        }
-        Some(missing)
-    }
-
-    fn model_message(&self, id: &str) -> Option<String> {
-        if self.download.as_ref().is_some_and(|active| active.blocked == Some(id)) {
-            Some("Wait for the download to finish or cancel it first.".to_owned())
-        } else {
-            self.model_errors.get(id).cloned()
-        }
-    }
-
-    fn can_translate(&self, from: &str, to: &str) -> bool {
-        let direct =
-            |a, b| TRANSLATION_PAIRS.iter().any(|pair| pair.from == a && pair.to == b && self.installed.get(pair.model.id) == Some(&true));
-        from != to && (direct(from, to) || (direct(from, "en") && direct("en", to)))
-    }
-
-    fn local_choices(&self, from: Option<&str>) -> Vec<Choice> {
-        std::iter::once(("en", "English"))
-            .chain(TRANSLATION_LANGUAGES)
-            .filter(|&(code, _)| match from {
-                Some(from) => self.can_translate(from, code),
-                None => TRANSLATION_PAIRS.iter().any(|pair| pair.from == code && self.installed.get(pair.model.id) == Some(&true)),
-            })
-            .map(|(code, name)| Choice { code: code.into(), name: name.into() })
-            .collect()
     }
 
     /// The code chosen in a menu.
@@ -571,7 +303,7 @@ impl Outliner {
     pub(crate) fn open_translate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Recheck on demand even if Settings was never opened.
         if self.settings.speech.translator.as_deref() == Some(LOCAL) {
-            let check = self.scan_models(cx);
+            let check = self.voice.models.update(cx, |models, cx| models.scan(cx));
             let workspace = self.workspace.session();
             let editing = self.editing;
             self.voice.generation += 1;
@@ -686,7 +418,7 @@ impl Outliner {
         }
         if mode == Mode::Translate && !self.google_translation() {
             if self.settings.speech.translator.as_deref() == Some(LOCAL) {
-                if !self.voice.local_choices(None).is_empty() {
+                if !self.voice.models.read(cx).languages(None).is_empty() {
                     return false;
                 }
                 self.inform("Download a translation model in Settings > Speech and Translation first");
@@ -708,18 +440,12 @@ impl Outliner {
         self.settings.speech.translator.as_deref().unwrap_or(GOOGLE) == GOOGLE
     }
 
-    fn translator(&mut self) -> Option<Arc<Translations>> {
+    fn translator(&mut self, cx: &mut Context<Self>) -> Option<Arc<Translations>> {
         if self.google_translation() {
             return self.voice_services().map(|services| services.translator);
         }
         if self.settings.speech.translator.as_deref() == Some(LOCAL) {
-            let models = &self.voice.models;
-            return Some(
-                self.voice
-                    .local_translator
-                    .get_or_insert_with(|| cached_translator(Arc::new(kastalia_voice::LocalTranslator::new(models))))
-                    .clone(),
-            );
+            return Some(self.voice.models.update(cx, |models, _| models.translator()));
         }
         None
     }
@@ -727,16 +453,6 @@ impl Outliner {
     fn selected_model(&self) -> Option<&'static kastalia_voice::LocalModel> {
         let id = self.settings.speech.recognizer.as_deref()?.strip_prefix("whisper-")?;
         kastalia_voice::LOCAL_MODELS.iter().find(|model| model.id == id)
-    }
-
-    fn recognizer(&mut self) -> Option<Arc<dyn Recognizer>> {
-        if self.settings.speech.recognizer.as_deref().unwrap_or(GOOGLE) == GOOGLE {
-            return self.voice_services().map(|services| services.recognizer);
-        }
-        if let Some(model) = self.selected_model() {
-            return Some(Arc::new(kastalia_voice::WhisperRecognizer::new(&self.voice.models, model.id).ok()?));
-        }
-        None
     }
 
     /// The text a dialog starts with, and where its result goes: the selection, or for speech the
@@ -850,8 +566,9 @@ impl Outliner {
 
     /// Keep the graph preference untouched until a language is explicitly picked.
     fn fill_local_menus(&self, preferred: Option<&LanguagePair>, window: &mut Window, cx: &mut App) {
-        let sources = self.voice.local_choices(None);
-        let preferred = preferred.filter(|pair| pair.from.as_deref().is_some_and(|from| self.voice.can_translate(from, &pair.to)));
+        let models = self.voice.models.read(cx);
+        let sources = models.languages(None);
+        let preferred = preferred.filter(|pair| pair.from.as_deref().is_some_and(|from| models.can_translate(from, &pair.to)));
         let from = preferred.and_then(|pair| pair.from.clone()).or_else(|| sources.first().map(|choice| choice.code.clone()));
         fill(&self.voice.from, sources, from.clone(), window, cx);
         if let Some(from) = from {
@@ -860,7 +577,7 @@ impl Outliner {
     }
 
     fn fill_local_targets(&self, from: &str, preferred: Option<&str>, window: &mut Window, cx: &mut App) {
-        let targets = self.voice.local_choices(Some(from));
+        let targets = self.voice.models.read(cx).languages(Some(from));
         let to = targets.iter().find(|choice| Some(choice.code.as_str()) == preferred).or_else(|| targets.first());
         let chosen = to.map(|choice| choice.code.clone());
         fill(&self.voice.to, targets, chosen, window, cx);
@@ -978,7 +695,7 @@ impl Outliner {
     fn swapped_pair(&self, cx: &App) -> Option<LanguagePair> {
         let from = VoiceForm::chosen(&self.voice.from, cx).filter(|code| !code.is_empty()).or_else(|| self.voice.detected.clone())?;
         let to = self.pair(cx).to;
-        if !self.google_translation() && !self.voice.can_translate(&to, &from) {
+        if !self.google_translation() && !self.voice.models.read(cx).can_translate(&to, &from) {
             return None;
         }
         Some(LanguagePair { from: Some(to), to: from })
@@ -1055,7 +772,7 @@ impl Outliner {
             self.voice.busy = false;
             return cx.notify();
         }
-        let Some(translator) = self.translator() else { return };
+        let Some(translator) = self.translator(cx) else { return };
         self.voice.busy = true;
         cx.notify();
         let translating = cx.background_spawn(async move {
@@ -1191,96 +908,6 @@ impl Outliner {
         .detach();
     }
 
-    /// Adds a spoken clip under every card of the shown page that speaks and has none yet, in the
-    /// language and voice Text to Speech last used. A word already spoken comes from the cache.
-    pub(crate) fn fill_missing_audio(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only() {
-            self.inform("You can only read this graph, so no audio was added.");
-            return cx.notify();
-        }
-        let Some(page) = self.shown_page() else {
-            self.inform("Open a page with cards first.");
-            return cx.notify();
-        };
-        let Some(services) = self.voice_services() else {
-            self.inform("Add a Google Cloud API key under Settings > Speech and Translation first.");
-            return cx.notify();
-        };
-        let speech = &self.settings.speech;
-        let Some((language, voice)) =
-            speech.language.clone().and_then(|language| speech.voices.get(&language).cloned().map(|voice| (language, voice)))
-        else {
-            self.inform("Add a clip with Text to Speech first. Fill Missing Audio uses that language and voice.");
-            return cx.notify();
-        };
-        let rate = speech.rate;
-        // The Block Being Typed In Is Usually the Card to Speak, so Its Text Reaches the Graph First.
-        if !self.commit_text(window, cx) {
-            return cx.notify();
-        }
-        let speaking = format!("{language}, voice {}", voice.strip_prefix(language.as_str()).unwrap_or(&voice).trim_start_matches('-'));
-        let evaluator = self.snippets.evaluator();
-        let Some(project) = evaluator.current_project() else {
-            self.inform("Typst files are still syncing. Try again in a moment.");
-            return cx.notify();
-        };
-        let fingerprint = project.fingerprint();
-        let blocks: Vec<(NodeId, String)> = self.workspace.read(|graph| {
-            graph
-                .subtree(page)
-                .into_iter()
-                .filter_map(|id| {
-                    let node = graph.node(id)?;
-                    (node.content.contains('#') && !has_clip(graph, node)).then(|| (id, node.content.clone()))
-                })
-                .collect()
-        });
-        if blocks.is_empty() {
-            self.inform("No cards on this page need audio.");
-            return cx.notify();
-        }
-        self.inform(format!("Filling missing audio in {speaking}…"));
-        cx.notify();
-        let batch = self.workspace.file_batch();
-        let filling = cx.background_spawn(async move {
-            let contents: Vec<_> = blocks.iter().map(|(_, content)| content.as_str()).collect();
-            let spoken = evaluator.speech(&project, &contents, Duration::from_secs(60));
-            AudioFill::prepare(batch, blocks, spoken, |text| {
-                services.speaker.speak(&Speech {
-                    text,
-                    language: language.clone(),
-                    voice: voice.clone(),
-                    rate,
-                })
-            })
-        });
-        cx.spawn(async move |this, cx| {
-            let fill = filling.await;
-            this.update(cx, |this, cx| {
-                if !fill.batch.belongs_to(&this.workspace) {
-                    return;
-                }
-                if this.read_only() {
-                    this.inform("You can only read this graph now, so no audio was added.");
-                    return cx.notify();
-                }
-                let current = this.snippets.evaluator().current_project().is_some_and(|p| p.fingerprint() == fingerprint);
-                let editing = this.editing.map(|id| (id, this.editor.read(cx).value().to_string()));
-                let report = fill.attach(&mut this.workspace, current, editing.as_ref());
-                let message = report.message(&speaking);
-                if report.attachment.is_some() || report.stopped.is_some() {
-                    this.notice = None;
-                    this.status = Some(message.into());
-                } else {
-                    this.inform(message);
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
     /// Opens a collapsed block, so the clip just added under it shows.
     fn open_block(&mut self, block: NodeId) {
         let collapsed = self.workspace.read(|graph| graph.node(block).is_some_and(|node| node.collapsed));
@@ -1314,136 +941,9 @@ impl Outliner {
         Some(services)
     }
 
-    pub(crate) fn refresh_models(&mut self, cx: &mut Context<Self>) {
-        self.scan_models(cx).detach();
-    }
-
-    /// Returns whether this scan was still current when it finished.
-    fn scan_models(&mut self, cx: &mut Context<Self>) -> Task<bool> {
-        self.voice.scan += 1;
-        let scan = self.voice.scan;
-        let models = self.voice.models.clone();
-        let status = cx.background_spawn(async move {
-            let catalog = kastalia_voice::LOCAL_MODELS.iter();
-            let catalog = catalog.chain(TRANSLATION_PAIRS.iter().map(|pair| &pair.model));
-            catalog.map(|model| (model.id, models.installed(model.id))).collect::<HashMap<_, _>>()
-        });
-        cx.spawn(async move |this, cx| {
-            let installed = status.await;
-            this.update(cx, |this, cx| {
-                if this.voice.scan != scan {
-                    return false;
-                }
-                if TRANSLATION_PAIRS.iter().any(|pair| installed.get(pair.model.id) != this.voice.installed.get(pair.model.id)) {
-                    this.voice.local_translator = None;
-                }
-                this.voice.installed = installed;
-                cx.notify();
-                true
-            })
-            .unwrap_or(false)
-        })
-    }
-
-    fn download_model(&mut self, pending: std::vec::IntoIter<&'static LocalModel>, cx: &mut Context<Self>) {
-        self.download_next(pending, Arc::default(), cx);
-    }
-
-    /// A click on Cancel applies to the whole sequence, even between directions.
-    fn download_next(
-        &mut self, mut pending: std::vec::IntoIter<&'static LocalModel>, cancel: Arc<std::sync::atomic::AtomicBool>, cx: &mut Context<Self>,
-    ) {
-        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-            return;
-        }
-        let Some(model) = pending.next() else { return };
-        let id = model.id;
-        if let Some(active) = &mut self.voice.download {
-            active.blocked = Some(id);
-            cx.notify();
-            return;
-        }
-        let done = Arc::new(std::sync::atomic::AtomicU64::new(0));
-        self.voice.download = Some(Download {
-            model,
-            blocked: None,
-            done: done.clone(),
-            cancel: cancel.clone(),
-        });
-        self.voice.model_errors.remove(id);
-        let models = self.voice.models.clone();
-        cx.notify();
-        let progress = done.clone();
-        let token = cancel.clone();
-        let task = cx.background_spawn(async move {
-            models.download(id, |bytes, _| progress.store(bytes, std::sync::atomic::Ordering::Relaxed), &token)
-        });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            this.update(cx, |this, cx| {
-                this.voice.download = None;
-                this.refresh_models(cx);
-                if let Err(error) = result {
-                    this.voice.model_errors.insert(
-                        id,
-                        match error {
-                            Error::Cancelled => "Download cancelled.".to_owned(),
-                            Error::Network(_) => "The model cannot be downloaded. Check the connection and try again.".to_owned(),
-                            other => format!("The model could not be downloaded: {other}"),
-                        },
-                    );
-                } else {
-                    this.download_next(pending, cancel, cx);
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-        // Redraws the Progress Until the Download Ends.
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_millis(250)).await;
-                let going = this
-                    .update(cx, |this, cx| {
-                        cx.notify();
-                        this.voice.download.as_ref().is_some_and(|active| Arc::ptr_eq(&active.done, &done))
-                    })
-                    .unwrap_or(false);
-                if !going {
-                    break;
-                }
-            }
-        })
-        .detach();
-    }
-
-    /// Removes a Whisper model or both directions of a translation language.
-    fn remove_model(&mut self, group: Vec<&'static LocalModel>, cx: &mut Context<Self>) {
-        let id = group[0].id;
-        if self.voice.removing.is_some() {
-            return;
-        }
-        self.voice.removing = Some(id);
-        for model in &group {
-            self.voice.model_errors.remove(model.id);
-        }
-        cx.notify();
-        let models = self.voice.models.clone();
-        let task = cx.background_spawn(async move { group.iter().try_for_each(|model| models.remove(model.id)) });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            this.update(cx, |this, cx| {
-                this.voice.removing = None;
-                if let Err(error) = result {
-                    this.voice.model_errors.insert(id, format!("Could not remove the model. {error}"));
-                }
-                this.refresh_models(cx);
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+    /// Looks again which models are on this device.
+    pub(crate) fn refresh_models(&self, cx: &mut Context<Self>) {
+        self.voice.models.update(cx, |models, cx| models.scan(cx)).detach();
     }
 
     /// The saved key, read from the keychain the first time only.
@@ -1586,348 +1086,6 @@ impl Outliner {
     }
 }
 
-impl Outliner {
-    /* --- Listening --- */
-
-    /// Opens Speech to Text for the audio attached to the edited block or one of its children.
-    pub(crate) fn open_speech_to_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.request_listen(true, window, cx);
-    }
-
-    /// Opens Dictate, which records from the microphone and inserts what was said at the caret.
-    pub(crate) fn open_dictate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.request_listen(false, window, cx);
-    }
-
-    fn request_listen(&mut self, attached: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.refuse_voice(Mode::Listen, window, cx) {
-            return;
-        }
-        if let Some(model) = self.selected_model() {
-            // Recheck on demand even if Settings was never opened, or another
-            // instance has since removed the model.
-            let models = self.voice.models.clone();
-            let check = cx.background_spawn(async move { models.installed(model.id) });
-            let workspace = self.workspace.session();
-            let editing = self.editing;
-            self.voice.generation += 1;
-            let generation = self.voice.generation;
-            cx.spawn_in(window, async move |this, cx| {
-                let installed = check.await;
-                this.update_in(cx, |this, window, cx| {
-                    if generation != this.voice.generation
-                        || this.selected_model() != Some(model)
-                        || !workspace.belongs_to(&this.workspace)
-                        || editing != this.editing
-                        || window.has_active_dialog(cx)
-                    {
-                        return;
-                    }
-                    if !installed || this.voice.removing == Some(model.id) {
-                        this.inform(format!("Download {} in Settings > Speech and Translation first", model.name));
-                        cx.notify();
-                    } else if !this.refuse_voice(Mode::Listen, window, cx) {
-                        this.begin_listen(attached, window, cx);
-                    }
-                })
-                .ok();
-            })
-            .detach();
-            return;
-        }
-        self.begin_listen(attached, window, cx);
-    }
-
-    fn begin_listen(&mut self, attached: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if !attached {
-            return self.open_listen(None, window, cx);
-        }
-        let Some(block) = self.editing else { return };
-        let clip = self.workspace.read(|graph| {
-            let node = graph.node(block)?;
-            std::iter::once(block)
-                .chain(node.children.iter().copied())
-                .filter_map(|id| graph.node(id))
-                .flat_map(kastalia_domain::file_block::files)
-                .find(crate::media::audio)
-                .map(|file| (file.name, file.hash))
-        });
-        let Some(clip) = clip else {
-            self.inform("This block has no audio. Attach a recording to it, or use Dictate.");
-            return cx.notify();
-        };
-        self.open_listen(Some(clip), window, cx);
-    }
-
-    fn close_listen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let listening = &mut self.voice.listening;
-        listening.session.cancel();
-        if let Some(id) = listening.dialog.take() {
-            window.close_dialog_by_id(id, cx);
-        }
-    }
-
-    fn open_listen(&mut self, clip: Option<(String, String)>, window: &mut Window, cx: &mut Context<Self>) {
-        let (_, target) = self.voice_target(false, cx);
-        let title = if clip.is_some() { "Speech to Text" } else { "Dictate" };
-        self.prepare_voice(Mode::Listen, String::new(), target, window, cx);
-        let (body, confirm, run) = (cx.entity().downgrade(), cx.entity().downgrade(), cx.entity().downgrade());
-        let session = Arc::new(ListenSession::default());
-        let dismiss = Dismiss(session.clone());
-        let insert = session.clone();
-        let dialog = Form::new(title, move |window, cx| {
-            run.update(cx, |this, cx| {
-                // Form closes before invoking its action. Check identity even after dismissal.
-                if Arc::ptr_eq(&insert, &this.voice.listening.session) && !this.voice.busy && this.voice.listening.phase == Phase::Idle {
-                    this.insert_transcript(window, cx);
-                }
-            })
-            .ok();
-        })
-        .body(move |_, cx| {
-            let _guard = &dismiss;
-            body.upgrade().map_or_else(|| div().into_any_element(), |this| this.read(cx).render_voice(this.downgrade(), cx))
-        })
-        .confirm(move |cx| {
-            let this = confirm.upgrade()?;
-            let form = &this.read(cx).voice;
-            let ready =
-                !form.busy && form.listening.phase == Phase::Idle && form.target.is_some() && !form.text.read(cx).value().trim().is_empty();
-            Some(Confirm::primary("Insert").enabled(ready))
-        })
-        .open_scoped(window, cx);
-        self.voice.listening = Listening {
-            recognizer: self.recognizer(),
-            clip,
-            dialog: Some(dialog),
-            session,
-            phase: Phase::Idle,
-        };
-    }
-
-    fn insert_transcript(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.voice.text.read(cx).value().trim().to_owned();
-        if !text.is_empty() {
-            self.insert_voice_text(text, "transcript", window, cx);
-        }
-    }
-
-    fn clear_transcript(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.voice.error = None;
-        self.voice.text.update(cx, |input, cx| input.set_value("", window, cx));
-    }
-
-    /// Transcribes the attached clip, decoded on a worker.
-    fn transcribe_clip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((_, hash)) = self.voice.listening.clip.clone() else { return };
-        let blobs = self.workspace.blob_store();
-        self.clear_transcript(window, cx);
-        self.listen_to(
-            move || {
-                let path = blobs.local_path(&hash).ok();
-                with_audio_path(
-                    path,
-                    || {
-                        // Bound the fallback for stores without a local cache.
-                        blobs.get_limited(&hash, 128 * 1024 * 1024).map_err(|error| format!("The recording cannot be read: {error}"))
-                    },
-                    |path| kastalia_media::decode_for_speech(path).map_err(|error| format!("This recording cannot be read: {error}")),
-                )
-            },
-            window,
-            cx,
-        );
-    }
-
-    fn start_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.voice.listening.dialog else { return };
-        let session = self.voice.listening.session.clone();
-        self.clear_transcript(window, cx);
-        self.voice.listening.phase = Phase::Starting;
-        cx.notify();
-        let start = cx.background_spawn(async move { session.start() });
-        cx.spawn_in(window, async move |this, cx| {
-            let result = start.await;
-            let started = this.update_in(cx, |this, _, cx| {
-                if !this.voice.listening.current(id) {
-                    return false;
-                }
-                cx.notify();
-                if let Err(error) = result {
-                    this.voice.listening.phase = Phase::Idle;
-                    this.voice.error = Some(format!("The microphone cannot be used: {error}"));
-                    return false;
-                }
-                this.voice.listening.phase = Phase::Recording;
-                true
-            });
-            if !matches!(started, Ok(true)) {
-                return;
-            }
-            loop {
-                cx.background_executor().timer(Duration::from_millis(100)).await;
-                let recording = this.update_in(cx, |this, window, cx| {
-                    let listening = &this.voice.listening;
-                    if !listening.current(id) || listening.phase != Phase::Recording {
-                        return false;
-                    }
-                    if listening.session.capture.lock().unwrap().as_ref().is_some_and(|capture| capture.is_finished()) {
-                        this.stop_recording(window, cx);
-                        return false;
-                    }
-                    cx.notify();
-                    true
-                });
-                if !matches!(recording, Ok(true)) {
-                    break;
-                }
-            }
-        })
-        .detach();
-    }
-
-    fn stop_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let listening = &mut self.voice.listening;
-        let Some(id) = listening.dialog else { return };
-        let Some(capture) = listening.session.capture.lock().unwrap().take() else { return };
-        listening.phase = Phase::Stopping;
-        cx.notify();
-        let stop = cx.background_spawn(async move { capture.stop().map_err(|error| format!("The recording failed: {error}")) });
-        cx.spawn_in(window, async move |this, cx| {
-            let audio = stop.await;
-            this.update_in(cx, |this, window, cx| {
-                if this.voice.listening.current(id) {
-                    this.voice.listening.phase = Phase::Idle;
-                    this.listen_to(move || audio, window, cx);
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// Transcribes the audio `source` gives, on a worker, into the dialog's text.
-    fn listen_to(
-        &mut self, source: impl FnOnce() -> Result<kastalia_media::Pcm, String> + Send + 'static, window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(language) = VoiceForm::chosen(&self.voice.language, cx) else {
-            self.voice.error = Some("Choose the language spoken first.".to_owned());
-            return cx.notify();
-        };
-        let Some(recognizer) = self.voice.listening.recognizer.clone() else {
-            self.voice.error = Some("Download the speech model in Settings > Speech and Translation, or choose Google there.".to_owned());
-            return cx.notify();
-        };
-        let Some(id) = self.voice.listening.dialog else { return };
-        let session = self.voice.listening.session.clone();
-        (self.voice.busy, self.voice.error) = (true, None);
-        cx.notify();
-        let heard = cx.background_spawn(async move {
-            if !session.active() {
-                return Err("Transcription cancelled.".to_owned());
-            }
-            let audio = source()?;
-            if !session.active() {
-                return Err("Transcription cancelled.".to_owned());
-            }
-            let recording = kastalia_voice::Recording {
-                pcm: audio.pcm,
-                sample_rate: audio.sample_rate,
-                language,
-                alternatives: Vec::new(),
-            };
-            recognizer.recognize(&recording).map_err(|error| explain(&error, Mode::Listen))
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let heard = heard.await;
-            this.update_in(cx, |this, window, cx| {
-                if !this.voice.listening.current(id) {
-                    return;
-                }
-                this.voice.busy = false;
-                match heard {
-                    Ok(transcript) if transcript.text.trim().is_empty() => {
-                        this.voice.error = Some("No speech was recognized. Check the language spoken and try again.".to_owned());
-                    }
-                    // Each request starts with an empty field. Preserve corrections typed while waiting.
-                    Ok(_) if !this.voice.text.read(cx).value().is_empty() => {}
-                    Ok(transcript) => {
-                        let text = transcript.text.trim().to_owned();
-                        this.voice.text.update(cx, |input, cx| input.set_value(text, window, cx));
-                    }
-                    Err(error) => this.voice.error = Some(error),
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// Transcribe for a clip; Record, or Stop with a level meter and the time, for dictation.
-    fn listen_controls(&self, outliner: WeakEntity<Self>, cx: &App) -> AnyElement {
-        let form = &self.voice;
-        let palette = self.palette;
-        let ready = !form.busy && VoiceForm::chosen(&form.language, cx).is_some();
-        let Some(id) = form.listening.dialog else { return div().into_any_element() };
-        let run = move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-            outliner
-                .update(cx, |this, cx| {
-                    let listening = &this.voice.listening;
-                    if !listening.current(id) || this.voice.busy {
-                        return;
-                    }
-                    match listening.phase {
-                        Phase::Idle if listening.clip.is_some() => this.transcribe_clip(window, cx),
-                        Phase::Idle => this.start_recording(window, cx),
-                        Phase::Recording => this.stop_recording(window, cx),
-                        Phase::Starting | Phase::Stopping => {}
-                    }
-                })
-                .ok();
-        };
-        match (&form.listening.clip, &form.listening.phase) {
-            (Some((name, _)), _) => Button::new("listen-transcribe")
-                .label("Transcribe")
-                .small()
-                .primary()
-                .tooltip(name.clone())
-                .disabled(!ready)
-                .on_click(run)
-                .into_any_element(),
-            (None, Phase::Starting | Phase::Stopping) => Button::new("listen-transition")
-                .label(if form.listening.phase == Phase::Starting { "Starting…" } else { "Stopping…" })
-                .small()
-                .disabled(true)
-                .into_any_element(),
-            (None, Phase::Recording) => {
-                let capture = form.listening.session.capture.lock().unwrap();
-                let Some(capture) = capture.as_ref() else { return div().into_any_element() };
-                let seconds = capture.elapsed().as_secs();
-                let level = capture.level().clamp(0., 1.);
-                h_stack()
-                    .gap_2()
-                    .items_center()
-                    .child(Button::new("listen-stop").label("Stop").small().danger().on_click(run))
-                    .child(
-                        div()
-                            .w(ui(64.))
-                            .h(ui(6.))
-                            .rounded(ui(3.))
-                            .bg(palette.plate)
-                            .child(div().h_full().w(relative(level)).rounded(ui(3.)).bg(palette.danger)),
-                    )
-                    .child(div().text_size(ui(12.)).text_color(palette.muted).child(format!("{}:{:02} / 1:00", seconds / 60, seconds % 60)))
-                    .into_any_element()
-            }
-            (None, Phase::Idle) => {
-                Button::new("listen-record").label("Record").small().primary().disabled(!ready).on_click(run).into_any_element()
-            }
-        }
-    }
-}
-
 /* === Public Functions === */
 
 /// The Speech and Translation settings page: the API key and the speaking rate.
@@ -2001,23 +1159,6 @@ fn cached_translator(translator: Arc<dyn Translator>) -> Arc<Translations> {
     Arc::new(Translations::new(translator, NonZeroUsize::new(REMEMBERED).expect("not zero")))
 }
 
-fn recognition_choices(local: bool) -> Vec<Choice> {
-    let mut choices = Vec::new();
-    if local {
-        choices.push(Choice {
-            code: "auto".into(),
-            name: "Detect Language".into(),
-        });
-    }
-    for &(code, name) in kastalia_voice::RECOGNITION_LANGUAGES {
-        if local && !kastalia_voice::whisper::LANGUAGES.contains(&code.split('-').next().unwrap()) {
-            continue;
-        }
-        choices.push(Choice { code: code.into(), name: name.into() });
-    }
-    choices
-}
-
 /// The Speech to Text row: Google or a local Whisper model, with its download.
 fn recognizer_row(entity: &Entity<Outliner>) -> Row {
     let outliner = entity.downgrade();
@@ -2051,8 +1192,8 @@ fn recognizer_row(entity: &Entity<Outliner>) -> Row {
             .gap_1()
             .items_end()
             .child(dropdown("voice-recognizer", choices))
-            .when_some(this.selected_model(), |row, model| row.child(model_row(&entity, None, vec![model], cx)))
-            .children(transfer(&entity, false, cx))
+            .when_some(this.selected_model(), |row, model| row.child(model_row(&this.voice.models, None, vec![model], &this.palette, cx)))
+            .children(transfer(&this.voice.models, false, &this.palette, cx))
             .into_any_element()
     })
     .description("Google receives your audio and uses your API key. Whisper transcribes on this device after you download a model.")
@@ -2094,128 +1235,28 @@ fn translator_row(entity: &Entity<Outliner>) -> Row {
             .when_some(this.settings_error.clone(), |row, error| {
                 row.child(div().max_w(ui(240.)).text_size(ui(12.)).text_color(this.palette.danger).child(error))
             });
-        let row = row.children(transfer(&entity, true, cx));
+        let row = row.children(transfer(&this.voice.models, true, &this.palette, cx));
         row.into_any_element()
     })
     .description("Google receives your text and uses your API key. On-device translation keeps your text here and needs no key.")
     .keywords(["translate", "translation", "local", "offline", "model"])
 }
 
-fn translation_models(code: &str) -> Vec<&'static LocalModel> {
-    TRANSLATION_PAIRS.iter().filter(|pair| pair.from == code || pair.to == code).map(|pair| &pair.model).collect()
-}
-
 fn translation_models_row(entity: &Entity<Outliner>) -> Row {
     let outliner = entity.downgrade();
     Row::new("Translation Models", move |_, cx| {
         let Some(entity) = outliner.upgrade() else { return div().into_any_element() };
+        let this = entity.read(cx);
         v_stack()
             .gap_3()
-            .children(TRANSLATION_LANGUAGES.map(|(code, name)| model_row(&entity, Some(name), translation_models(code), cx)))
+            .children(
+                TRANSLATION_LANGUAGES
+                    .map(|(code, name)| model_row(&this.voice.models, Some(name), translation_models(code), &this.palette, cx)),
+            )
             .into_any_element()
     })
     .description("Download both directions between English and each language. Translation between other languages goes through English.")
     .keywords(["download", "offline", "local", "German", "Russian", "Chinese", "Italian", "French", "Spanish"])
-}
-
-/// Keep progress and cancellation visible even after the provider selection changes.
-fn transfer(entity: &Entity<Outliner>, translation: bool, cx: &App) -> Option<Div> {
-    let this = entity.read(cx);
-    let download = this.voice.download.as_ref()?;
-    if kastalia_voice::LOCAL_MODELS.contains(download.model) == translation {
-        return None;
-    }
-    let done = download.done.load(std::sync::atomic::Ordering::Relaxed);
-    let percent = (done * 100).checked_div(download.model.bytes()).unwrap_or(0);
-    let cancel = download.cancel.clone();
-    Some(
-        h_stack()
-            .gap_2()
-            .child(
-                div().text_size(ui(12.)).text_color(this.palette.muted).child(format!("Downloading {} · {percent}%", download.model.name)),
-            )
-            .child(Button::new("voice-model-cancel").label("Cancel").small().ghost().on_click(move |_, _, _| {
-                cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-            })),
-    )
-}
-
-/// Retry missing directions and allow removal of any installed directions.
-fn model_row(entity: &Entity<Outliner>, name: Option<&'static str>, group: Vec<&'static LocalModel>, cx: &App) -> Div {
-    let this = entity.read(cx);
-    let form = &this.voice;
-    let id = group[0].id;
-    let active = form.download.as_ref().is_some_and(|download| group.contains(&download.model));
-    let message = group.iter().find_map(|model| form.model_message(model.id));
-    let outliner = entity.downgrade();
-    let missing = form.missing_models(&group);
-    let mut actions = Vec::new();
-    let status = if form.removing == Some(id) {
-        "Removing…".to_owned()
-    } else if let Some(missing) = missing {
-        let complete = missing.is_empty();
-        let models = if complete { &group } else { &missing };
-        let size = models.iter().map(|model| model.bytes()).sum::<u64>().div_ceil(1_000_000);
-        let status = match (name, missing.as_slice()) {
-            (None, []) => format!("Downloaded, {size} MB"),
-            (None, _) => String::new(),
-            (Some(_), []) => format!("Both directions downloaded, {size} MB"),
-            (Some(_), [one]) => format!("{} missing", one.languages),
-            (Some(_), _) => "Neither direction downloaded".to_owned(),
-        };
-        if !active {
-            if missing.len() < group.len() {
-                let remove = outliner.clone();
-                actions.push(
-                    Button::new(SharedString::from(format!("voice-model-remove-{id}")))
-                        .small()
-                        .label("Remove")
-                        .ghost()
-                        .disabled(form.removing.is_some())
-                        .on_click(move |_, _, cx| {
-                            remove.update(cx, |this, cx| this.remove_model(group.clone(), cx)).ok();
-                        }),
-                );
-            }
-            if !complete {
-                actions.push(
-                    Button::new(SharedString::from(format!("voice-model-{id}")))
-                        .small()
-                        .label(format!("Download {size} MB"))
-                        .outline()
-                        .on_click(move |_, _, cx| {
-                            outliner.update(cx, |this, cx| this.download_model(missing.clone().into_iter(), cx)).ok();
-                        }),
-                );
-            }
-        }
-        status
-    } else {
-        "Checking…".to_owned()
-    };
-    let details = v_stack()
-        .when_some(name, |row, name| row.child(name))
-        .when(!status.is_empty(), |row| row.child(div().text_size(ui(12.)).text_color(this.palette.muted).child(status)));
-    v_stack()
-        .gap_1()
-        .child(h_stack().gap_2().justify_between().child(details).child(v_stack().gap_1().items_end().children(actions)))
-        .when_some(message, |row, error| row.child(div().max_w(ui(240.)).text_size(ui(12.)).text_color(this.palette.danger).child(error)))
-}
-
-fn with_audio_path<T>(
-    path: Option<std::path::PathBuf>, read: impl FnOnce() -> Result<Vec<u8>, String>,
-    decode: impl FnOnce(&std::path::Path) -> Result<T, String>,
-) -> Result<T, String> {
-    use std::io::Write as _;
-    if let Some(path) = path {
-        return decode(&path);
-    }
-    let bytes = read()?;
-    let prepare = |error| format!("The recording cannot be prepared: {error}");
-    let mut file = tempfile::NamedTempFile::new().map_err(prepare)?;
-    file.write_all(&bytes).map_err(prepare)?;
-    drop(bytes);
-    decode(file.path())
 }
 
 /// Replaces a menu's rows and selects `chosen` among them.
@@ -2255,16 +1296,6 @@ fn title_case(word: &str) -> String {
     let lower = word.to_lowercase();
     let mut chars = lower.chars();
     chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
-}
-
-fn has_clip(graph: &Graph, node: &kastalia_domain::Node) -> bool {
-    let clip = |node| kastalia_domain::file_block::files(node).iter().any(is_clip);
-    clip(node) || node.children.iter().any(|id| graph.node(*id).is_some_and(clip))
-}
-
-/// Whether `file` is a clip Text to Speech or Fill Missing Audio made.
-fn is_clip(file: &kastalia_domain::File) -> bool {
-    file.mime.starts_with("audio/") && file.name.starts_with("kastalia-")
 }
 
 /// The text a block's markup reads as, for speaking or translating, its spaces collapsed.
@@ -2326,24 +1357,24 @@ mod tests {
                     this.open_translate(window, cx);
                     assert!(!window.has_active_dialog(cx));
                     assert!(this.notice.as_ref().unwrap().contains("Choose a translation provider"));
-                    assert!(this.translator().is_none());
+                    assert!(this.translator(cx).is_none());
                     assert!(this.voice.services.is_none());
                 }
                 this.settings.speech.translator = Some("google".into());
-                assert!(this.translator().is_some());
+                assert!(this.translator(cx).is_some());
             });
         });
     }
 
     mod translation {
-        use super::super::{LOCAL, LanguagePair, TRANSLATION_LANGUAGES, TRANSLATION_PAIRS, translation_models};
+        use super::super::{LOCAL, LanguagePair, Models, translation_models};
         use crate::app::{
             Caret,
             tests::{act, open},
         };
-        use gpui_kit::TestAppContext;
         use gpui_kit::component::WindowExt as _;
         use gpui_kit::test::TestWindowExt;
+        use gpui_kit::{AppContext as _, TestAppContext};
         use kastalia_voice::{Language, Passage, Provider, Translation, Translator};
         use std::{
             fs,
@@ -2416,7 +1447,7 @@ mod tests {
                     assert!(!this.current_translation(&request));
 
                     this.settings.speech.translator = Some(LOCAL.into());
-                    this.voice.installed.insert("opus-mt-en-de", true);
+                    this.voice.models.update(cx, |models, _| models.mark("opus-mt-en-de", true));
                     this.begin_translate(window, cx);
                     this.voice.text.update(cx, |input, cx| input.set_value("private", window, cx));
                     window.close_dialog(cx);
@@ -2501,18 +1532,6 @@ mod tests {
         }
 
         #[gpui_kit::test]
-        fn cancellation_between_directions_stops_the_sequence(cx: &mut TestAppContext) {
-            let (_, outliner) = open(cx);
-            outliner.update(cx, |this, cx| {
-                let mut pending = translation_models("de").into_iter();
-                pending.next().unwrap();
-                let cancel = Arc::new(std::sync::atomic::AtomicBool::new(true));
-                this.download_next(pending, cancel, cx);
-                assert!(this.voice.download.is_none());
-            });
-        }
-
-        #[gpui_kit::test]
         fn missing_models_refuse_translation_without_a_key_dialog(cx: &mut TestAppContext) {
             let (window, outliner) = open(cx);
             let dir = tempfile::tempdir().unwrap();
@@ -2522,8 +1541,8 @@ mod tests {
                     let block = this.workspace.read(|g| g.node(page).unwrap().children[0]);
                     this.edit(block, Caret::End, window, cx);
                     this.settings.speech.translator = Some(LOCAL.into());
-                    this.voice.models = kastalia_voice::Models::new(dir.path());
-                    this.voice.installed.insert("opus-mt-en-de", true);
+                    this.voice.models = cx.new(|_| Models::new(kastalia_voice::Models::new(dir.path())));
+                    this.voice.models.update(cx, |models, _| models.mark("opus-mt-en-de", true));
                     this.open_translate(window, cx);
                 });
             });
@@ -2545,7 +1564,7 @@ mod tests {
                 let generation = "0123456789abcdef";
                 let path = root.join(generation);
                 fs::create_dir_all(&path).unwrap();
-                let pair = TRANSLATION_PAIRS.iter().find(|p| p.model.id == id).unwrap();
+                let pair = kastalia_voice::TRANSLATION_PAIRS.iter().find(|p| p.model.id == id).unwrap();
                 for file in pair.model.files {
                     fs::File::create(path.join(file.name)).unwrap().set_len(file.bytes).unwrap();
                 }
@@ -2558,7 +1577,7 @@ mod tests {
                     let block = this.workspace.read(|g| g.node(page).unwrap().children[0]);
                     this.edit(block, Caret::End, window, cx);
                     this.settings.speech.translator = Some(LOCAL.into());
-                    this.voice.models = kastalia_voice::Models::new(dir.path());
+                    this.voice.models = cx.new(|_| Models::new(kastalia_voice::Models::new(dir.path())));
                     this.remember_pair(pair("fr", "es"));
                     this.open_translate(window, cx);
                 });
@@ -2568,7 +1587,7 @@ mod tests {
                     assert!(window.has_active_dialog(cx));
                     assert!(this.voice.key.is_none());
                     assert!(this.voice.services.is_none());
-                    let codes = |from| this.voice.local_choices(from).into_iter().map(|choice| choice.code).collect::<Vec<_>>();
+                    let codes = |from| this.voice.models.read(cx).languages(from).into_iter().map(|choice| choice.code).collect::<Vec<_>>();
                     assert_eq!(codes(None), ["en", "de"]);
                     assert_eq!(codes(Some("en")), ["de", "ru"]);
                     assert_eq!(codes(Some("de")), ["en", "ru"]);
@@ -2581,488 +1600,35 @@ mod tests {
                     this.fill_local_menus(Some(&pair("de", "ru")), window, cx);
                     assert_eq!(this.pair(cx), pair("de", "ru"));
                     assert!(this.swapped_pair(cx).is_none());
-                    let translator = this.translator().unwrap();
-                    assert!(Arc::ptr_eq(&translator, &this.translator().unwrap()));
+                    let translator = this.translator(cx).unwrap();
+                    assert!(Arc::ptr_eq(&translator, &this.translator(cx).unwrap()));
                     assert!(this.voice.key.is_none());
                     window.close_dialog(cx);
-                    this.remove_model(translation_models("de"), cx);
+                    this.voice.models.update(cx, |models, cx| models.remove_language("de", cx));
                 });
             });
-            outliner.read_with(cx, |this, _| {
-                assert!(this.voice.local_translator.is_none());
-                assert!(!this.voice.installed["opus-mt-de-en"]);
-                assert!(!this.voice.installed["opus-mt-en-de"]);
-                assert!(this.voice.installed["opus-mt-en-ru"]);
+            outliner.read_with(cx, |this, cx| {
+                let models = this.voice.models.read(cx);
+                assert!(!models.has_translator());
+                assert_eq!(models.is_installed("opus-mt-de-en"), Some(false));
+                assert_eq!(models.is_installed("opus-mt-en-de"), Some(false));
+                assert_eq!(models.is_installed("opus-mt-en-ru"), Some(true));
             });
             // The partially installed Russian pair offers both retry and removal.
             act(window, cx, |window, cx| {
                 let owner = outliner.clone();
                 window.open_dialog(cx, move |dialog, _, cx| {
                     use gpui_kit::ParentElement as _;
-                    dialog.child(super::super::model_row(&owner, Some("Russian"), translation_models("ru"), cx))
+                    let this = owner.read(cx);
+                    dialog.child(super::super::model_row(&this.voice.models, Some("Russian"), translation_models("ru"), &this.palette, cx))
                 });
             });
             act(window, cx, |window, cx| {
                 window.find("voice-model-opus-mt-en-ru");
                 window.click("voice-model-remove-opus-mt-en-ru", cx);
             });
-            outliner.read_with(cx, |this, _| assert!(!this.voice.installed["opus-mt-en-ru"]));
+            outliner.read_with(cx, |this, cx| assert_eq!(this.voice.models.read(cx).is_installed("opus-mt-en-ru"), Some(false)));
         }
-
-        #[gpui_kit::test]
-        fn model_rows_wait_for_the_scan_and_retry_only_missing_directions(cx: &mut TestAppContext) {
-            let (_, outliner) = open(cx);
-            outliner.update(cx, |this, _| {
-                let form = &mut this.voice;
-                for (code, _) in TRANSLATION_LANGUAGES {
-                    let group = translation_models(code);
-                    assert_eq!(group.len(), 2);
-                    assert_eq!(form.missing_models(&group), None);
-                    for model in &group {
-                        form.installed.insert(model.id, false);
-                    }
-                    assert_eq!(form.missing_models(&group).unwrap(), group);
-                    form.installed.insert(group[0].id, true);
-                    assert_eq!(form.missing_models(&group).unwrap(), [group[1]]);
-                    form.installed.insert(group[1].id, true);
-                    assert!(form.missing_models(&group).unwrap().is_empty());
-                }
-                let whisper = &kastalia_voice::LOCAL_MODELS[0];
-                form.installed.insert(whisper.id, false);
-                assert_eq!(form.missing_models(&[whisper]).unwrap(), [whisper]);
-                form.installed.insert(whisper.id, true);
-                assert!(form.missing_models(&[whisper]).unwrap().is_empty());
-            });
-        }
-    }
-
-    mod listening {
-        use super::super::{NodeId, Outliner, Phase, Recognizer, VoiceForm, with_audio_path};
-        use crate::app::{
-            Caret,
-            tests::{act, open},
-        };
-        use gpui_kit::component::WindowExt as _;
-        use gpui_kit::{Context, IntoElement, TestAppContext, Window, div};
-        use std::sync::atomic::AtomicUsize;
-        use std::sync::{Arc, atomic::Ordering};
-
-        #[derive(Default)]
-        struct FakeRecognizer(AtomicUsize);
-
-        impl Recognizer for FakeRecognizer {
-            fn provider(&self) -> &kastalia_voice::Provider {
-                unreachable!()
-            }
-
-            fn recognize(&self, recording: &kastalia_voice::Recording) -> kastalia_voice::Result<kastalia_voice::Transcript> {
-                assert_eq!(recording.language, "it-IT");
-                let attempt = self.0.fetch_add(1, Ordering::Relaxed);
-                Ok(kastalia_voice::Transcript {
-                    text: if attempt == 1 { "" } else { "heard" }.into(),
-                    confidence: None,
-                    language: None,
-                })
-            }
-        }
-
-        fn setup(this: &mut Outliner, window: &mut Window, cx: &mut Context<Outliner>) -> NodeId {
-            let page = this.workspace.today().unwrap();
-            let block = this.workspace.read(|g| g.node(page).unwrap().children[0]);
-            this.edit(block, Caret::End, window, cx);
-            this.voice.key = Some(Some("test".into()));
-            let mut services = this.voice_services().unwrap();
-            services.recognizer = Arc::new(FakeRecognizer::default());
-            this.voice.services = Some(services);
-            this.settings.speech.listen_language = Some("it-IT".into());
-            block
-        }
-
-        #[gpui_kit::test]
-        fn settings_recovery_blocks_saved_google_key_until_reselection(cx: &mut TestAppContext) {
-            let (window, outliner) = open(cx);
-            act(window, cx, |window, cx| {
-                outliner.update(cx, |this, cx| {
-                    setup(this, window, cx);
-                    this.settings.speech.recognizer = Some("unselected".into());
-                    this.open_dictate(window, cx);
-                    assert!(!window.has_active_dialog(cx));
-                    assert!(this.recognizer().is_none());
-                    assert!(this.notice.as_ref().unwrap().contains("Choose a speech provider"));
-                    this.settings.speech.recognizer = Some("google".into());
-                    this.voice.key = Some(None);
-                    this.open_dictate(window, cx);
-                    assert!(window.has_active_dialog(cx));
-                    assert!(this.voice.listening.dialog.is_none());
-                });
-            });
-        }
-
-        #[gpui_kit::test]
-        fn missing_local_model_never_opens_recording_or_key_dialog(cx: &mut TestAppContext) {
-            let (window, outliner) = open(cx);
-            let dir = tempfile::tempdir().unwrap();
-            for attached in [true, false] {
-                act(window, cx, |window, cx| {
-                    outliner.update(cx, |this, cx| {
-                        setup(this, window, cx);
-                        this.notice = None;
-                        this.voice.models = kastalia_voice::Models::new(dir.path());
-                        this.settings.speech.recognizer = Some("whisper-base".into());
-                        this.voice.installed.insert("base", true);
-                        if attached {
-                            this.open_speech_to_text(window, cx);
-                        } else {
-                            this.voice.key = Some(None);
-                            this.open_dictate(window, cx);
-                        }
-                    });
-                });
-                act(window, cx, |window, cx| {
-                    assert!(!window.has_active_dialog(cx));
-                    assert_eq!(
-                        outliner.read(cx).notice.as_deref(),
-                        Some("Download Whisper Base in Settings > Speech and Translation first")
-                    );
-                });
-            }
-        }
-
-        #[gpui_kit::test]
-        fn settings_scans_and_removes_models_in_background(cx: &mut TestAppContext) {
-            let (window, outliner) = open(cx);
-            let dir = tempfile::tempdir().unwrap();
-            let root = dir.path().join("base");
-            std::fs::create_dir(&root).unwrap();
-            std::fs::write(root.join("current"), "abcdefghijklmnop").unwrap();
-            act(window, cx, |_, cx| {
-                outliner.update(cx, |this, cx| {
-                    this.voice.models = kastalia_voice::Models::new(dir.path());
-                    this.voice.installed.insert("base", true);
-                    this.remove_model(vec![&kastalia_voice::LOCAL_MODELS[0]], cx);
-                    assert_eq!(this.voice.removing, Some("base"));
-                });
-            });
-            outliner.read_with(cx, |this, _| {
-                assert_eq!(this.voice.removing, None);
-                assert_eq!(this.voice.installed.get("base"), Some(&false));
-                assert_eq!(this.voice.installed.get("small"), Some(&false));
-                assert!(!root.join("current").exists());
-            });
-        }
-
-        #[gpui_kit::test]
-        fn changing_selection_keeps_the_transfer_and_scopes_messages(cx: &mut TestAppContext) {
-            let (_, outliner) = open(cx);
-            outliner.update(cx, |this, cx| {
-                this.voice.download = Some(super::super::Download {
-                    model: &kastalia_voice::LOCAL_MODELS[0],
-                    blocked: None,
-                    done: Arc::default(),
-                    cancel: Arc::default(),
-                });
-                this.settings.speech.recognizer = Some("whisper-small".into());
-                this.download_model(vec![&kastalia_voice::LOCAL_MODELS[1]].into_iter(), cx);
-                assert_eq!(this.voice.download.as_ref().unwrap().model.id, "base");
-                assert!(this.voice.model_message("small").unwrap().contains("cancel"));
-                this.voice.download = None;
-                this.voice.model_errors.insert("base", "Download cancelled.".into());
-                assert_eq!(this.voice.model_message("small"), None);
-                assert_eq!(this.voice.model_message("base").as_deref(), Some("Download cancelled."));
-            });
-        }
-
-        #[gpui_kit::test]
-        fn dismissal_and_replacement_cancel_only_their_own_session(cx: &mut TestAppContext) {
-            let (window, outliner) = open(cx);
-            act(window, cx, |window, cx| {
-                outliner.update(cx, |this, cx| {
-                    setup(this, window, cx);
-                    this.open_dictate(window, cx);
-                    assert!(!this.voice.busy);
-                    assert!(this.voice.voices.is_empty());
-                    assert_eq!(VoiceForm::chosen(&this.voice.language, cx).as_deref(), Some("it-IT"));
-                    this.pick_language("de-DE".into(), window, cx);
-                    let settings = toml::to_string(&this.settings).unwrap();
-                    let saved: crate::settings::Settings = toml::from_str(&settings).unwrap();
-                    assert_eq!(saved.speech.listen_language.as_deref(), Some("de-DE"));
-                    assert_eq!(saved.speech.language, None);
-                })
-            });
-            act(window, cx, |window, cx| {
-                outliner.update(cx, |this, cx| {
-                    let first = this.voice.listening.session.clone();
-                    let id = this.voice.listening.dialog.unwrap();
-                    this.voice.generation += 1;
-                    assert!(this.voice.listening.current(id));
-                    window.close_dialog(cx);
-                    crate::dialog::open(window, cx, "Other", |_, _| div().into_any_element());
-                    assert!(!first.active());
-                    assert!(window.has_active_dialog(cx));
-                    window.close_dialog(cx);
-                    this.open_dictate(window, cx);
-                    assert_eq!(VoiceForm::chosen(&this.voice.language, cx).as_deref(), Some("de-DE"));
-                    this.voice.listening.phase = Phase::Starting;
-                    let second = this.voice.listening.session.clone();
-                    this.open_dictate(window, cx);
-                    assert!(!second.active());
-                    assert!(!this.voice.listening.current(id));
-                    let third = this.voice.listening.session.clone();
-                    assert!(third.active());
-                    this.open_api_key(window, cx);
-                    assert!(!third.active());
-                })
-            });
-        }
-
-        #[gpui_kit::test]
-        fn quit_cancels_pending_start(cx: &mut TestAppContext) {
-            let (window, outliner) = open(cx);
-            act(window, cx, |window, cx| {
-                outliner.update(cx, |this, cx| {
-                    setup(this, window, cx);
-                    this.open_dictate(window, cx);
-                    this.voice.listening.phase = Phase::Starting;
-                })
-            });
-            let session = outliner.read_with(cx, |this, _| this.voice.listening.session.clone());
-            assert!(session.active());
-            cx.quit();
-            assert!(!session.active());
-        }
-
-        #[gpui_kit::test]
-        fn cancelled_decode_never_reaches_the_provider(cx: &mut TestAppContext) {
-            let (window, outliner) = open(cx);
-            let fake = Arc::new(FakeRecognizer::default());
-            act(window, cx, |window, cx| {
-                outliner.update(cx, |this, cx| {
-                    setup(this, window, cx);
-                    this.voice.services.as_mut().unwrap().recognizer = fake.clone();
-                    this.open_dictate(window, cx);
-                    let session = this.voice.listening.session.clone();
-                    this.listen_to(
-                        move || {
-                            session.cancel();
-                            Ok(kastalia_media::Pcm { pcm: vec![0], sample_rate: 16000 })
-                        },
-                        window,
-                        cx,
-                    );
-                })
-            });
-            assert_eq!(fake.0.load(Ordering::Relaxed), 0);
-        }
-
-        #[gpui_kit::test]
-        fn retries_clear_old_text_and_preserve_pending_edits(cx: &mut TestAppContext) {
-            let (window, outliner) = open(cx);
-            act(window, cx, |window, cx| {
-                outliner.update(cx, |this, cx| {
-                    let block = setup(this, window, cx);
-                    let bytes = include_bytes!("../../kastalia-media/tests/fixtures/sine.mp3");
-                    this.workspace.add_files(block, &[("clip.MP3".into(), bytes.to_vec())]).unwrap();
-                    this.open_speech_to_text(window, cx);
-                    assert!(this.voice.listening.clip.is_some());
-                    this.transcribe_clip(window, cx);
-                })
-            });
-            act(window, cx, |window, cx| {
-                outliner.update(cx, |this, cx| {
-                    assert_eq!(this.voice.text.read(cx).value().as_ref(), "heard");
-                    this.transcribe_clip(window, cx);
-                    assert!(this.voice.text.read(cx).value().is_empty());
-                })
-            });
-            act(window, cx, |window, cx| {
-                outliner.update(cx, |this, cx| {
-                    assert!(this.voice.error.as_deref().unwrap().starts_with("No speech"));
-                    assert!(this.voice.text.read(cx).value().is_empty());
-                    this.transcribe_clip(window, cx);
-                    this.voice.text.update(cx, |input, cx| input.set_value("mine", window, cx));
-                })
-            });
-            outliner.read_with(cx, |this, cx| {
-                assert!(!this.voice.busy);
-                assert!(this.voice.error.is_none());
-                assert_eq!(this.voice.text.read(cx).value().as_ref(), "mine");
-            });
-        }
-
-        #[gpui_kit::test]
-        fn insertion_checks_the_whole_block_and_editor(cx: &mut TestAppContext) {
-            let (window, outliner) = open(cx);
-            act(window, cx, |window, cx| {
-                outliner.update(cx, |this, cx| {
-                    let block = setup(this, window, cx);
-                    this.open_dictate(window, cx);
-                    let original = this.editor.read(cx).value().to_string();
-                    let fallback = |this: &mut Outliner, text: &str, window: &mut Window, cx: &mut Context<Outliner>| {
-                        let before = this.editor.read(cx).value().to_string();
-                        this.insert_voice_text(text.into(), "transcript", window, cx);
-                        assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some(text));
-                        assert_eq!(this.editor.read(cx).value().as_ref(), before);
-                    };
-                    let other = kastalia_runtime::Workspace::open_in_memory().unwrap();
-                    this.voice.target.as_mut().unwrap().workspace = other.session();
-                    fallback(this, "other workspace", window, cx);
-                    this.open_dictate(window, cx);
-                    this.reader = true;
-                    fallback(this, "read only", window, cx);
-                    this.reader = false;
-                    this.workspace
-                        .apply(kastalia_domain::EditBlock {
-                            block,
-                            content: format!("{original} external"),
-                        })
-                        .unwrap();
-                    fallback(this, "stale", window, cx);
-                    this.edit(block, Caret::Start, window, cx);
-                    this.open_dictate(window, cx);
-                    this.editor.update(cx, |editor, cx| {
-                        editor.set_value("local", window, cx);
-                        editor.set_selected_range(0..0, cx);
-                    });
-                    fallback(this, "edited", window, cx);
-                    this.open_dictate(window, cx);
-                    this.insert_voice_text("ok ".into(), "transcript", window, cx);
-                    assert_eq!(this.editor.read(cx).value().as_ref(), "ok local");
-                    this.open_dictate(window, cx);
-                    this.workspace.apply(kastalia_domain::DeleteBlock { block }).unwrap();
-                    fallback(this, "deleted", window, cx);
-                })
-            });
-        }
-
-        #[test]
-        fn local_audio_skips_reads_and_fallback_files_are_scoped() {
-            let file = tempfile::NamedTempFile::new().unwrap();
-            with_audio_path(
-                Some(file.path().to_owned()),
-                || panic!("unexpected read"),
-                |path| {
-                    assert_eq!(path, file.path());
-                    Ok(())
-                },
-            )
-            .unwrap();
-            let mut paths = Vec::new();
-            let result = with_audio_path(
-                None,
-                || Ok(vec![1]),
-                |first| {
-                    paths.push(first.to_owned());
-                    with_audio_path(
-                        None,
-                        || Ok(vec![2]),
-                        |second| {
-                            paths.push(second.to_owned());
-                            assert_ne!(first, second);
-                            assert_eq!(std::fs::read(first).unwrap(), [1]);
-                            assert_eq!(std::fs::read(second).unwrap(), [2]);
-                            Err::<(), _>("bad audio".to_owned())
-                        },
-                    )
-                },
-            );
-            assert!(result.is_err());
-            assert_eq!(paths.len(), 2);
-            assert!(paths.iter().all(|path| !path.exists()));
-        }
-    }
-
-    #[test]
-    fn fill_progress() {
-        use super::{AudioFill, BlockSpeech, Clip, Speech, clip_key};
-        use kastalia_runtime::Workspace;
-        use kastalia_voice::{Audio, AudioFormat, Provider, ProviderKind};
-        let mut ws = Workspace::open_in_memory().unwrap();
-        let blocks: Vec<_> = ["long", "cat", "pair", "quota", "later"]
-            .into_iter()
-            .map(|title| {
-                let page = ws.page(title).unwrap();
-                (ws.read(|g| g.node(page).unwrap().children[0]), String::new())
-            })
-            .collect();
-        let cat = blocks[1].0;
-        let words = ["long", "cat", "pair", "quota", "later"]
-            .map(|text| Ok(if text == "pair" { BlockSpeech::Different } else { BlockSpeech::Words(text.to_owned()) }));
-        let fill = AudioFill::prepare(ws.file_batch(), blocks, words.into(), |text| match text.as_str() {
-            "long" => Err(Error::Invalid("speech text exceeds 5000 UTF-8 bytes")),
-            "quota" => Err(Error::Quota(String::new())),
-            "cat" => {
-                let speech = Speech {
-                    text,
-                    language: "en".into(),
-                    voice: "en-A".into(),
-                    rate: 1.,
-                };
-                let provider = Provider {
-                    id: "test".into(),
-                    name: "test".into(),
-                    revision: String::new(),
-                    kind: ProviderKind::Local,
-                };
-                Ok(Clip {
-                    key: clip_key(&speech, &provider, AudioFormat::Mp3),
-                    audio: Audio {
-                        bytes: b"ID3".to_vec(),
-                        format: AudioFormat::Mp3,
-                    },
-                    cached: true,
-                })
-            }
-            _ => panic!("unexpected speech: {text}"),
-        });
-        let report = fill.attach(&mut ws, true, None);
-        assert_eq!((report.added, report.reused, report.different, report.skipped), (1, 1, 1, 1));
-        assert!(report.stopped.is_some());
-        let message = report.message("en-A");
-        assert!(message.contains("5000") && message.contains("quota") && message.contains("different words"));
-        assert!(ws.read(|g| super::has_clip(g, g.node(cat).unwrap())));
-    }
-
-    #[test]
-    fn changed_targets() {
-        use super::{AudioFill, FillReport};
-        use kastalia_domain::EditBlock;
-        use kastalia_runtime::Workspace;
-        let mut ws = Workspace::open_in_memory().unwrap();
-        let ids = ["changed", "editing", "already", "current"].map(|title| {
-            let page = ws.page(title).unwrap();
-            ws.read(|g| g.node(page).unwrap().children[0])
-        });
-        let prepare = || {
-            let mut batch = ws.file_batch();
-            for id in ids {
-                batch.stage(id, "kastalia-clip.mp3", b"ID3").unwrap();
-            }
-            AudioFill {
-                batch,
-                targets: ids.map(|id| (id, (String::new(), false))).into(),
-                report: FillReport::default(),
-            }
-        };
-        let stale = prepare();
-        let mut fill = prepare();
-        assert_eq!(stale.attach(&mut ws, false, None).changed, 4);
-        ws.apply(EditBlock {
-            block: ids[0],
-            content: "different".into(),
-        })
-        .unwrap();
-        ws.add_files(ids[2], &[("kastalia-other.mp3".into(), b"ID3".to_vec())]).unwrap();
-        fill.report.attachment = Some("first failure".into());
-        let report = fill.attach(&mut ws, true, Some(&(ids[1], "typing".into())));
-        assert_eq!((report.added, report.changed), (1, 3));
-        assert_eq!(ws.read(|g| ids.map(|id| g.node(id).unwrap().children.len())), [0, 0, 1, 1]);
-        let message = report.message("en-A");
-        assert!(message.contains("1 card") && message.contains("first failure"));
-        let failed = FillReport {
-            attachment: Some("disk full".into()),
-            ..FillReport::default()
-        };
-        assert!(failed.message("en-A").contains("disk full"));
     }
 
     #[gpui_kit::test]
@@ -3118,19 +1684,6 @@ mod tests {
             assert_eq!(this.settings.speech.language.as_deref(), Some("en"));
             assert_eq!(this.settings.speech.voices["en"], "en-A");
         });
-    }
-
-    #[test]
-    fn recognition_languages_follow_the_provider() {
-        let local = super::recognition_choices(true);
-        assert_eq!(local[0].code, "auto");
-        assert!(local.iter().any(|row| row.code == "it-IT"));
-        let google = super::recognition_choices(false);
-        assert!(!google.iter().any(|row| row.code == "auto"));
-        for code in ["rw-RW", "st-ZA", "ss-Latn-ZA", "ts-ZA", "tn-Latn-ZA", "ve-ZA", "xh-ZA"] {
-            assert!(google.iter().any(|row| row.code == code));
-            assert!(!local.iter().any(|row| row.code == code));
-        }
     }
 
     #[test]

@@ -628,6 +628,7 @@ each. What the replica only notes for itself, such as receipts, its cursor and k
 | `page` | Page, journal and reference rendering |
 | `stream` | The main column as a list of items (a page's head, each block, each referencing page) that lays out and draws only the ones in view, keeps the focused one drawn, and scrolls to a block |
 | `media` | Recording probes, session playback, inline audio controls and the compact player |
+| `voice` | Text to Speech and Translate in the editor; `voice/models` keeps the speech models on this device as an entity of its own, `voice/listen` is Speech to Text and Dictate, `voice/fill` is Fill Missing Audio |
 | `importing` | File > Import: reads the folder and stores its files on a worker, and adds a few pages at a time between frames |
 | `panels` | The right sidebar and its panels (Pages, Agent Edits with agent pairing), chosen under View > Panels |
 | `views` | Tags, properties and the headings the views share |
