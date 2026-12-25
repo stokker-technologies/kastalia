@@ -758,7 +758,7 @@ mod tests {
         );
         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
         assert!(pending.as_mut().poll(&mut cx).is_pending());
-        let mut closed = Box::pin(queue.closed());
+        let mut closed = std::pin::pin!(queue.closed());
         assert!(closed.as_mut().poll(&mut cx).is_pending());
         queue.cancel();
         // The GPUI task still owns its receiver, and even the workspace is unchanged.

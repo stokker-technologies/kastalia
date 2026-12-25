@@ -348,7 +348,7 @@ impl Outliner {
         let current = chosen
             .as_ref()
             .and_then(|(url, account)| self.registry.server(url, account))
-            .map_or_else(|| "Choose a Server".to_owned(), &name);
+            .map_or_else(|| "Choose a Server".to_owned(), name);
         let choices: Vec<(String, bool, String, String)> = self
             .registry
             .signed_in()
