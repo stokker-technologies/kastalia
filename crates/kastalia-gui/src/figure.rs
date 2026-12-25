@@ -40,13 +40,12 @@ use gpui_kit::*;
 // Local Imports
 use crate::app::Outliner;
 use crate::drawing::{colour_of, rgb};
-use crate::fenced::D2;
 use crate::system;
 use crate::theme::Palette;
 use kastalia_domain::NodeId;
 use kastalia_domain::file_block;
 use kastalia_domain::layout::{self, Align};
-use kastalia_domain::markup::fence;
+use kastalia_domain::markup::{BlockType, DIAGRAM};
 use kastalia_export::{Exporter, Standard};
 use kastalia_ink::{Colour, Drawing};
 use kastalia_runtime::BlobStore;
@@ -218,7 +217,7 @@ impl Outliner {
     /// none of them, or a diagram not drawn yet.
     fn read_figure(&self, block: NodeId, image: Option<&str>) -> Option<Figure> {
         let (language, body, hash) = self.figure_body(block, image)?;
-        if language == D2 {
+        if language == DIAGRAM {
             return Some(Figure::Diagram(self.diagrams.ready(&body)?.svg));
         }
         let blobs = self.workspace.blob_store();
@@ -242,8 +241,11 @@ impl Outliner {
             if let Some((annotations, hash)) = annotated {
                 return Some((file_block::LANGUAGE.to_owned(), annotations, Some(hash)));
             }
-            let fence = fence(&node.content)?;
-            [D2, kastalia_ink::LANGUAGE].contains(&fence.language).then(|| (fence.language.to_owned(), fence.body.to_owned(), None))
+            match BlockType::of(&node.content) {
+                BlockType::Diagram(source) => Some((DIAGRAM.to_owned(), source.to_owned(), None)),
+                BlockType::Drawing(body) => Some((kastalia_ink::LANGUAGE.to_owned(), body.to_owned(), None)),
+                _ => None,
+            }
         })
     }
 

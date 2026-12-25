@@ -388,7 +388,8 @@ mod tests {
         outliner.update(cx, |this, _| {
             let today = this.workspace.today().unwrap();
             let block = this.workspace.read(|graph| graph.node(today).unwrap().children[0]);
-            this.workspace.place_files(block, None, &[("plan.pdf".to_owned(), b"the plan".to_vec())]).unwrap();
+            let file = kastalia_runtime::store_bytes(this.workspace.blobs(), "plan.pdf", b"the plan").unwrap();
+            this.workspace.place_stored(block, None, vec![file]).unwrap();
             this.workspace.save_pending().unwrap();
         });
         (window, outliner)

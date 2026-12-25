@@ -40,11 +40,12 @@ use image::{Frame, RgbaImage};
 
 // Local Imports
 use crate::app::Outliner;
-use crate::components::{ToolButton, h_stack, reader_find, reader_toolbar, v_stack};
+use crate::components::ToolButton;
 use crate::menu::{DecreaseTextSize, IncreaseTextSize, ResetTextSize};
+use crate::reader::{CONTEXT, Entry, MISSING, Menu, Place, Reader, ReaderView, entries, swatch};
 use crate::theme::{Palette, ui};
-use kastalia_domain::highlight::{self, Anchor, Color};
-use kastalia_domain::{File, NodeId, file_block};
+use kastalia_domain::highlight::{Anchor, Color, Format};
+use kastalia_domain::{File, NodeId};
 use kastalia_pdf::{Document, Info, Match, PageText, Point as PdfPoint, Quad, Raster, Window as Area};
 use kastalia_runtime::BlobStore;
 
@@ -70,15 +71,6 @@ const BASE: f32 = 3_000_000.;
 
 /// The pages above and below the visible ones that are drawn ahead.
 const AHEAD: usize = 1;
-
-/// How many characters of text before and after a highlight anchor it.
-const CONTEXT: usize = 48;
-
-/// The most matches a search lists.
-const MATCHES: usize = 2_000;
-
-/// The width of the contents list.
-const CONTENTS_WIDTH: f32 = 240.;
 
 /* === Macros === */
 
@@ -120,14 +112,6 @@ struct Selection {
     focus: usize,
 }
 
-/// A highlight shown on its page.
-#[derive(Clone)]
-struct Shown {
-    block: NodeId,
-    anchor: Anchor,
-    color: Color,
-}
-
 /// What a press on a page started.
 #[derive(Clone, Copy, PartialEq)]
 enum Press {
@@ -136,34 +120,10 @@ enum Press {
     Scrollbar { grab: f32 },
 }
 
-/// The floating menu over the pages, at a point from the pane's corner.
-#[derive(Clone, Copy, PartialEq)]
-enum Menu {
-    Selection(Point<Pixels>),
-    Highlight(NodeId, Point<Pixels>),
-}
-
-/// The find bar's state.
-struct Find {
-    /// Whether the find row is shown.
-    open: bool,
-    input: Entity<InputState>,
-    query: String,
-    matches: Vec<Match>,
-    current: Option<usize>,
-    searching: bool,
-    /// Counts searches, so a search that finishes after a newer one or a clear is dropped.
-    generation: u64,
-}
-
 /// The PDF viewer pane: one PDF file block's pages, its view and its selection.
 pub struct PdfView {
-    outliner: WeakEntity<Outliner>,
-    focus: FocusHandle,
-    block: NodeId,
-    file: File,
+    reader: Reader<Match>,
     document: Option<Document>,
-    problem: Option<String>,
 
     /// Logical pixels per point, and whether it follows the pane's width.
     zoom: f32,
@@ -187,16 +147,10 @@ pub struct PdfView {
     texts: HashMap<usize, Arc<PageText>>,
     reading: HashSet<usize>,
 
-    highlights: Vec<Shown>,
-    /// True until the first render reads the highlights; the outliner is busy while it makes the view.
-    highlights_stale: bool,
     selection: Option<Selection>,
     press: Press,
     pressed_at: Point<Pixels>,
-    menu: Option<Menu>,
 
-    find: Find,
-    contents: bool,
     page_input: Entity<InputState>,
 
     /// A place to show once its page's text is read, and the quads to flash there.
@@ -204,7 +158,7 @@ pub struct PdfView {
     pending_place: Option<(usize, f32)>,
     flash: Option<(usize, Vec<[f32; 8]>)>,
 
-    _subscriptions: Vec<Subscription>,
+    _page_input: Subscription,
 }
 
 /* === Enums === */
@@ -218,35 +172,17 @@ impl PdfView {
     pub fn new(
         outliner: WeakEntity<Outliner>, block: NodeId, file: File, blobs: Arc<dyn BlobStore>, window: &mut Window, cx: &mut Context<Self>,
     ) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in document"));
         let page_input = cx.new(|cx| InputState::new(window, cx).placeholder("Page"));
-        let mut subscriptions = vec![
-            cx.subscribe_in(&input, window, |this: &mut Self, _, event: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter { shift, .. } = event {
-                    this.find_next(!shift, window, cx);
-                }
-            }),
-            cx.subscribe_in(&page_input, window, |this: &mut Self, input, event: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter { .. } = event {
-                    let typed = input.read(cx).value().trim().to_owned();
-                    this.go_to_label(&typed, cx);
-                    window.focus(&this.focus, cx);
-                }
-            }),
-        ];
-        if let Some(outliner) = outliner.upgrade() {
-            subscriptions.push(cx.observe(&outliner, |this, _, cx| {
-                this.refresh_highlights(cx);
-                cx.notify();
-            }));
-        }
+        let typed = cx.subscribe_in(&page_input, window, |this: &mut Self, input, event: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { .. } = event {
+                let typed = input.read(cx).value().trim().to_owned();
+                this.go_to_label(&typed, cx);
+                window.focus(&this.reader.focus, cx);
+            }
+        });
         let mut view = Self {
-            outliner,
-            focus: cx.focus_handle(),
-            block,
-            file,
+            reader: Reader::new(outliner, block, file, "Find in document", window, cx),
             document: None,
-            problem: None,
             zoom: 1.,
             fit: true,
             scroll: (0., 0.),
@@ -260,48 +196,21 @@ impl PdfView {
             asked_scale: 0.,
             texts: HashMap::new(),
             reading: HashSet::new(),
-            highlights: Vec::new(),
-            highlights_stale: true,
             selection: None,
             press: Press::None,
             pressed_at: Point::default(),
-            menu: None,
-            find: Find {
-                open: false,
-                input,
-                query: String::new(),
-                matches: Vec::new(),
-                current: None,
-                searching: false,
-                generation: 0,
-            },
-            contents: false,
             page_input,
             pending_reveal: None,
             pending_place: None,
             flash: None,
-            _subscriptions: subscriptions,
+            _page_input: typed,
         };
         view.open(blobs, cx);
         view
     }
 
-    /// The file block this viewer shows.
-    pub fn block(&self) -> NodeId {
-        self.block
-    }
-
-    /// The file this viewer shows.
-    pub fn file(&self) -> &File {
-        &self.file
-    }
-
-    pub fn focus_handle(&self) -> &FocusHandle {
-        &self.focus
-    }
-
     /// Where the view is: the page at the top of the pane and how far down it, as a fraction.
-    pub fn position(&self) -> Option<(usize, f32)> {
+    fn position(&self) -> Option<(usize, f32)> {
         let info = self.info()?;
         let tops = self.tops(info);
         let page = tops.iter().rposition(|top| *top <= self.scroll.1 + 1.).unwrap_or(0);
@@ -310,7 +219,7 @@ impl PdfView {
     }
 
     /// Scrolls to `page`, `fraction` of the way down it.
-    pub fn restore(&mut self, page: usize, fraction: f32, cx: &mut Context<Self>) {
+    fn restore(&mut self, page: usize, fraction: f32, cx: &mut Context<Self>) {
         let Some(info) = self.info() else { return };
         let Some(size) = info.pages.get(page) else { return };
         let top = self.tops(info)[page] + fraction * size.height * self.zoom;
@@ -319,20 +228,10 @@ impl PdfView {
         cx.notify();
     }
 
-    /// Scrolls to `page`, `fraction` of the way down it, once the document is open.
-    pub fn pending_place(&mut self, page: usize, fraction: f32) {
-        self.pending_place = Some((page, fraction));
-    }
-
-    /// Shows the highlight `anchor`: scrolls its first quad into the middle of the pane and flashes it.
-    pub fn reveal(&mut self, anchor: &Anchor, cx: &mut Context<Self>) {
-        self.show_quads(anchor.page, anchor.quads.clone(), cx);
-    }
-
     fn open(&mut self, blobs: Arc<dyn BlobStore>, cx: &mut Context<Self>) {
-        let hash = self.file.hash.clone();
+        let hash = self.reader.file.hash.clone();
         let opening = cx.background_spawn(async move {
-            let bytes = blobs.get(&hash).map_err(|_| "This file is not on this device yet.".to_owned())?;
+            let bytes = blobs.get(&hash).map_err(|_| MISSING.to_owned())?;
             Document::open(bytes).map_err(|error| problem(&error))
         });
         cx.spawn(async move |this, cx| {
@@ -340,7 +239,7 @@ impl PdfView {
             this.update(cx, |this, cx| {
                 match opened {
                     Ok(document) => this.document = Some(document),
-                    Err(error) => this.problem = Some(error),
+                    Err(error) => this.reader.problem = Some(error),
                 }
                 cx.notify();
             })
@@ -509,20 +408,6 @@ impl PdfView {
         cx.notify();
     }
 
-    fn refresh_highlights(&mut self, cx: &mut Context<Self>) {
-        let Some(outliner) = self.outliner.upgrade() else { return };
-        let block = self.block;
-        let hash = self.file.hash.clone();
-        self.highlights = outliner
-            .read(cx)
-            .workspace
-            .read(|graph| highlight::highlights(graph, block))
-            .into_iter()
-            .filter(|(_, anchor, _)| anchor.hash.is_empty() || same_file(&anchor.hash, &hash))
-            .map(|(block, anchor, color)| Shown { block, anchor, color })
-            .collect();
-    }
-
     /// Asks for the drawings and text the visible pages need.
     fn request(&mut self, cx: &mut Context<Self>) {
         let Some(document) = self.document.clone() else { return };
@@ -659,187 +544,14 @@ impl PdfView {
         (!range.is_empty()).then_some((selection.page, range, text))
     }
 
-    fn copy(&mut self, cx: &mut Context<Self>) {
-        if let Some((_, range, text)) = self.selected() {
-            cx.write_to_clipboard(ClipboardItem::new_string(text.quote(range)));
-        }
-        self.menu = None;
-        cx.notify();
-    }
-
-    /// Adds the selection as a highlight of `color` to the book's page.
-    fn highlight(&mut self, color: Color, cx: &mut Context<Self>) {
-        let Some((page, range, text)) = self.selected() else { return };
-        let (prefix, suffix) = text.context(range.clone(), CONTEXT);
-        let anchor = Anchor {
-            format: highlight::Format::Pdf,
-            hash: self.file.hash.clone(),
-            page,
-            quads: text.quads(range.clone()).into_iter().map(corners).collect(),
-            exact: text.quote(range),
-            prefix,
-            suffix,
-            start: 0,
-            end: 0,
-        };
-        let (block, name) = (self.block, self.file.name.clone());
-        self.outliner.update(cx, |outliner, cx| outliner.add_highlight(block, &name, anchor, color, cx)).ok();
-        self.selection = None;
-        self.menu = None;
-        self.refresh_highlights(cx);
-        cx.notify();
-    }
-
-    fn recolor(&mut self, highlight: NodeId, color: Color, cx: &mut Context<Self>) {
-        self.outliner.update(cx, |outliner, cx| outliner.recolor_highlight(highlight, color, cx)).ok();
-        self.menu = None;
-        self.refresh_highlights(cx);
-        cx.notify();
-    }
-
-    fn delete(&mut self, highlight: NodeId, cx: &mut Context<Self>) {
-        self.outliner.update(cx, |outliner, cx| outliner.delete_highlight(highlight, cx)).ok();
-        self.menu = None;
-        self.refresh_highlights(cx);
-        cx.notify();
-    }
-
-    fn go_to_note(&mut self, highlight: NodeId, window: &mut Window, cx: &mut Context<Self>) {
-        self.menu = None;
-        self.outliner.update(cx, |outliner, cx| outliner.go_to_block(highlight, window, cx)).ok();
-        cx.notify();
-    }
-
-    /// Runs the find bar's query, or steps to the next (or previous) match when it has not changed.
-    fn find_next(&mut self, forward: bool, _: &mut Window, cx: &mut Context<Self>) {
-        let query = self.find.input.read(cx).value().trim().to_owned();
-        if query.is_empty() {
-            self.find.generation += 1;
-            self.find.matches.clear();
-            self.find.current = None;
-            self.find.searching = false;
-            return cx.notify();
-        }
-        if query == self.find.query && !self.find.matches.is_empty() {
-            let count = self.find.matches.len();
-            let current = self.find.current.map_or(0, |at| if forward { (at + 1) % count } else { (at + count - 1) % count });
-            self.find.current = Some(current);
-            self.show_match(current, cx);
-            return;
-        }
-        let Some(document) = self.document.clone() else { return };
-        self.find.query = query.clone();
-        self.find.searching = true;
-        self.find.generation += 1;
-        self.find.matches.clear();
-        self.find.current = None;
-        let generation = self.find.generation;
-        let searching = cx.background_spawn(async move { document.search(&query, MATCHES) });
-        cx.spawn(async move |this, cx| {
-            let found = searching.await;
-            this.update(cx, |this, cx| {
-                if this.find.generation != generation {
-                    return;
-                }
-                this.find.searching = false;
-                this.find.matches = found.unwrap_or_default();
-                // The First Match at or After the Page in View.
-                let top = this.position().map_or(0, |(page, _)| page);
-                let first = this.find.matches.iter().position(|each| each.page >= top).or((!this.find.matches.is_empty()).then_some(0));
-                this.find.current = first;
-                match first {
-                    Some(first) => this.show_match(first, cx),
-                    None => cx.notify(),
-                }
-            })
-            .ok();
-        })
-        .detach();
-        cx.notify();
-    }
-
-    fn show_match(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(found) = self.find.matches.get(index).cloned() else { return };
-        match self.texts.get(&found.page).cloned() {
-            Some(text) => {
-                let quads = text.quads(found.glyphs).into_iter().map(corners).collect();
-                self.show_quads(found.page, quads, cx);
-                self.flash = None;
-            }
-            None => {
-                // Its Text Is Read Once the Page Is in View; the Next Render Places the Match.
-                self.restore(found.page, 0., cx);
-                self.pending_reveal = None;
-                let Some(document) = self.document.clone() else { return };
-                let reading = cx.background_spawn(async move { document.text(found.page) });
-                let generation = self.find.generation;
-                cx.spawn(async move |this, cx| {
-                    let text = reading.await;
-                    this.update(cx, |this, cx| {
-                        if let Ok(text) = text {
-                            this.texts.insert(found.page, text);
-                            if this.find.generation == generation && this.find.current == Some(index) {
-                                this.show_match(index, cx);
-                            }
-                        }
-                    })
-                    .ok();
-                })
-                .detach();
-            }
-        }
-    }
-
-    /// Shows the find row with its text selected, ready to type over.
-    fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.find.open = true;
-        self.find.input.update(cx, |input, cx| {
-            input.focus(window, cx);
-            input.select_all(window, cx);
-        });
-        cx.notify();
-    }
-
-    /// Steps through the matches, or opens the find row first.
-    fn step_find(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        match self.find.open {
-            true => self.find_next(forward, window, cx),
-            false => self.open_find(window, cx),
-        }
-    }
-
-    /// Escape closes the find row, from the row itself or once nothing is selected, and otherwise lets go
-    /// of what is selected.
-    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let resting = self.selection.is_none() && self.menu.is_none() && self.flash.is_none();
-        match self.focus.is_focused(window) {
-            _ if self.find.open && (resting || self.find.input.focus_handle(cx).is_focused(window)) => self.close_find(window, cx),
-            true => self.dismiss(),
-            false => window.focus(&self.focus, cx),
-        }
-        cx.notify();
-    }
-
-    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.find.open = false;
-        self.find.generation += 1;
-        self.find.searching = false;
-        self.find.matches.clear();
-        self.find.current = None;
-        self.find.query.clear();
-        self.find.input.update(cx, |input, cx| input.set_value("", window, cx));
-        window.focus(&self.focus, cx);
-        cx.notify();
-    }
-
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let bounds = self.surface.get();
         if !bounds.contains(&event.position) || event.button != MouseButton::Left {
             return;
         }
-        window.focus(&self.focus, cx);
+        window.focus(&self.reader.focus, cx);
         self.flash = None;
-        self.menu = None;
+        self.reader.menu = None;
         let at = ((event.position.x - bounds.origin.x).as_f32(), (event.position.y - bounds.origin.y).as_f32());
         self.pressed_at = event.position;
         // The Scroll Bar.
@@ -915,16 +627,15 @@ impl PdfView {
         if press != Press::Selecting {
             return;
         }
-        let origin = self.surface.get().origin;
-        let at = point(event.position.x - origin.x, event.position.y - origin.y);
         let moved = (event.position.x - self.pressed_at.x).abs() + (event.position.y - self.pressed_at.y).abs();
         if self.selected().is_some() && (moved > px(2.) || event.click_count >= 2) {
-            self.menu = Some(Menu::Selection(at));
+            self.reader.menu = Some(Menu::Selection(event.position));
         } else {
             self.selection = None;
-            let pane = (at.x.as_f32(), at.y.as_f32());
-            if let Some(hit) = self.highlight_at(pane) {
-                self.menu = Some(Menu::Highlight(hit, at));
+            let origin = self.surface.get().origin;
+            let at = ((event.position.x - origin.x).as_f32(), (event.position.y - origin.y).as_f32());
+            if let Some(hit) = self.highlight_at(at) {
+                self.reader.menu = Some(Menu::Highlight(hit, event.position));
             }
         }
         cx.notify();
@@ -950,7 +661,7 @@ impl PdfView {
         };
         self.scroll = (self.scroll.0 - dx, self.scroll.1 - dy);
         self.clamp_scroll();
-        self.menu = None;
+        self.reader.menu = None;
         cx.notify();
     }
 
@@ -966,7 +677,7 @@ impl PdfView {
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // Keys Typed Into the Page and Find Fields Are Theirs.
-        if !self.focus.is_focused(window) {
+        if !self.reader.focus.is_focused(window) {
             return;
         }
         let view = self.surface.get().size.height.as_f32();
@@ -987,28 +698,9 @@ impl PdfView {
             cx.stop_propagation();
             return cx.notify();
         }
-        match keystroke.key.as_str() {
-            "c" if secondary => {
-                self.copy(cx);
-                cx.stop_propagation();
-            }
-            "f" if secondary => {
-                self.open_find(window, cx);
-                cx.stop_propagation();
-            }
-            "escape" => {
-                self.escape(window, cx);
-                cx.stop_propagation();
-            }
-            _ => {}
+        if self.shared_key(event, window, cx) {
+            cx.stop_propagation();
         }
-    }
-
-    /// Clears the selection, its menu and a revealed place.
-    fn dismiss(&mut self) {
-        self.selection = None;
-        self.menu = None;
-        self.flash = None;
     }
 
     /// Keeps the page field on the page in view while no one types in it.
@@ -1023,27 +715,20 @@ impl PdfView {
     /// The highlight under `at`, a point from the pane's corner.
     fn highlight_at(&self, at: (f32, f32)) -> Option<NodeId> {
         let (page, point) = self.locate(at)?;
-        self.highlights
+        self.reader
+            .highlights
             .iter()
             .filter(|shown| shown.anchor.page == page)
             .find(|shown| shown.anchor.quads.iter().any(|quad| contains(*quad, point)))
             .map(|shown| shown.block)
     }
 
-    fn render_toolbar(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The toolbar's own controls: the page and the zoom.
+    fn controls(&self, palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let pages = self.info().map_or(0, |info| info.pages.len());
         let at = self.position().map_or(0, |(page, _)| page);
         // The Document's Own Name for the Page, Such as `iv`, Where It Differs From Its Place.
         let label = self.info().and_then(|info| info.labels.get(at).cloned().flatten()).filter(|label| *label != (at + 1).to_string());
-        let found = match (&self.find.current, self.find.matches.len(), self.find.searching) {
-            (_, _, true) => Some("Finding…".to_owned()),
-            (Some(at), count, _) => Some(format!("{} of {count}{}", at + 1, if count >= MATCHES { "+" } else { "" })),
-            (None, 0, _) if !self.find.query.is_empty() => Some("No matches".to_owned()),
-            _ => None,
-        };
-        let title =
-            self.info().and_then(|info| info.title.clone()).filter(|title| !title.trim().is_empty()).unwrap_or(self.file.name.clone());
-        let file = self.file.clone();
         let place = div()
             .id("pdf-place")
             .pr_1()
@@ -1054,7 +739,7 @@ impl PdfView {
             .when_some(label, |place, label| {
                 place.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(format!("Page {label}")).build(window, cx))
             });
-        let controls = vec![
+        vec![
             div().w(ui(44.)).child(Input::new(&self.page_input).small()).into_any_element(),
             place.into_any_element(),
             ToolButton::new("pdf-zoom-out", "zoom-out")
@@ -1077,154 +762,7 @@ impl PdfView {
                 .active(self.fit)
                 .on_click(cx.listener(|this, _, _, cx| this.fit_width(cx)))
                 .into_any_element(),
-            ToolButton::new("pdf-find", "search")
-                .tooltip("Find")
-                .active(self.find.open)
-                .on_click(cx.listener(|this, _, window, cx| match this.find.open {
-                    true => this.close_find(window, cx),
-                    false => this.open_find(window, cx),
-                }))
-                .into_any_element(),
-            ToolButton::new("pdf-open", "external-link")
-                .tooltip("Open Externally")
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let file = file.clone();
-                    this.outliner.update(cx, |outliner, cx| outliner.open_file(&file, cx)).ok();
-                }))
-                .into_any_element(),
-            ToolButton::new("pdf-close", "x")
-                .tooltip("Close")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    // The Outliner Must Not Read This View While It Is Being Updated.
-                    let (hash, place) = (this.file.hash.clone(), this.position());
-                    this.outliner.update(cx, |outliner, cx| outliner.forget_pdf(hash, place, cx)).ok();
-                }))
-                .into_any_element(),
-        ];
-        let contents = ToolButton::new("pdf-contents", "list-tree").tooltip("Contents").active(self.contents).on_click(cx.listener(
-            |this, _, _, cx| {
-                this.contents = !this.contents;
-                cx.notify();
-            },
-        ));
-        v_stack().w_full().border_b_1().border_color(palette.rule).child(reader_toolbar(contents, title, controls)).when(
-            self.find.open,
-            |bar| {
-                let steps = [
-                    ToolButton::new("pdf-find-previous", "chevron-up")
-                        .tooltip("Previous Match")
-                        .enabled(!self.find.matches.is_empty())
-                        .on_click(cx.listener(|this, _, window, cx| this.find_next(false, window, cx))),
-                    ToolButton::new("pdf-find-next", "chevron-down")
-                        .tooltip("Next Match")
-                        .on_click(cx.listener(|this, _, window, cx| this.find_next(true, window, cx))),
-                    ToolButton::new("pdf-find-close", "x")
-                        .tooltip("Close")
-                        .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))),
-                ];
-                bar.child(reader_find(Input::new(&self.find.input).small().into_any_element(), found, steps, &palette))
-            },
-        )
-    }
-
-    fn render_contents(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut rows = Vec::new();
-        if let Some(info) = self.info() {
-            let mut stack: Vec<(&kastalia_pdf::OutlineItem, usize)> = info.outline.iter().rev().map(|item| (item, 0)).collect();
-            while let Some((item, depth)) = stack.pop() {
-                let index = rows.len();
-                let (page, top) = (item.page, item.top);
-                rows.push(
-                    div()
-                        .id(("pdf-contents-item", index))
-                        .pl(ui(8. + depth as f32 * 12.))
-                        .pr_2()
-                        .py_0p5()
-                        .text_size(ui(12.))
-                        .rounded_sm()
-                        .cursor_pointer()
-                        .hover(|row| row.bg(palette.plate))
-                        .text_color(if page.is_some() { palette.ink } else { palette.faint })
-                        .child(item.title.clone())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(page) = page {
-                                let height = this.info().and_then(|info| info.pages.get(page)).map_or(1., |size| size.height);
-                                this.restore(page, top.map_or(0., |top| top / height.max(1.)), cx);
-                            }
-                        })),
-                );
-                stack.extend(item.children.iter().rev().map(|child| (child, depth + 1)));
-            }
-        }
-        let empty = rows.is_empty();
-        div()
-            .id("pdf-contents")
-            .w(ui(CONTENTS_WIDTH))
-            .flex_none()
-            .h_full()
-            .overflow_y_scroll()
-            .border_r_1()
-            .border_color(palette.rule)
-            .py_1()
-            .when(empty, |list| {
-                list.child(div().p_2().text_size(ui(12.)).text_color(palette.muted).child("This document has no contents."))
-            })
-            .children(rows)
-    }
-
-    fn render_menu(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let menu = self.menu?;
-        let (at, chosen) = match menu {
-            Menu::Selection(at) => (at, None),
-            Menu::Highlight(block, at) => (at, Some(block)),
-        };
-        let current = chosen.and_then(|block| self.highlights.iter().find(|shown| shown.block == block)).map(|shown| shown.color);
-        let swatches = Color::ALL.map(|color| {
-            let picked = current == Some(color);
-            div()
-                .id(SharedString::from(format!("pdf-swatch-{}", color.as_str())))
-                .size(ui(18.))
-                .rounded_full()
-                .cursor_pointer()
-                .bg(swatch(color))
-                .border_2()
-                .border_color(if picked { palette.ink } else { transparent_black() })
-                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(title_case(color.as_str())).build(window, cx))
-                .on_click(cx.listener(move |this, _, _, cx| match chosen {
-                    Some(block) => this.recolor(block, color, cx),
-                    None => this.highlight(color, cx),
-                }))
-        });
-        let action = |id: &'static str, label: &'static str| {
-            div().id(id).px_2().py_0p5().rounded_sm().text_size(ui(12.)).cursor_pointer().hover(|item| item.bg(palette.plate)).child(label)
-        };
-        // The Menu Occludes the Pages, so a Press on It Keeps the Selection It Acts On.
-        let menu = h_stack()
-            .occlude()
-            .gap_1p5()
-            .p_1p5()
-            .rounded_md()
-            .bg(palette.ground)
-            .border_1()
-            .border_color(palette.rule)
-            .shadow_md()
-            .children(swatches);
-        let menu = match chosen {
-            None => menu.child(action("pdf-copy", "Copy").on_click(cx.listener(|this, _, _, cx| this.copy(cx)))),
-            Some(block) => menu
-                .child(
-                    action("pdf-note", "Go to Note").on_click(cx.listener(move |this, _, window, cx| this.go_to_note(block, window, cx))),
-                )
-                .child(
-                    action("pdf-delete", "Delete")
-                        .text_color(palette.danger)
-                        .on_click(cx.listener(move |this, _, _, cx| this.delete(block, cx))),
-                ),
-        };
-        // The Menu Is Kept Inside the Window, so It Shows Whole Near the Pane's Right Edge.
-        let origin = self.surface.get().origin;
-        let position = point(origin.x + at.x, origin.y + at.y + px(10.));
-        Some(deferred(anchored().position(position).snap_to_window_with_margin(px(8.)).child(menu)).into_any_element())
+        ]
     }
 
     fn render_pages(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1237,15 +775,20 @@ impl PdfView {
         let texts = self.texts.clone();
         let selection = self.selected().map(|(page, range, text)| (page, text.quads(range).into_iter().map(corners).collect::<Vec<_>>()));
         let highlights: Vec<(usize, Vec<[f32; 8]>, Color)> =
-            self.highlights.iter().map(|shown| (shown.anchor.page, shown.anchor.quads.clone(), shown.color)).collect();
+            self.reader.highlights.iter().map(|shown| (shown.anchor.page, shown.anchor.quads.clone(), shown.color)).collect();
         let matches: Vec<(usize, Vec<[f32; 8]>, bool)> = self
+            .reader
             .find
             .matches
             .iter()
             .enumerate()
             .filter_map(|(index, found)| {
                 let text = texts.get(&found.page)?;
-                Some((found.page, text.quads(found.glyphs.clone()).into_iter().map(corners).collect(), Some(index) == self.find.current))
+                Some((
+                    found.page,
+                    text.quads(found.glyphs.clone()).into_iter().map(corners).collect(),
+                    Some(index) == self.reader.find.current,
+                ))
             })
             .collect();
         let flash = self.flash.clone();
@@ -1361,13 +904,128 @@ impl PdfView {
     }
 }
 
+impl ReaderView for PdfView {
+    type Match = Match;
+
+    const MATCHES: usize = 2_000;
+
+    const NO_CONTENTS: &'static str = "This document has no contents.";
+
+    fn reader(&self) -> &Reader<Match> {
+        &self.reader
+    }
+
+    fn reader_mut(&mut self) -> &mut Reader<Match> {
+        &mut self.reader
+    }
+
+    fn title(&self) -> String {
+        self.info().and_then(|info| info.title.clone()).unwrap_or_default()
+    }
+
+    fn contents(&self) -> Vec<Entry> {
+        let Some(info) = self.info() else { return Vec::new() };
+        entries(&info.outline, |item| {
+            let place = item.page.map(|page| {
+                let height = info.pages.get(page).map_or(1., |size| size.height.max(1.));
+                (page, item.top.map_or(0., |top| f64::from(top / height)))
+            });
+            (item.title.clone(), place, item.children.as_slice())
+        })
+    }
+
+    fn place(&self) -> Option<Place> {
+        self.position().map(|(page, fraction)| (page, f64::from(fraction)))
+    }
+
+    fn go_to(&mut self, (page, fraction): Place, cx: &mut Context<Self>) {
+        self.flash = None;
+        self.pending_place = Some((page, fraction as f32));
+        cx.notify();
+    }
+
+    fn reveal(&mut self, anchor: &Anchor, cx: &mut Context<Self>) {
+        self.show_quads(anchor.page, anchor.quads.clone(), cx);
+    }
+
+    fn selected_text(&self) -> Option<String> {
+        self.selected().map(|(_, range, text)| text.quote(range))
+    }
+
+    fn selected_anchor(&self) -> Option<Anchor> {
+        let (page, range, text) = self.selected()?;
+        let (prefix, suffix) = text.context(range.clone(), CONTEXT);
+        Some(Anchor {
+            format: Format::Pdf,
+            hash: self.reader.file.hash.clone(),
+            page,
+            quads: text.quads(range.clone()).into_iter().map(corners).collect(),
+            exact: text.quote(range),
+            prefix,
+            suffix,
+            start: 0,
+            end: 0,
+        })
+    }
+
+    fn holds(&self) -> bool {
+        self.selection.is_some() || self.flash.is_some()
+    }
+
+    fn let_go(&mut self) {
+        self.selection = None;
+        self.flash = None;
+    }
+
+    fn search(&self, query: String, cx: &mut Context<Self>) -> Option<Task<Vec<Match>>> {
+        let document = self.document.clone()?;
+        Some(cx.background_spawn(async move { document.search(&query, Self::MATCHES).unwrap_or_default() }))
+    }
+
+    fn ahead(&self, found: &Match) -> bool {
+        self.position().is_none_or(|(page, _)| found.page >= page)
+    }
+
+    fn show_match(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(found) = self.reader.find.matches.get(index).cloned() else { return };
+        match self.texts.get(&found.page).cloned() {
+            Some(text) => {
+                let quads = text.quads(found.glyphs).into_iter().map(corners).collect();
+                self.show_quads(found.page, quads, cx);
+                self.flash = None;
+            }
+            None => {
+                // Its Text Is Read Once the Page Is in View; the Next Render Places the Match.
+                self.restore(found.page, 0., cx);
+                self.pending_reveal = None;
+                let Some(document) = self.document.clone() else { return };
+                let reading = cx.background_spawn(async move { document.text(found.page) });
+                let generation = self.reader.find.generation;
+                cx.spawn(async move |this, cx| {
+                    let text = reading.await;
+                    this.update(cx, |this, cx| {
+                        if let Ok(text) = text {
+                            this.texts.insert(found.page, text);
+                            if this.reader.find.generation == generation && this.reader.find.current == Some(index) {
+                                this.show_match(index, cx);
+                            }
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+        }
+    }
+}
+
 impl Render for PdfView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = Palette::get(cx);
         if (window.scale_factor() - self.scale_factor).abs() > f32::EPSILON {
             self.scale_factor = window.scale_factor();
         }
-        if std::mem::take(&mut self.highlights_stale) {
+        if std::mem::take(&mut self.reader.highlights_stale) {
             self.refresh_highlights(cx);
         }
         for image in self.retired.drain(..) {
@@ -1393,288 +1051,29 @@ impl Render for PdfView {
         }
         self.request(cx);
         self.sync_page_input(window, cx);
-        let body = match (&self.problem, &self.document) {
-            (Some(problem), _) => div()
+        let controls = self.controls(palette, cx);
+        let pages = self.document.is_some().then(|| {
+            div()
+                .id("pdf-pages")
+                .relative()
                 .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .p_4()
-                .text_size(ui(13.))
-                .text_color(palette.danger)
-                .child(problem.clone())
-                .into_any_element(),
-            (None, None) => div()
-                .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(ui(13.))
-                .text_color(palette.muted)
-                .child("Opening…")
-                .into_any_element(),
-            (None, Some(_)) => h_stack()
-                .flex_1()
-                .min_h_0()
-                .items_stretch()
-                .when(self.contents, |row| row.child(self.render_contents(palette, cx)))
-                .child(
-                    div()
-                        .id("pdf-pages")
-                        .relative()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .bg(palette.plate)
-                        .child(self.render_pages(palette, cx))
-                        .children(self.render_menu(palette, cx)),
-                )
-                .into_any_element(),
-        };
-        v_stack()
-            .id("pdf-view")
-            .key_context("PdfView")
-            .track_focus(&self.focus)
-            .size_full()
-            .bg(palette.ground)
+                .min_w_0()
+                .overflow_hidden()
+                .bg(palette.plate)
+                .child(self.render_pages(palette, cx))
+                .into_any_element()
+        });
+        self.frame(controls, pages, palette, cx)
             .on_key_down(cx.listener(Self::on_key))
             .on_action(cx.listener(|this, _: &IncreaseTextSize, _, cx| this.step_zoom(STEP, cx)))
             .on_action(cx.listener(|this, _: &DecreaseTextSize, _, cx| this.step_zoom(1. / STEP, cx)))
             .on_action(cx.listener(|this, _: &ResetTextSize, _, cx| this.fit_width(cx)))
-            .on_action(cx.listener(|this, _: &crate::find::Find, window, cx| this.open_find(window, cx)))
-            .on_action(cx.listener(|this, _: &crate::find::FindNext, window, cx| this.step_find(true, window, cx)))
-            .on_action(cx.listener(|this, _: &crate::find::FindPrevious, window, cx| this.step_find(false, window, cx)))
-            .on_action(cx.listener(|this, _: &crate::app::StopEditing, window, cx| this.escape(window, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_scroll(cx.listener(Self::on_scroll))
-            .child(self.render_toolbar(palette, cx))
-            .child(body)
     }
-}
-
-/// The viewer's place in the window: the pane, its width while dragged, and where each PDF was left.
-#[derive(Default)]
-pub struct PdfPane {
-    pub view: Option<Entity<PdfView>>,
-    /// The open book, when the pane shows one; only one of it and `view` is open at a time.
-    pub epub: Option<Entity<crate::epub_view::EpubView>>,
-    /// Where each book was left this session, by file hash: its chapter and offset.
-    pub epub_places: HashMap<String, (usize, usize)>,
-    pub width: Option<f32>,
-    pub resizing: Option<(Pixels, f32)>,
-    pub places: HashMap<String, (usize, f32)>,
-}
-
-impl Outliner {
-    /// Opens the PDF of the file block `block` in the viewer beside the outline, at the place it
-    /// was left, or shows it when it is already open.
-    pub(crate) fn open_pdf(&mut self, block: NodeId, file: File, window: &mut Window, cx: &mut Context<Self>) -> Entity<PdfView> {
-        if let Some(view) = self.pdf.view.clone().filter(|view| view.read(cx).block() == block && view.read(cx).file().hash == file.hash) {
-            let focus = view.read(cx).focus_handle().clone();
-            window.focus(&focus, cx);
-            return view;
-        }
-        self.close_pdf(cx);
-        self.close_epub(cx);
-        let blobs = self.workspace.blob_store();
-        let place = self.pdf.places.get(&file.hash).copied();
-        let outliner = cx.entity().downgrade();
-        let view = cx.new(|cx| {
-            let mut view = PdfView::new(outliner, block, file, blobs, window, cx);
-            if let Some((page, fraction)) = place {
-                view.pending_place(page, fraction);
-            }
-            view
-        });
-        let focus = view.read(cx).focus_handle().clone();
-        window.focus(&focus, cx);
-        self.pdf.view = Some(view.clone());
-        cx.notify();
-        view
-    }
-
-    /// Closes the viewer from inside it: `place` is where its PDF, `hash`, was left.
-    pub(crate) fn forget_pdf(&mut self, hash: String, place: Option<(usize, f32)>, cx: &mut Context<Self>) {
-        self.pdf.view = None;
-        if let Some(place) = place {
-            self.pdf.places.insert(hash, place);
-        }
-        cx.notify();
-    }
-
-    /// Closes the viewer, remembering where its PDF was left for this session.
-    pub(crate) fn close_pdf(&mut self, cx: &mut Context<Self>) {
-        if let Some(view) = self.pdf.view.take() {
-            let view = view.read(cx);
-            if let Some(place) = view.position() {
-                self.pdf.places.insert(view.file().hash.clone(), place);
-            }
-            cx.notify();
-        }
-    }
-
-    /// Opens the PDF a highlight block marks and shows the highlight in it.
-    pub(crate) fn open_highlight(&mut self, highlight: NodeId, window: &mut Window, cx: &mut Context<Self>) {
-        let found = self.workspace.read(|graph| {
-            let (anchor, _, source) = graph.node(highlight).and_then(highlight::of)?;
-            // The File May Have Moved to Another Block Since, With the Text It Stands In.
-            let source = file_block::holder(graph, anchor.hash.trim_start_matches("sha256:"), source).unwrap_or(source);
-            let files = graph.node(source).map(file_block::files)?;
-            let marked = files.iter().find(|file| same_file(&anchor.hash, &file.hash));
-            let file = marked.or_else(|| files.iter().find(|file| readable(file))).cloned()?;
-            Some((anchor, source, file))
-        });
-        let Some((anchor, source, file)) = found else {
-            self.inform("The file this highlight marks is no longer in the graph.");
-            return cx.notify();
-        };
-        let same = same_file(&anchor.hash, &file.hash);
-        if anchor.format == highlight::Format::Epub {
-            let view = self.open_epub(source, file, window, cx);
-            match same {
-                true => view.update(cx, |view, cx| view.reveal(&anchor, cx)),
-                false => {
-                    self.inform("The book has changed since this highlight was made, so its place is not shown.");
-                    cx.notify();
-                }
-            }
-            return;
-        }
-        let view = self.open_pdf(source, file, window, cx);
-        match same {
-            true => view.update(cx, |view, cx| view.reveal(&anchor, cx)),
-            false => {
-                self.inform("The PDF has changed since this highlight was made, so its place is not shown.");
-                cx.notify();
-            }
-        }
-    }
-
-    /// Adds a highlight of `color` at `anchor` to the book page of the file block `block`.
-    pub(crate) fn add_highlight(&mut self, block: NodeId, name: &str, anchor: Anchor, color: Color, cx: &mut Context<Self>) {
-        let holder = self.workspace.read(|graph| file_block::holder(graph, anchor.hash.trim_start_matches("sha256:"), block));
-        let Some(block) = holder else {
-            self.inform("The file has changed since it was opened; open it again to highlight it.");
-            return cx.notify();
-        };
-        let made = self.workspace.read(|graph| highlight::add(graph, block, name, anchor, color));
-        if let Some((edit, _)) = self.report(made.map_err(Into::into)) {
-            let applied = self.workspace.apply(edit);
-            self.report(applied);
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn recolor_highlight(&mut self, block: NodeId, color: Color, cx: &mut Context<Self>) {
-        let made = self.workspace.read(|graph| highlight::recolor(graph, block, color));
-        if let Some(edit) = self.report(made.map_err(Into::into)) {
-            let applied = self.workspace.apply(edit);
-            self.report(applied);
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn delete_highlight(&mut self, block: NodeId, cx: &mut Context<Self>) {
-        let applied = self.workspace.apply(kastalia_domain::DeleteBlock { block });
-        self.report(applied);
-        cx.notify();
-    }
-
-    /// Shows `block` on its page, selected.
-    pub(crate) fn go_to_block(&mut self, block: NodeId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(page) = self.workspace.read(|graph| graph.page_of(block)) else { return };
-        self.navigate(crate::app::Route::Page(page), window, cx);
-        self.reveal(block, cx);
-        self.select(block, window, cx);
-    }
-
-    /// Opens a file block's PDF or book in the reader beside the outline.
-    pub(crate) fn open_reader(&mut self, block: NodeId, file: File, window: &mut Window, cx: &mut Context<Self>) {
-        match crate::epub_view::is_epub(&file) {
-            true => drop(self.open_epub(block, file, window, cx)),
-            false => drop(self.open_pdf(block, file, window, cx)),
-        }
-    }
-
-    /// The reader pane beside the main column with the handle that resizes it, when a PDF or a
-    /// book is open.
-    pub(crate) fn render_pdf_pane(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let view = match (self.pdf.view.clone(), self.pdf.epub.clone()) {
-            (Some(view), _) => view.into_any_element(),
-            (None, Some(view)) => view.into_any_element(),
-            (None, None) => return None,
-        };
-        let palette = self.palette;
-        let total = window.viewport_size().width.as_f32();
-        let width = self.pdf.width.unwrap_or(total * 0.45).clamp(320., (total - 360.).max(320.));
-        let handle = div()
-            .id("pdf-resize")
-            .w(px(5.))
-            .h_full()
-            .flex_none()
-            .cursor(CursorStyle::ResizeLeftRight)
-            .border_l_1()
-            .border_color(palette.rule)
-            .hover(|handle| handle.bg(palette.rule))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    this.pdf.resizing = Some((event.position.x, width));
-                    cx.stop_propagation();
-                }),
-            );
-        Some(h_stack().h_full().flex_none().child(handle).child(div().w(px(width)).h_full().child(view)).into_any_element())
-    }
-
-    /// Follows a drag of the viewer's handle; true while one is in progress.
-    pub(crate) fn resize_pdf(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) -> bool {
-        let Some((from, width)) = self.pdf.resizing else { return false };
-        if event.pressed_button != Some(MouseButton::Left) {
-            self.pdf.resizing = None;
-            return false;
-        }
-        self.pdf.width = Some(width - (event.position.x - from).as_f32());
-        cx.notify();
-        true
-    }
-}
-
-impl Focusable for PdfView {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
-    }
-}
-
-/* === Public Functions === */
-
-/// Whether a highlight's file hash names the file `hash`; either may carry a `sha256:` prefix.
-fn same_file(anchor: &str, hash: &str) -> bool {
-    anchor.trim_start_matches("sha256:") == hash.trim_start_matches("sha256:")
-}
-
-/// Whether `file` opens in the reader beside the outline, as a PDF or a book.
-pub fn readable(file: &File) -> bool {
-    is_pdf(file) || crate::epub_view::is_epub(file)
-}
-
-/// Whether `file` opens in the PDF viewer.
-pub fn is_pdf(file: &File) -> bool {
-    file.media_type() == "application/pdf" || file.name.to_ascii_lowercase().ends_with(".pdf")
-}
-
-/// The colour a highlight of `color` is painted and listed in.
-pub fn swatch(color: Color) -> Hsla {
-    let rgb = match color {
-        Color::Yellow => 0xfacc15,
-        Color::Green => 0x4ade80,
-        Color::Blue => 0x60a5fa,
-        Color::Pink => 0xf472b6,
-        Color::Purple => 0xc084fc,
-    };
-    gpui_kit::rgb(rgb).into()
 }
 
 /* === Private Functions === */
@@ -1775,11 +1174,6 @@ fn contains(quad: [f32; 8], at: PdfPoint) -> bool {
     };
     let sides = [side(0), side(1), side(2), side(3)];
     sides.iter().all(|side| *side >= -0.01) || sides.iter().all(|side| *side <= 0.01)
-}
-
-fn title_case(word: &str) -> String {
-    let mut chars = word.chars();
-    chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
 
 /// `raster` as an image GPUI can paint.

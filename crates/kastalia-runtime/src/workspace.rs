@@ -1209,15 +1209,9 @@ impl Workspace {
         Ok(id)
     }
 
-    /// Adds `bytes` to `node` as a file named `name`, on behalf of `principal`, as one edit: at the end
-    /// of a block's text, or as a row of a page or a block whose text takes no files. Returns the id
-    /// [`kastalia_domain::file_block::files`] lists it under.
-    pub fn add_file_as(&mut self, principal: &str, node: NodeId, name: &str, bytes: &[u8]) -> Result<FileId> {
-        let file = store_bytes(self.blobs.as_ref(), name, bytes)?;
-        self.add_stored_as(principal, node, file)
-    }
-
-    /// Like [`Workspace::add_file_as`], for a file whose bytes are in the store already.
+    /// Adds `file`, whose bytes are in the store already, to `node` on behalf of `principal`, as one
+    /// edit: at the end of a block's text, or as a row of a page or a block whose text takes no files.
+    /// Returns the id [`kastalia_domain::file_block::files`] lists it under.
     pub fn add_stored_as(&mut self, principal: &str, node: NodeId, file: File) -> Result<FileId> {
         use kastalia_domain::file_block;
 
@@ -1234,12 +1228,6 @@ impl Workspace {
         self.apply_as(principal, kastalia_domain::EditBlock { block: node, content })?;
         let written = self.read(|graph| graph.node(node).and_then(|node| file_block::find(node, &hash)));
         Ok(written.map(|held| held.file.id).unwrap_or_default())
-    }
-
-    /// Attaches the file at `path` to `node`, under its file name.
-    pub fn attach_path(&mut self, node: NodeId, path: impl AsRef<Path>) -> Result<FileId> {
-        let file = store_path(self.blobs.as_ref(), path.as_ref())?;
-        self.attach_stored_as(&self.actor.clone(), node, file)
     }
 
     /// Adds a file block for each file, given as its name and bytes, under `parent`, after its
@@ -1259,16 +1247,10 @@ impl Workspace {
         Ok(blocks)
     }
 
-    /// Puts `files` in `block`, as one undoable edit: into its text at byte `at`, or at its end, and
+    /// Puts `files`, whose bytes are in the store already, such as ones a worker put there with
+    /// [`store_path_unconfirmed`], in `block`, as one undoable edit: into its text at byte `at`, or at its end, and
     /// returns the byte after them. A block whose text takes no files, such as code, gets a file
     /// block for each beside it instead (see [`kastalia_domain::file_block::place`]), which is `None`.
-    pub fn place_files(&mut self, block: NodeId, at: Option<usize>, files: &[(String, Vec<u8>)]) -> Result<Option<usize>> {
-        let files = self.store_files(files)?;
-        self.place_stored(block, at, files)
-    }
-
-    /// Like [`Workspace::place_files`], for files whose bytes are in the store already, such as ones a
-    /// worker put there with [`store_path_unconfirmed`].
     pub fn place_stored(&mut self, block: NodeId, at: Option<usize>, files: Vec<File>) -> Result<Option<usize>> {
         use kastalia_domain::file_block;
 
@@ -1302,13 +1284,6 @@ impl Workspace {
     /// Puts the bytes of `files` in the blob store and returns their rows, named as given.
     fn store_files(&self, files: &[(String, Vec<u8>)]) -> Result<Vec<File>> {
         files.iter().map(|(name, bytes)| store_bytes(self.blobs.as_ref(), name, bytes)).collect()
-    }
-
-    /// Adds a file block for each file at `paths` under `parent`, under its file name, like
-    /// [`Workspace::add_files`].
-    pub fn add_file_paths(&mut self, parent: NodeId, paths: &[impl AsRef<Path>]) -> Result<Vec<NodeId>> {
-        let rows = paths.iter().map(|path| store_path(self.blobs.as_ref(), path.as_ref())).collect::<Result<_>>()?;
-        self.add_stored(parent, rows)
     }
 
     /// Detaches the file from `node`. The blob stays, so an undo brings the file back.

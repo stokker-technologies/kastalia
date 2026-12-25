@@ -36,7 +36,7 @@ use gpui_kit::*;
 use crate::app::{Caret, Outliner, key};
 use crate::components::{Card, h_stack, icon, v_stack};
 use crate::theme::{line_px, mono_family, text_px, ui};
-use kastalia_domain::markup::{self, Embed};
+use kastalia_domain::markup::{self, BlockType, Embed};
 use kastalia_domain::{Kind, NodeId};
 
 /* === Constants === */
@@ -252,14 +252,14 @@ impl Outliner {
     pub(crate) fn host_shows(&self, host: NodeId, block: NodeId) -> bool {
         self.workspace.read(|graph| {
             let Some(node) = graph.node(host) else { return false };
-            if markup::fence(&node.content).is_some_and(|fence| fence.language == kastalia_domain::query::LANGUAGE) {
-                return self.query_shows(host, block);
-            }
-            match markup::embed(&node.content) {
-                Some(Embed::Block(target)) => graph.is_within(block, target),
-                Some(Embed::Label(name)) => self.workspace.index().labelled(&name).is_some_and(|target| graph.is_within(block, target)),
-                Some(Embed::Page(title)) => graph.find_page(&title).is_some_and(|page| graph.is_within(block, page)),
-                None => self
+            match BlockType::of(&node.content) {
+                BlockType::Query(_) => self.query_shows(host, block),
+                BlockType::Embed(Embed::Block(target)) => graph.is_within(block, target),
+                BlockType::Embed(Embed::Label(name)) => {
+                    self.workspace.index().labelled(&name).is_some_and(|target| graph.is_within(block, target))
+                }
+                BlockType::Embed(Embed::Page(title)) => graph.find_page(&title).is_some_and(|page| graph.is_within(block, page)),
+                _ => self
                     .workspace
                     .index()
                     .block_referrers(graph, host)

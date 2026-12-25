@@ -466,8 +466,8 @@ impl Graph<'_> {
 /* === Public Functions === */
 
 /// Runs this process as a D2 or Typst worker when it was started as one, and returns its exit code.
-/// Call it first in `main`, with [`kastalia_math::snippet::Limited`] as the global allocator, which
-/// is what bounds the memory a Typst worker may take.
+/// Call it first in `main`, with `kastalia_worker::Limited` as the global allocator, which is
+/// what bounds the memory a Typst worker may take.
 pub fn worker() -> Option<ExitCode> {
     let flag = std::env::args_os().nth(1);
     if flag.as_ref().is_some_and(|flag| flag == kastalia_diagram::WORKER_FLAG) {

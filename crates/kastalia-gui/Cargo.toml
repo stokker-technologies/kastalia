@@ -61,6 +61,7 @@ kastalia-runtime = { workspace = true }
 kastalia-transport = { workspace = true, features = ["tunnel"] }
 kastalia-typst = { workspace = true }
 kastalia-update = { workspace = true }
+kastalia-worker = { workspace = true }
 
 # Git
 

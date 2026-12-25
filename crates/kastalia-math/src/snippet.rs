@@ -28,18 +28,16 @@ pub use kastalia_bibliography::cited_keys;
 /* === Imports === */
 
 // Standard Library Imports
-use std::alloc::{GlobalAlloc, Layout, System};
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 // Third Party Imports
 use kastalia_typst::{ANKI, BIBLIOGRAPHY, HELPERS, HELPERS_PATH, Project};
+use kastalia_worker::Limited;
 use serde::{Deserialize, Serialize};
 use typst::diag::{FileError, FileResult};
 use typst::foundations::{Bytes, Datetime, Duration as TypstDuration};
@@ -135,11 +133,6 @@ pub struct Snippets {
     selections: Mutex<Selections>,
 }
 
-/// The app's global allocator: the system's, counting what is held once a worker arms it with a
-/// limit, so a snippet that allocates past it fails instead of exhausting the computer's memory.
-/// Until it is armed it only reads one atomic per allocation.
-pub struct Limited;
-
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Key {
     project: Option<[u8; 32]>,
@@ -189,78 +182,6 @@ struct Sheet<'a> {
 /* === Traits === */
 
 /* === Implementations === */
-
-static LIMIT: AtomicUsize = AtomicUsize::new(0);
-static HELD: AtomicIsize = AtomicIsize::new(0);
-
-impl Limited {
-    /// Starts counting, failing allocations once `limit` bytes are held.
-    pub fn arm(limit: usize) {
-        HELD.store(0, Ordering::SeqCst);
-        LIMIT.store(limit, Ordering::SeqCst);
-    }
-
-    /// Whether `size` more bytes fit, counting them if they do.
-    fn take(size: usize) -> bool {
-        let limit = LIMIT.load(Ordering::Relaxed);
-        if limit == 0 {
-            return true;
-        }
-        let held = HELD.fetch_add(size as isize, Ordering::Relaxed) + size as isize;
-        if held > limit as isize {
-            HELD.fetch_sub(size as isize, Ordering::Relaxed);
-            return false;
-        }
-        true
-    }
-
-    fn give(size: usize) {
-        if LIMIT.load(Ordering::Relaxed) != 0 {
-            HELD.fetch_sub(size as isize, Ordering::Relaxed);
-        }
-    }
-}
-
-// SAFETY: Every call is passed to the system allocator unchanged, or refused with a null pointer
-// before it reaches it, which `GlobalAlloc` allows. A global allocator can only be written unsafe.
-#[allow(unsafe_code)]
-unsafe impl GlobalAlloc for Limited {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if !Self::take(layout.size()) {
-            return std::ptr::null_mut();
-        }
-        // SAFETY: The caller's layout is passed on as given.
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        if !Self::take(layout.size()) {
-            return std::ptr::null_mut();
-        }
-        // SAFETY: The caller's layout is passed on as given.
-        unsafe { System.alloc_zeroed(layout) }
-    }
-
-    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
-        Self::give(layout.size());
-        // SAFETY: The pointer came from `System` with this layout.
-        unsafe { System.dealloc(pointer, layout) }
-    }
-
-    unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        if size > layout.size() && !Self::take(size - layout.size()) {
-            return std::ptr::null_mut();
-        }
-        // SAFETY: The pointer came from `System` with this layout.
-        let moved = unsafe { System.realloc(pointer, layout, size) };
-        if moved.is_null() {
-            Self::give(size.saturating_sub(layout.size()));
-        } else if size < layout.size() {
-            Self::give(layout.size() - size);
-        }
-        moved
-    }
-}
 
 impl Request {
     /// Typesets with the given overlay. The job borrows it for cheap frame-by-frame lookups.
@@ -344,12 +265,7 @@ impl Snippets {
     }
 
     fn run(&self, input: Vec<u8>, timeout: Duration) -> Result<Vec<u8>> {
-        let output = run_worker(&self.worker, input, timeout)?;
-        // The test harness prints its own banner before the child writes a zero byte.
-        if self.worker.get(1).is_some_and(|arg| arg.as_os_str() == "--exact") {
-            return Ok(output.splitn(2, |byte| *byte == 0).nth(1).unwrap_or_default().to_vec());
-        }
-        Ok(output)
+        Ok(kastalia_worker::run(&self.worker, input, timeout)?)
     }
 
     // Only the blocking path parses Typst. The UI uses the cached targets
@@ -461,61 +377,11 @@ impl World for Sheet<'_> {
 
 /* === Public Functions === */
 
-/// Runs a Typst worker with bounded wall time. PDF export shares this pipe and termination path.
-pub fn run_worker(worker: &[PathBuf], input: Vec<u8>, timeout: Duration) -> Result<Vec<u8>> {
-    if timeout.is_zero() {
-        return Err(Error::Timeout);
-    }
-    let deadline = Instant::now() + timeout;
-    let failed = |error: std::io::Error| Error::Worker(error.to_string());
-    let (program, args) = worker.split_first().ok_or_else(|| Error::Worker("no worker program".into()))?;
-    let mut command = Command::new(program);
-    if args.first().is_some_and(|arg| arg.as_os_str() == "--exact") {
-        command.env("KASTALIA_TYPST_CHILD", "1");
-    }
-    command.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-    hide_window(&mut command);
-    let mut child = command.spawn().map_err(failed)?;
-    let mut stdin = child.stdin.take().ok_or_else(|| Error::Worker("no worker input".into()))?;
-    let mut stdout = child.stdout.take().ok_or_else(|| Error::Worker("no worker output".into()))?;
-    let writer = std::thread::spawn(move || stdin.write_all(&input));
-    let reader = std::thread::spawn(move || {
-        let mut output = Vec::new();
-        stdout.read_to_end(&mut output).map(|_| output)
-    });
-    let status = loop {
-        if let Some(status) = child.try_wait().map_err(failed)? {
-            break status;
-        }
-        if Instant::now() > deadline {
-            child.kill().ok();
-            child.wait().ok();
-            return Err(Error::Timeout);
-        }
-        std::thread::sleep(Duration::from_millis(2));
-    };
-    writer.join().ok();
-    let output = reader.join().map_err(|_| Error::Worker("worker output thread".into()))?.map_err(failed)?;
-    if !status.success() {
-        return Err(Error::Stopped);
-    }
-    Ok(output)
-}
-
-/// Runs the worker: arms the memory limit, reads one request from standard input and answers on
-/// standard output. Call it from `main` when the arguments hold `WORKER_FLAG`, before anything else.
+/// Runs the worker: arms the memory limit and answers one request. Call it from `main` when the
+/// arguments hold `WORKER_FLAG`, before anything else.
 pub fn serve() -> std::process::ExitCode {
     Limited::arm(MEMORY_LIMIT);
-    let mut input = Vec::new();
-    if std::io::stdin().read_to_end(&mut input).is_err() {
-        return std::process::ExitCode::FAILURE;
-    }
-    let Some(answer) = answer(input) else { return std::process::ExitCode::FAILURE };
-    let mut stdout = std::io::stdout().lock();
-    match stdout.write_all(&answer).and_then(|_| stdout.flush()) {
-        Ok(()) => std::process::ExitCode::SUCCESS,
-        Err(_) => std::process::ExitCode::FAILURE,
-    }
+    kastalia_worker::serve(answer)
 }
 
 /* === Private Functions === */
@@ -716,17 +582,6 @@ fn read_snippet(output: &[u8]) -> Result<Compilation<Snippet>> {
     }
 }
 
-/// Keeps a console window from flashing up on Windows while a worker runs.
-#[cfg(windows)]
-fn hide_window(command: &mut Command) {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    command.creation_flags(CREATE_NO_WINDOW);
-}
-
-#[cfg(not(windows))]
-fn hide_window(_: &mut Command) {}
-
 /* === Tests === */
 
 #[cfg(test)]
@@ -739,10 +594,7 @@ mod tests {
 
     #[test]
     fn child() {
-        if std::env::var_os("KASTALIA_TYPST_CHILD").is_some() {
-            std::io::stdout().write_all(&[0]).unwrap();
-            std::process::exit(if serve() == std::process::ExitCode::SUCCESS { 0 } else { 1 });
-        }
+        kastalia_worker::test_child(serve);
     }
 
     pub(super) fn worker() -> Snippets {
@@ -872,18 +724,6 @@ mod tests {
         let snippets = Snippets::with_worker(vec![PathBuf::from("/no/such/worker")]);
         assert!(matches!(snippets.get(&request("#box[x]")).as_ref(), Err(Error::Worker(_))));
         assert!(snippets.cached(&request("#box[x]")).is_some());
-    }
-
-    #[::core::prelude::v1::test]
-    fn the_allocator_refuses_past_its_limit_once_armed() {
-        // Counted Directly, Since the Test Binary Keeps the System Allocator.
-        assert!(Limited::take(usize::MAX / 4), "unarmed, nothing is counted");
-        Limited::arm(1000);
-        assert!(Limited::take(600));
-        assert!(!Limited::take(600));
-        Limited::give(600);
-        assert!(Limited::take(900));
-        LIMIT.store(0, Ordering::SeqCst);
     }
 
     #[test]

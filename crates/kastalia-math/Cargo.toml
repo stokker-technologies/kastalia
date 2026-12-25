@@ -29,6 +29,7 @@ publish.workspace = true
 # Local
 kastalia-bibliography = { workspace = true }
 kastalia-typst = { workspace = true }
+kastalia-worker = { workspace = true }
 
 # Git
 

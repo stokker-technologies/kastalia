@@ -31,7 +31,7 @@ use crate::app::Outliner;
 use crate::components::{h_stack, label, v_stack};
 use crate::theme::{mono_family, ui};
 use kastalia_domain::NodeId;
-use kastalia_domain::markup::{self, CalloutKind, LAYOUT_TRACKS, LayoutKind, fence};
+use kastalia_domain::markup::{self, BlockType, CalloutKind, LAYOUT_TRACKS, LayoutKind, fence};
 use kastalia_domain::task::Status;
 use kastalia_domain::template::Template;
 use kastalia_runtime::journal;
@@ -798,7 +798,7 @@ impl Outliner {
         // A Block That Is Now a Drawing Opens for Drawing; Text Around the Slash Keeps It a Text Block.
         if command.action == Action::Drawing
             && let Some(block) = self.editing
-            && fence(&self.editor.read(cx).value()).is_some_and(|fence| fence.language == kastalia_ink::LANGUAGE)
+            && matches!(BlockType::of(&self.editor.read(cx).value()), BlockType::Drawing(_))
         {
             self.commit_text(window, cx);
             self.start_sketch(block, window, cx);

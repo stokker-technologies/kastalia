@@ -22,6 +22,7 @@ Kastalia is twenty-eight crates with dependencies pointing down the list, plus t
 | `kastalia-registry` | The graph list and graph folders: names, paths, the default graph, optional remotes with secrets in the system keychain, moving and trashing graphs, and the servers the organization's policy allows |
 | `kastalia-runtime` | The `Workspace`, which composes Harmos managed state with the store and the blob store |
 | `kastalia-diagram` | D2 diagrams for ```` ```d2 ```` blocks: drawn to themed SVG in a worker process, cached, and turned into images |
+| `kastalia-worker` | Running D2 and Typst in helper processes: one request and answer over pipes, the time limit, and the allocator that enforces a memory limit |
 | `kastalia-import` | Readers for other outliners' graphs, starting with Logseq DB graphs, and the neutral outline they read into |
 | `kastalia-transport` | Peer transport for graph sync over iroh |
 | `kastalia-engine` | The call-level `Graph` API over a workspace, the gRPC `GraphServer` and its host queue, and, with the `export` feature, exporting pages |
@@ -438,7 +439,7 @@ an unescaped `#` is refused there, so typesetting one always finishes. Formulas 
 Typst function calls go to `kastalia_math::snippet` instead, which typesets them in a worker, the
 app's own executable started with `--render-typst`, in a world with only the supplied project files and no packages, network
 or clock. A snippet has a 3-second deadline, and the worker arms the app's global allocator
-(`snippet::Limited`, which only reads one atomic per allocation until armed) so an allocation
+(`kastalia_worker::Limited`, which only reads one atomic per allocation until armed) so an allocation
 past 512 MB ends it. Its answer is a coloured image on the text's baseline, kept per project fingerprint, source, size,
 scale and ink; the GUI's `snippet` module asks for missing ones off the UI thread. The
 `Formulas` cache keys on source, size and scale, and the GUI's `Math` keeps the tinted image per
@@ -638,6 +639,9 @@ edit path is unchanged.
 | `syntax` | Syntax highlighting: the D2 grammar, fence language names, the highlight theme from the palette, and cached highlights for blocks at rest |
 | `fenced` | Fenced blocks: D2 diagrams and code, their Copy buttons and right-click menus, and the live diagram preview while a D2 block is edited |
 | `drawing` | Drawing blocks: painting strokes as paths, the drawing tools, pointer input, one edit per stroke, Copy, and the full-window whiteboard |
+| `reader` | What the PDF viewer and the EPUB reader share: the pane beside the outline, the toolbar and find row, the contents list, highlights and their menu, and the `ReaderView` trait each implements |
+| `pdf_view` | PDF pages in the reader: drawing at the zoom, scrolling, and selecting by glyph |
+| `epub_view` | Books in the reader: laying out a chapter as text blocks, and selecting by character |
 | `diagram` | Asking `kastalia-diagram` for diagrams off the UI thread and keeping their images at the window's scale |
 | `slash` | The slash-command palette: `/` opens a filtered list of commands under the edited block; `Commands::add` extends it for later contributions such as plugins, and `Commands::with_templates` adds the graph's templates as the palette opens |
 | `templates` | The Make Template dialog, the template badge on template blocks, and inserting a template at the edited block |

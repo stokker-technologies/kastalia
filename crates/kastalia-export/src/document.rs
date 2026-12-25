@@ -37,7 +37,7 @@ use typst::syntax::{LinkedNode, SyntaxKind, ast};
 use kastalia_domain::file_block::{self, InlineFile};
 use kastalia_domain::graph::FAVORITE;
 use kastalia_domain::highlight::BOOKKEEPING;
-use kastalia_domain::markup::{self, Embed, Inline, InlineKind, Layout, LayoutKind, PrefixKind, ReferenceKind, fence, prefix};
+use kastalia_domain::markup::{self, BlockType, DIAGRAM, Embed, Inline, InlineKind, Layout, LayoutKind, PrefixKind, ReferenceKind, prefix};
 use kastalia_domain::metadata::{self, DESCRIPTION};
 use kastalia_domain::task::{Task, Workflow};
 use kastalia_domain::{Graph, NodeId, Property, PropertyKind, layout};
@@ -49,9 +49,6 @@ const PREAMBLE: &str = "#import \"/kastalia.typ\": *\n";
 
 /// Page properties that are app bookkeeping, not content, so exports leave them out.
 const HIDDEN: [&str; 2] = [FAVORITE, kastalia_domain::namespace::PARENT];
-
-/// The language of fences that hold D2 diagrams.
-pub const DIAGRAM: &str = "d2";
 
 /* === Macros === */
 
@@ -431,11 +428,11 @@ pub fn diagram_sources_of(graph: &Graph, pages: &[NodeId]) -> Vec<String> {
 pub fn diagram_sources(graph: &Graph, page: NodeId) -> Vec<String> {
     fn walk(graph: &Graph, id: NodeId, out: &mut Vec<String>) {
         let Some(node) = graph.node(id) else { return };
-        if let Some(fence) = fence(&node.content).filter(|fence| fence.language == DIAGRAM)
-            && !fence.body.trim().is_empty()
-            && !out.iter().any(|source| source == fence.body)
+        if let BlockType::Diagram(source) = BlockType::of(&node.content)
+            && !source.trim().is_empty()
+            && !out.iter().any(|held| held == source)
         {
-            out.push(fence.body.to_owned());
+            out.push(source.to_owned());
         }
         for &child in &node.children {
             walk(graph, child, out);
@@ -454,7 +451,7 @@ pub fn diagram_sources(graph: &Graph, page: NodeId) -> Vec<String> {
 pub fn snippet_sources_of(graph: &Graph, pages: &[NodeId]) -> Vec<String> {
     fn walk(graph: &Graph, id: NodeId, out: &mut Vec<String>) {
         let Some(node) = graph.node(id) else { return };
-        if fence(&node.content).is_none() && markup::layout(&node.content).is_none() {
+        if BlockType::of(&node.content) == BlockType::Text {
             for inline in markup::parse(&node.content) {
                 if let Some(source) = snippet_source(&inline)
                     && !out.contains(&source)
@@ -561,8 +558,9 @@ fn block(writer: &mut Writer, id: NodeId, depth: usize, number: usize) {
     let empty = content.trim().is_empty();
     // An Empty Block Is a Spacer in the App; on Paper the Paragraph Spacing Already Separates Blocks.
     if !empty || !files.is_empty() {
-        let fenced = fence(&content);
-        let heading = prefix(&content).filter(|_| fenced.is_none()).and_then(|prefix| match prefix.kind {
+        let kind = BlockType::of(&content);
+        let fenced = kind.is_fence();
+        let heading = prefix(&content).filter(|_| !fenced).and_then(|prefix| match prefix.kind {
             PrefixKind::Heading(level) => Some(level),
             PrefixKind::Numbered => None,
         });
@@ -576,17 +574,19 @@ fn block(writer: &mut Writer, id: NodeId, depth: usize, number: usize) {
         }
         let task = Task::of_in(node, writer.workflow);
         // Code, a Figure or a File Has No Text for the Mark to Sit Before, So Its Task Line Goes Above It.
-        if let Some(task) = task.as_ref().filter(|_| empty || fenced.is_some()) {
+        if let Some(task) = task.as_ref().filter(|_| empty || fenced) {
             let _ = writeln!(out.source, "{}]\n", task_line(task));
         }
         if !empty {
-            match fenced {
-                Some(fence) if fence.language == kastalia_ink::LANGUAGE => drawing(fence.body, align, out),
-                Some(fence) => match diagrams.get(fence.body).filter(|_| fence.language == DIAGRAM) {
-                    Some(diagram) => self::diagram(diagram, fence.body, align, out),
-                    None => out.source.push_str(&code(fence.language, fence.body)),
+            match kind {
+                BlockType::Drawing(body) => drawing(body, align, out),
+                BlockType::Diagram(source) => match diagrams.get(source) {
+                    Some(diagram) => self::diagram(diagram, source, align, out),
+                    None => out.source.push_str(&code(DIAGRAM, source)),
                 },
-                None => {
+                BlockType::Query(body) => out.source.push_str(&code(kastalia_domain::query::LANGUAGE, body)),
+                BlockType::Code(fence) => out.source.push_str(&code(fence.language, fence.body)),
+                BlockType::Embed(_) | BlockType::Layout(_) | BlockType::Text => {
                     // A Callout Prints as the Helper Call It Is Written As, Around Its Body Written as Text.
                     let callout = markup::callout(&content);
                     if let Some(callout) = &callout {

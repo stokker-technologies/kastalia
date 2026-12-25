@@ -43,12 +43,12 @@ kastalia-crypto = { workspace = true }
 kastalia-domain = { workspace = true }
 kastalia-engine = { workspace = true, features = ["export"] }
 kastalia-import = { workspace = true }
-kastalia-math = { workspace = true }
 kastalia-mcp = { workspace = true }
 kastalia-registry = { workspace = true }
 kastalia-runtime = { workspace = true }
 kastalia-server = { workspace = true }
 kastalia-typst = { workspace = true }
+kastalia-worker = { workspace = true }
 
 # Logging
 tracing = { workspace = true }

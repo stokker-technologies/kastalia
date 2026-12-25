@@ -45,12 +45,9 @@ use crate::figure::{align_menu, figure_menu, justify};
 use crate::theme::{line_px, mono_family, text_px, ui, zoom};
 use kastalia_domain::NodeId;
 use kastalia_domain::edits::DeleteBlock;
-use kastalia_domain::markup::fence;
+use kastalia_domain::markup::{BlockType, DIAGRAM};
 
 /* === Constants === */
-
-/// The language tag that draws a fence as a D2 diagram.
-pub const D2: &str = "d2";
 
 /// How long typing must pause before the preview draws the diagram again.
 const PREVIEW_DELAY: Duration = Duration::from_millis(250);
@@ -113,17 +110,17 @@ impl DiagramBoard {
 }
 
 impl Fenced {
-    /// How `content` is drawn when it is a fenced raw block.
-    pub fn of(content: &str) -> Option<Self> {
-        let fence = fence(content)?;
-        Some(match fence.language {
-            D2 => Self::Diagram(fence.body.to_owned()),
-            kastalia_ink::LANGUAGE => Self::Drawing(fence.body.to_owned()),
-            kastalia_domain::query::LANGUAGE => Self::Query(fence.body.to_owned()),
-            language => Self::Code {
-                language: language.to_owned(),
+    /// What a block of type `kind` shows when it is a fence.
+    pub fn of(kind: BlockType) -> Option<Self> {
+        Some(match kind {
+            BlockType::Diagram(source) => Self::Diagram(source.to_owned()),
+            BlockType::Drawing(body) => Self::Drawing(body.to_owned()),
+            BlockType::Query(body) => Self::Query(body.to_owned()),
+            BlockType::Code(fence) => Self::Code {
+                language: fence.language.to_owned(),
                 body: fence.body.to_owned(),
             },
+            BlockType::Embed(_) | BlockType::Layout(_) | BlockType::Text => return None,
         })
     }
 }
@@ -165,24 +162,25 @@ impl Outliner {
         self.typed_len = value.len();
         self.mark_calls(cx);
         self.close_call_docs(cx);
-        let fenced = fence(&value);
-        let in_fence = fenced.is_some();
+        let kind = BlockType::of(&value);
+        let in_fence = kind.is_fence();
         self.follow_slash(&value, cursor.min(value.len()), in_fence);
         self.follow_completion(&value, cursor.min(value.len()), in_fence);
-        let Some(body) = fenced.filter(|fence| fence.language == D2).map(|fence| fence.body.to_owned()) else {
+        let BlockType::Diagram(source) = kind else {
             self.preview = None;
             self.preview_task = None;
             return;
         };
+        let source = source.to_owned();
         if self.preview.is_none() {
-            self.preview = Some(body);
+            self.preview = Some(source);
             cx.notify();
             return;
         }
         self.preview_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(PREVIEW_DELAY).await;
             this.update(cx, |this, cx| {
-                this.preview = Some(body);
+                this.preview = Some(source);
                 cx.notify();
             })
             .ok();
@@ -241,7 +239,7 @@ impl Outliner {
             State::Pending => (placeholder("Drawing the diagram…", cx).into_any_element(), None),
             // The Error Card Under the Block Says What Failed and How to Fix It.
             State::Failed(_) => {
-                (code_box(source.clone(), String::from(D2), self.highlights.styles(D2, &source), cx).into_any_element(), None)
+                (code_box(source.clone(), String::from(DIAGRAM), self.highlights.styles(DIAGRAM, &source), cx).into_any_element(), None)
             }
         };
         let (copied, expanded, menu_source, outliner) = (source.clone(), source.clone(), source.clone(), cx.entity().downgrade());
@@ -344,7 +342,10 @@ impl Outliner {
         self.workspace
             .read(|graph| {
                 let node = graph.node(board.block)?;
-                fence(&node.content).filter(|fence| fence.language == D2).map(|fence| fence.body.to_owned())
+                match BlockType::of(&node.content) {
+                    BlockType::Diagram(source) => Some(source.to_owned()),
+                    _ => None,
+                }
             })
             .unwrap_or_else(|| board.source.clone())
     }
@@ -612,14 +613,6 @@ fn placeholder(text: &'static str, cx: &App) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[::core::prelude::v1::test]
-    fn d2_fences_are_diagrams_and_others_are_code() {
-        assert!(matches!(Fenced::of("```d2\na -> b\n```"), Some(Fenced::Diagram(source)) if source == "a -> b"));
-        assert!(matches!(Fenced::of("```rust\nfn main() {}\n```"), Some(Fenced::Code { language, .. }) if language == "rust"));
-        assert!(matches!(Fenced::of("```drawing\nsize 720 240\n```"), Some(Fenced::Drawing(body)) if body == "size 720 240"));
-        assert!(Fenced::of("plain text").is_none());
-    }
 
     #[::core::prelude::v1::test]
     fn diagrams_in_full_screen_sharpen_in_steps_up_to_a_limit() {

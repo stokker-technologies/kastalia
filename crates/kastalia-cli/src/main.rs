@@ -23,7 +23,7 @@ use kastalia_cli::{dispatch, executable, report};
 
 /// The system allocator, counting what a Typst worker holds so a snippet cannot exhaust memory.
 #[global_allocator]
-static ALLOCATOR: kastalia_math::snippet::Limited = kastalia_math::snippet::Limited;
+static ALLOCATOR: kastalia_worker::Limited = kastalia_worker::Limited;
 
 /* === Private Functions === */
 

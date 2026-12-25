@@ -95,6 +95,12 @@ const ESCAPABLE: &[char] = &['\\', '*', '_', '`', '$', '#', '[', ']', '=', '+', 
 /// What opens an embed; `}}` closes it.
 const EMBED: &str = "{{embed ";
 
+/// The language of a fence that holds a D2 diagram.
+pub const DIAGRAM: &str = "d2";
+
+/// The language of a fence that holds a drawing; `kastalia-ink` writes it.
+const DRAWING: &str = "drawing";
+
 /// The length of a block id in its hyphenated form.
 const ID_LEN: usize = 36;
 
@@ -316,6 +322,30 @@ pub enum CalloutKind {
     Danger,
     Example,
     Question,
+}
+
+/// What a block is as a whole. The app and every export match on it, so a new type of block is
+/// named here and the compiler then asks each of them what to do with it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BlockType<'a> {
+    /// The D2 source of a diagram.
+    Diagram(&'a str),
+
+    /// The strokes of a drawing, as `kastalia-ink` writes them.
+    Drawing(&'a str),
+
+    /// A query, shown as its results.
+    Query(&'a str),
+
+    /// Any other fence, shown as code.
+    Code(Fence<'a>),
+
+    Embed(Embed),
+
+    Layout(Layout<'a>),
+
+    /// Inline markup: a paragraph, a heading, a numbered item or a callout.
+    Text,
 }
 
 /// What a block written as one `{{embed …}}` shows.
@@ -1201,6 +1231,28 @@ pub fn blob_refs(text: &str) -> impl Iterator<Item = &str> {
 /// Whether `text` is a blob's hash: lowercase hexadecimal SHA-256.
 pub(crate) fn is_hash(text: &str) -> bool {
     text.len() == HASH_LEN && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+impl<'a> BlockType<'a> {
+    pub fn of(text: &'a str) -> Self {
+        if let Some(fence) = fence(text) {
+            return match fence.language {
+                DIAGRAM => Self::Diagram(fence.body),
+                DRAWING => Self::Drawing(fence.body),
+                crate::query::LANGUAGE => Self::Query(fence.body),
+                _ => Self::Code(fence),
+            };
+        }
+        match embed(text) {
+            Some(embed) => Self::Embed(embed),
+            None => layout(text).map_or(Self::Text, Self::Layout),
+        }
+    }
+
+    /// Whether the block is written as a fence, whose body is not inline markup.
+    pub fn is_fence(&self) -> bool {
+        !matches!(self, Self::Embed(_) | Self::Layout(_) | Self::Text)
+    }
 }
 
 /// The fenced raw block `text` is written as, when it opens with three backticks on a line naming
@@ -2120,6 +2172,19 @@ mod tests {
     fn escaped_references_are_plain_text() {
         let text = "((0193b2c4-5d6e-7f80-9a1b-2c3d4e5f6a7b)) and [[page]]";
         assert!(parse(&escape(text)).iter().all(|inline| inline.kind == InlineKind::Plain));
+    }
+
+    #[test]
+    fn a_block_has_one_type() {
+        assert_eq!(BlockType::of("```d2\na -> b\n```"), BlockType::Diagram("a -> b"));
+        assert_eq!(BlockType::of("```drawing\nsize 720 240\n```"), BlockType::Drawing("size 720 240"));
+        assert_eq!(BlockType::of("```query\nlist\n```"), BlockType::Query("list"));
+        assert!(matches!(BlockType::of("```rust\nfn main() {}\n```"), BlockType::Code(fence) if fence.language == "rust"));
+        assert_eq!(BlockType::of("#embed(\"Acme\")"), BlockType::Embed(Embed::Page("Acme".into())));
+        assert!(matches!(BlockType::of("#columns(2)"), BlockType::Layout(layout) if layout.tracks == 2));
+        for text in ["", "plain", "= Heading", "#note[Read this]", "see #embed(\"Acme\")"] {
+            assert_eq!(BlockType::of(text), BlockType::Text, "{text}");
+        }
     }
 
     #[test]

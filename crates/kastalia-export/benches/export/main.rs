@@ -33,7 +33,7 @@ use kastalia_export::{Diagrams, Exporter, Prepared, Standard, Template, document
 criterion_group!(benches, export);
 
 #[global_allocator]
-static ALLOCATOR: kastalia_math::snippet::Limited = kastalia_math::snippet::Limited;
+static ALLOCATOR: kastalia_worker::Limited = kastalia_worker::Limited;
 
 /* === Main === */
 

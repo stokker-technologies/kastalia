@@ -86,6 +86,7 @@ mod preview;
 mod problem;
 mod publish;
 mod query;
+mod reader;
 mod registry;
 mod reminders;
 mod rename;
@@ -202,7 +203,7 @@ pub(crate) fn open(path: PathBuf, remotes: Option<&[kastalia_registry::Remote]>)
 
 /// The system allocator, counting what a Typst worker holds so a snippet cannot exhaust memory.
 #[global_allocator]
-static ALLOCATOR: kastalia_math::snippet::Limited = kastalia_math::snippet::Limited;
+static ALLOCATOR: kastalia_worker::Limited = kastalia_worker::Limited;
 
 fn main() -> ExitCode {
     // The App's Own Executable Is Its Diagram and Typst Worker, So D2 and Typst Ship Inside the One Binary.
