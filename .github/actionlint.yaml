@@ -1,0 +1,4 @@
+self-hosted-runner:
+  # GitHub Hosts This Image; the Pinned actionlint Does Not Know It Yet.
+  labels:
+  - ubuntu-26.04

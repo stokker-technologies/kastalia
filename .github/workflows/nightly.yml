@@ -18,7 +18,7 @@ jobs:
     outputs:
       stale: ${{ steps.freshness.outputs.stale }}
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         ref: dev
     - id: freshness
@@ -46,7 +46,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         ref: dev
     - uses: ./.github/actions/setup
@@ -78,7 +78,7 @@ jobs:
       actions: read
       contents: read
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         ref: dev
         fetch-depth: 0
@@ -99,7 +99,7 @@ jobs:
       run: mise run bench ${REVISION:+-- --against "$REVISION"}
       env:
         REVISION: ${{ steps.baseline.outputs.revision }}
-    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       if: always()
       with:
         name: benchmarks-${{ matrix.platform }}
