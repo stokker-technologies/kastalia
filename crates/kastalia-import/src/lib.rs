@@ -22,7 +22,7 @@ pub mod transit;
 /* === Re-Exports === */
 
 pub use error::{Error, Result};
-pub use outline::{Outline, Report, apply};
+pub use outline::{Import, Outline, Report, apply};
 
 /* === Imports === */
 
@@ -53,21 +53,21 @@ use kastalia_runtime::Workspace;
 /// Imports the Logseq DB graph at `path`, its `db.sqlite` or its folder, into `workspace`.
 pub fn import_logseq(workspace: &mut Workspace, path: &Path) -> Result<Report> {
     let outline = logseq::database::read(path)?;
-    apply(workspace, logseq::ORIGIN, &outline)
+    apply(workspace, logseq::ORIGIN, outline)
 }
 
 /// Imports the Markdown folder at `path`, a Logseq file graph or an Obsidian vault, or one Markdown
 /// file, into `workspace`, with the files its blocks embed attached.
 pub fn import_markdown(workspace: &mut Workspace, path: &Path) -> Result<Report> {
     let outline = markdown::read(path)?;
-    apply(workspace, markdown::ORIGIN, &outline)
+    apply(workspace, markdown::ORIGIN, outline)
 }
 
 /// Imports the outline folder at `path`, laid out like a Markdown folder but with its block text in
 /// Kastalia's own markup, into `workspace`.
 pub fn import_outline(workspace: &mut Workspace, path: &Path) -> Result<Report> {
     let outline = markdown::read_as(path, markdown::Dialect::Kastalia)?;
-    apply(workspace, markdown::OUTLINE_ORIGIN, &outline)
+    apply(workspace, markdown::OUTLINE_ORIGIN, outline)
 }
 
 /* === Private Functions === */

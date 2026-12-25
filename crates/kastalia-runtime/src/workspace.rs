@@ -1268,7 +1268,9 @@ impl Workspace {
         self.add_stored(parent, rows)
     }
 
-    fn add_stored(&mut self, parent: NodeId, rows: Vec<File>) -> Result<Vec<NodeId>> {
+    /// Like [`Workspace::add_files`], for files whose bytes are in the store already, such as ones a
+    /// worker put there with [`store_path`].
+    pub fn add_stored(&mut self, parent: NodeId, rows: Vec<File>) -> Result<Vec<NodeId>> {
         let edit = self.read(|graph| kastalia_domain::file_block::insert(graph, parent, rows))?;
         let blocks = edit.blocks.iter().map(|new| new.block).collect();
         self.apply(edit)?;
