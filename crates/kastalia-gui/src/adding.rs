@@ -203,7 +203,6 @@ impl Outliner {
                         this.status = Some(format!("{label} was not added, because its block was deleted.").into());
                     }
                     Ok(files) => {
-                        files.iter().for_each(|file| this.forget_contents(&file.hash, cx));
                         if this.place_added(block, anchor.as_ref(), files, window, cx) {
                             this.inform(message);
                         }

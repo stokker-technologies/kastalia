@@ -155,18 +155,16 @@ deadline on slower CPUs.
 
 ### Building with Whisper
 
-Run `mise run build` as usual. The GUI's default `whisper` feature enables
-`kastalia-voice/whisper`. Local recognition adds no toolchain requirements.
+Run `mise run build` as usual. Local recognition adds no toolchain requirements.
 [Candle](https://docs.rs/crate/candle-transformers/0.11.1/features) uses CPU operations
 and Apple's Accelerate framework on macOS. Tokenization uses the Rust regex backend.
-No LLVM, libclang or GPU SDK is needed for Whisper. A GUI build with
-`--no-default-features` omits Whisper, local translation and media support.
+No LLVM, libclang or GPU SDK is needed for Whisper.
 
 To exercise the ignored transcription test, set `KASTALIA_WHISPER_MODEL` to an
 existing model directory containing the three files above, then run
 
 ```sh
-mise exec -- cargo test --release -p kastalia-voice --features whisper transcribes_fixture_wav -- --ignored
+mise exec -- cargo test --release -p kastalia-voice transcribes_fixture_wav -- --ignored
 ```
 
 The test sends a synthetic English WAV through the worker. Tests never download a model.
@@ -237,7 +235,7 @@ logging or UI startup. To run the ignored live test, set `KASTALIA_MARIAN_MODEL`
 existing English-to-German directory containing the five files above and run
 
 ```sh
-mise exec -- cargo test -p kastalia-voice --features translate-local --lib translates_german -- --ignored
+mise exec -- cargo test -p kastalia-voice --lib translates_german -- --ignored
 ```
 
 ## Reusing Audio

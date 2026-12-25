@@ -19,8 +19,8 @@ repository.workspace = true
 publish.workspace = true
 
 [package.metadata.cargo-machete]
-# Enabled Only for Its Features; See the macOS Target Dependencies.
-ignored = ["notify"]
+# Enabled Only for Their Features; See the Filesystem and macOS Target Dependencies.
+ignored = ["flate2", "notify"]
 
 # === Package Targets === #
 
@@ -54,8 +54,11 @@ serde_json = { workspace = true }
 # Configuration
 
 # Filesystem
+# Supply zip's Rust deflate backend even in standalone builds.
+flate2 = { workspace = true }
 trash = { workspace = true }
 tempfile = { workspace = true, default-features = true }
+zip = { workspace = true }
 
 # Parsing
 

@@ -7472,6 +7472,7 @@ name = "kastalia-runtime"
 version = "0.1.11"
 dependencies = [
  "criterion",
+ "flate2",
  "harmos-runtime",
  "kastalia-bibliography",
  "kastalia-blobs",
@@ -7487,6 +7488,7 @@ dependencies = [
  "time",
  "tokio",
  "trash",
+ "zip",
 ]
 
 [[package]]

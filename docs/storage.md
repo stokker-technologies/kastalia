@@ -12,7 +12,8 @@ Every page, block, property and reference is a row you can query with ordinary S
 
 - The app opens the database in **WAL mode** (`PRAGMA journal_mode = WAL`). Readers never block the
   writer, and a reader only ever sees whole committed transactions. Every app change, including undo
-  and redo, is one transaction.
+  and redo, is one transaction. The app writes on a thread of its own (`Workspace::save_in_background`),
+  so a row can follow the screen by a moment while the disk is busy.
 - Readers should open the file read-only, for example `sqlite3 -readonly graph.db` or
   `file:graph.db?mode=ro` as a URI. They should also set a busy timeout.
 - `PRAGMA application_id` is `0x53594C4C` ("SYLL").
@@ -229,6 +230,16 @@ existed, so it opens as version 1 and gains the stamp. A root stamped with a new
 another format is refused without being touched. A read-only reader checks the stamp but never
 writes it. The in-memory store declares `kastalia.blobs.memory`.
 
+### Backups
+
+`backups/` in a graph's folder holds copies of the database alone, made with `VACUUM INTO` and checked:
+`graph-<UTC time>.db` while the app runs and `before-update-<UTC time>.db` before an update.
+
+A `.kastalia-backup` file is a zip of the whole graph: `graph.db`, a copy of the database without its
+sync state and server keys, and `files/<hash>` for each blob a node uses, deleted ones included. The
+schema version in `graph.db` is the only version it has, so the [compatibility
+rules](#compatibility-rules) apply to it. Restoring checks the database and every blob's hash.
+
 ### `refs`
 
 References are derived from block text on every write, so they never disagree with `content`.
@@ -332,7 +343,7 @@ those two directories in place and reports them. A loose `notes.db` still uses t
 The marker and temporary holding directories stay out of the overlay and sync.
 Reconciliation refuses state belonging to another graph. This file stays outside
 the synced tree. SQLite snapshots include the committed
-rows. Local backups of the editable folder and blob store require separate copies. Server
+rows. A `.kastalia-backup` file adds the blob store; the editable folder requires a separate copy. Server
 backup archives include uploaded blobs alongside the relay database.
 
 The graph's `bibliography.yml` is an ordinary project attachment. Its keys and entries

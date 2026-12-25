@@ -18,11 +18,9 @@ mod positions;
 /* === Imports === */
 
 // Standard Library Imports
-use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::time::Duration;
 
 // Third Party Imports
@@ -66,7 +64,6 @@ type Probe = Result<Option<Duration>, Error>;
 pub(crate) struct MediaPlayer {
     loaded: Option<Loaded>,
     preview: Option<Preview>,
-    reveal: Rc<Cell<bool>>,
     positions: Positions,
     cues: HashMap<String, Duration>,
     speed: f32,
@@ -154,7 +151,6 @@ impl MediaPlayer {
         Self {
             loaded: None,
             preview: None,
-            reveal: Rc::default(),
             positions,
             cues: HashMap::new(),
             speed: settings.speed,
@@ -308,7 +304,6 @@ impl MediaPlayer {
             self.checkpoint(cx);
             self.cues.remove(&loaded.track.file.hash);
         }
-        self.reveal.set(false);
         self.loaded = None;
         self.timer = None;
         self.events = None;
@@ -573,7 +568,7 @@ impl Outliner {
     /// Return to the recording without opening its source editor or changing folds.
     fn show_recording(&mut self, block: NodeId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(page) = self.workspace.read(|g| g.page_of(block)) else { return };
-        self.media.read(cx).reveal.set(true);
+        self.stream.reveal(block);
         if self.workspace.read(|g| g.visible(page).iter().any(|(id, _)| *id == block)) {
             self.open(page, window, cx);
         } else {
@@ -589,9 +584,6 @@ impl Outliner {
             .id(("audio", key(block)))
             .test_support()
             .relative()
-            .when(self.media.read(cx).reveal.get() && self.media.read(cx).loaded.as_ref().is_some_and(|l| l.track.block == block), |row| {
-                row.child(crate::find::reveal_marker(self.media.read(cx).reveal.clone(), self.main_scroll.clone()))
-            })
             .my_2()
             .w_full()
             .max_w(ui(860.))

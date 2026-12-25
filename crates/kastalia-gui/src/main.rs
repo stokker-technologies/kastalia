@@ -61,11 +61,12 @@ mod graph_layout;
 mod graph_view;
 mod graphs;
 mod image_board;
+mod importing;
 mod keymap;
+mod later;
 mod layouts;
 mod lock;
 mod math;
-#[cfg_attr(not(feature = "media"), path = "media_disabled.rs")]
 mod media;
 mod menu;
 mod outline_options;
@@ -104,6 +105,7 @@ mod slash;
 mod snippet;
 mod sources;
 mod spelling;
+mod stream;
 mod sync_status;
 mod syntax;
 mod system;
@@ -189,6 +191,10 @@ pub(crate) fn open(path: PathBuf, remotes: Option<&[kastalia_registry::Remote]>)
         Workspace::open_with_project(&path, links.as_deref(), &user).map_err(|source| Error::Workspace { path: path.clone(), source })?;
     collect(&workspace);
     arrange(&mut workspace);
+    // The Window Never Waits for the Disk. GPUI's Test Scheduler Refuses Wakes From the Writer's Thread.
+    if !cfg!(test) {
+        workspace.save_in_background().map_err(|source| Error::Workspace { path: path.clone(), source })?;
+    }
     tracing::info!(path = %path.display(), "opened graph");
     Ok(workspace)
 }
@@ -202,11 +208,9 @@ fn main() -> ExitCode {
     if let Some(code) = kastalia_cli::worker() {
         return code;
     }
-    #[cfg(feature = "translate-local")]
     if std::env::args_os().nth(1).is_some_and(|argument| argument == kastalia_voice::marian::WORKER_FLAG) {
         return kastalia_voice::marian::serve();
     }
-    #[cfg(feature = "whisper")]
     if std::env::args_os().nth(1).is_some_and(|argument| argument == kastalia_voice::whisper::WORKER_FLAG) {
         return kastalia_voice::whisper::serve();
     }

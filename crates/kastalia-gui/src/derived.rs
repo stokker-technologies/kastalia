@@ -43,7 +43,7 @@ use kastalia_runtime::{QueryScope, Workspace};
 pub type Groups = Rc<Vec<(NodeId, Vec<NodeId>)>>;
 
 /// What a tag tags: pages, then blocks grouped by page.
-pub type Tagging = Rc<(Vec<NodeId>, Vec<(NodeId, Vec<NodeId>)>)>;
+pub type Tagging = Rc<(Vec<NodeId>, Groups)>;
 
 /* === Structs === */
 
@@ -138,7 +138,11 @@ impl Derived {
     /// What the tag page `page` tags: pages, then blocks grouped by page.
     pub fn tagging(&self, workspace: &Workspace, page: NodeId) -> Tagging {
         self.with(workspace, |cache| {
-            cache.tagging.entry(page).or_insert_with(|| Rc::new(workspace.read(|graph| workspace.index().tagging(graph, page)))).clone()
+            let find = || {
+                let (pages, blocks) = workspace.read(|graph| workspace.index().tagging(graph, page));
+                Rc::new((pages, Rc::new(blocks)))
+            };
+            cache.tagging.entry(page).or_insert_with(find).clone()
         })
     }
 
@@ -247,7 +251,10 @@ impl Derived {
                 listed.reverse();
             }
             let listed = Rc::new(listed);
-            cache.listed = Some((filter.clone(), order.clone(), listed.clone()));
+            // A Query Reads the Database, Which May Not Hold the Latest Edit Yet.
+            if filter.statement.is_none() || workspace.is_settled() {
+                cache.listed = Some((filter.clone(), order.clone(), listed.clone()));
+            }
             listed
         })
     }
@@ -264,7 +271,9 @@ impl Derived {
             self.listed(workspace, line, &Order::default()).iter().map(|&position| rows[position].id).collect()
         });
         let layout = Rc::new(workspace.read(|graph| GraphLayout::compute(graph, filter, narrowed.as_ref())));
-        self.with(workspace, |cache| cache.graph_layout = Some((filter.clone(), layout.clone())));
+        if line.statement.is_none() || workspace.is_settled() {
+            self.with(workspace, |cache| cache.graph_layout = Some((filter.clone(), layout.clone())));
+        }
         layout
     }
 

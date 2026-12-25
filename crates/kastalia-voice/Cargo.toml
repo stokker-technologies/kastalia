@@ -22,10 +22,6 @@ publish.workspace = true
 
 # === Features === #
 
-[features]
-translate-local = ["dep:candle-core", "dep:candle-nn", "dep:candle-transformers", "dep:prost", "dep:tokenizers"]
-whisper = ["dep:candle-core", "dep:candle-nn", "dep:candle-transformers", "dep:rustfft", "dep:tokenizers"]
-
 # === Dependencies === #
 
 [dependencies]
@@ -46,7 +42,7 @@ sha2 = { workspace = true }
 unicode-normalization = { workspace = true }
 
 # Serialization
-prost = { workspace = true, optional = true }
+prost = { workspace = true }
 serde = { workspace = true }
 
 # Configuration
@@ -58,11 +54,11 @@ tempfile = { workspace = true, default-features = true }
 # Parsing
 
 # Audio
-candle-core = { workspace = true, optional = true }
-candle-nn = { workspace = true, optional = true }
-candle-transformers = { workspace = true, optional = true }
-rustfft = { workspace = true, optional = true }
-tokenizers = { workspace = true, optional = true }
+candle-core = { workspace = true }
+candle-nn = { workspace = true }
+candle-transformers = { workspace = true }
+rustfft = { workspace = true }
+tokenizers = { workspace = true }
 
 # Concurrency
 
@@ -85,7 +81,7 @@ reqwest = { workspace = true, features = ["json"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Audio
-candle-transformers = { workspace = true, optional = true, features = ["accelerate"] }
+candle-transformers = { workspace = true, features = ["accelerate"] }
 
 # === Test Targets === #
 

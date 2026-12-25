@@ -20,13 +20,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 // Third Party Imports
 use prost::Message;
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 // Local Imports
 use crate::store::{self, encode_op};
 use crate::{Context, Envelope, Error, Result, Store, decode_op, ledger, sync};
 use kastalia_domain::merge::{ClockError, Delta, FUTURE_ALLOWANCE_MS, Hlc, Merge, Version};
-use kastalia_domain::{Graph, NodeId, Op, Stamp};
+use kastalia_domain::{Graph, Kind, Node, NodeId, Op, Stamp};
 
 /* === Constants === */
 
@@ -36,7 +36,7 @@ use kastalia_domain::{Graph, NodeId, Op, Stamp};
 
 /* === Structs === */
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Batch {
     pub originals: Vec<Envelope>,
     pub deferred: Vec<Envelope>,
@@ -52,7 +52,38 @@ pub struct Batch {
     pub(crate) single: Option<(NodeId, NodeId)>,
 }
 
+/// Everything one batch writes, copied out of the graph, so another thread can write it.
+pub struct Save {
+    batch: Batch,
+    rows: Rows,
+    counter: i64,
+    clock: i64,
+    hosting: bool,
+}
+
+/// What SQLite worked out while writing a [`Save`].
+pub struct Written {
+    stamps: BTreeMap<NodeId, Option<Stamp>>,
+    head: Option<i64>,
+}
+
+/// A node as its rows hold it.
+pub(crate) struct Row {
+    node: Node,
+    page: Option<NodeId>,
+    deleted: Option<NodeId>,
+    stamp: Stamp,
+}
+
 /* === Enums === */
+
+/// The graph rows a batch writes.
+enum Rows {
+    /// One scalar of a visible node, or its move within its page, with the times of both.
+    Single { node: NodeId, page: NodeId, op: Box<Op>, stamps: [Stamp; 2] },
+    /// Whole nodes; `None` for one the graph no longer holds.
+    Whole(BTreeMap<NodeId, Option<Row>>),
+}
 
 /* === Traits === */
 
@@ -296,22 +327,103 @@ impl Store {
         Ok(batch)
     }
 
+    /// Copies out what `batch` writes, as `graph` now holds it. Nothing is read from the database.
+    pub fn detach(&self, graph: &Graph, batch: Batch) -> Save {
+        let rows = match batch.single {
+            Some((node, page)) => {
+                let version = batch.delta.accepted[0];
+                let at = version.hlc.physical_ms();
+                Rows::Single {
+                    node,
+                    page,
+                    op: Box::new(self.merge.operation(version).expect("accepted local operation").clone()),
+                    stamps: [node, page].map(|id| Stamp { updated_at: at, ..self.stamps[&id] }),
+                }
+            }
+            None => Rows::Whole(rows(graph, &self.merge, &batch.ids)),
+        };
+        let own = batch.originals.iter().filter(|e| e.device == self.device).map(|e| e.counter);
+        Save {
+            rows,
+            counter: own.fold(self.counter, i64::max),
+            clock: self.merge.clock().packed(),
+            hosting: self.hosting,
+            batch,
+        }
+    }
+
+    /// Takes a save as done: the next edit counts on from it and sees its times, even while another
+    /// thread still writes it.
+    pub fn accept(&mut self, save: &Save) {
+        self.counter = save.counter;
+        match &save.rows {
+            Rows::Single { node, page, stamps, .. } => self.stamps.extend([*node, *page].into_iter().zip(*stamps)),
+            Rows::Whole(rows) => {
+                for (&id, row) in rows {
+                    let Some(row) = row else {
+                        self.stamps.remove(&id);
+                        continue;
+                    };
+                    // A Page Counts Its Blocks' Changes. The Write Reports the Time a Page Falls Back
+                    // to When Its Newest Block Leaves It.
+                    let known = self.stamps.get(&id).filter(|_| row.node.kind == Kind::Page).map_or(0, |known| known.updated_at);
+                    self.stamps.insert(
+                        id,
+                        Stamp {
+                            updated_at: row.stamp.updated_at.max(known),
+                            ..row.stamp
+                        },
+                    );
+                }
+                for row in rows.values().flatten() {
+                    if let Some(page) = row.page.and_then(|page| self.stamps.get_mut(&page)) {
+                        page.updated_at = page.updated_at.max(row.stamp.updated_at);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Takes in what writing the latest accepted save found.
+    pub fn settle(&mut self, written: Written) {
+        self.head = written.head.unwrap_or(self.head);
+        for (id, stamp) in written.stamps {
+            match stamp {
+                Some(stamp) => self.stamps.insert(id, stamp),
+                None => self.stamps.remove(&id),
+            };
+        }
+    }
+
+    /// Writes a save here and now, and accepts it once it is on disk.
+    pub fn write(&mut self, save: &Save) -> Result<()> {
+        let written = save.write(&mut self.connection)?;
+        self.accept(save);
+        self.settle(written);
+        Ok(())
+    }
+
     /// Retry with exactly the same prepared originals and delta after any SQLite failure.
     pub fn persist(&mut self, graph: &Graph, batch: &Batch) -> Result<()> {
-        let tx = self.connection.transaction()?;
-        let mut counter = self.counter;
+        let save = self.detach(graph, batch.clone());
+        self.write(&save)
+    }
+}
+
+impl Save {
+    /// Writes everything in one transaction. After a failure the same save can be written again.
+    pub fn write(&self, connection: &mut Connection) -> Result<Written> {
+        let batch = &self.batch;
+        // Another Connection to the Graph May Write a Sync Setting; This One Waits Its Turn.
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if batch.reset {
             tx.execute_batch("DELETE FROM ledger; DELETE FROM movements; DELETE FROM changes WHERE provisional=1;")?;
             tx.execute("UPDATE sync_links SET snapshot_cut=0 WHERE link=?1", [batch.link])?;
         }
-        for (i, e) in batch.originals.iter().enumerate() {
-            let local = if batch.local { self.merge.operation(batch.delta.accepted[i]) } else { None };
-            append(&tx, e, self.hosting, false, local)?;
+        for e in &batch.originals {
+            append(&tx, e, self.hosting, false, None)?;
             if !batch.local {
                 tx.execute("DELETE FROM deferred WHERE device=?1 AND counter=?2", params![e.device.to_string(), e.counter])?;
-            }
-            if e.device == self.device {
-                counter = counter.max(e.counter);
             }
         }
         for e in &batch.deferred {
@@ -327,29 +439,20 @@ impl Store {
             tx.execute("UPDATE sync_links SET cursor=?1 WHERE link=?2", [cursor, link])?;
         }
         ledger::save(&tx, &batch.delta)?;
-        let stamps = if let Some((node, page)) = batch.single {
-            let version = batch.delta.accepted[0];
-            let op = self.merge.operation(version).expect("accepted local operation");
-            write_single(&tx, node, page, op, version.hlc.physical_ms(), &self.stamps)?
-        } else {
-            write_nodes(&tx, graph, &self.merge, &batch.ids)?
+        let stamps = match &self.rows {
+            Rows::Single { node, page, op, stamps } => {
+                write_single(&tx, *node, *page, op, stamps[0].updated_at)?;
+                [(*node, Some(stamps[0])), (*page, Some(stamps[1]))].into()
+            }
+            Rows::Whole(rows) => write_rows(&tx, rows)?,
         };
         tx.execute(
             "UPDATE meta SET value=CASE key WHEN 'counter' THEN ?1 ELSE ?2 END WHERE key IN ('counter','hlc')",
-            params![counter.to_string(), self.merge.clock().packed().to_string()],
+            params![self.counter.to_string(), self.clock.to_string()],
         )?;
-        let head = if self.hosting && !batch.originals.is_empty() { sync::host_head(&tx)? } else { self.head };
+        let head = if self.hosting && !batch.originals.is_empty() { Some(sync::host_head(&tx)?) } else { None };
         tx.commit()?;
-        self.counter = counter;
-        self.head = head;
-        for (id, stamp) in stamps {
-            if let Some(stamp) = stamp {
-                self.stamps.insert(id, stamp);
-            } else {
-                self.stamps.remove(&id);
-            }
-        }
-        Ok(())
+        Ok(Written { stamps, head })
     }
 }
 
@@ -388,9 +491,7 @@ pub(crate) fn append(tx: &Transaction<'_>, e: &Envelope, host: bool, provisional
 
 /// One winning local register on a visible node whose page did not change.
 /// Its freshly issued clock dominates every contribution, including the page's previous maximum.
-fn write_single(
-    tx: &Transaction<'_>, node: NodeId, page: NodeId, op: &Op, at: i64, stamps: &std::collections::HashMap<NodeId, Stamp>,
-) -> Result<BTreeMap<NodeId, Option<Stamp>>> {
+fn write_single(tx: &Transaction<'_>, node: NodeId, page: NodeId, op: &Op, at: i64) -> Result<()> {
     let key = node.to_string();
     match op {
         Op::Text(t) => {
@@ -413,53 +514,69 @@ fn write_single(
     }
     tx.execute("UPDATE contributions SET updated_at=?2 WHERE node=?1 AND updated_at<>?2", params![key, at])?;
     tx.execute("UPDATE nodes SET updated_at=?3 WHERE id IN (?1,?2) AND updated_at<>?3", params![key, page.to_string(), at])?;
-    Ok([node, page].into_iter().map(|id| (id, Some(Stamp { updated_at: at, ..stamps[&id] }))).collect())
+    Ok(())
+}
+
+/// Copies out the rows of `ids`, `None` for a node `graph` no longer holds.
+pub(crate) fn rows(graph: &Graph, merge: &Merge, ids: &BTreeSet<NodeId>) -> BTreeMap<NodeId, Option<Row>> {
+    ids.iter()
+        .map(|&id| {
+            let row = graph.node(id).or_else(|| graph.tombstone(id)).map(|node| {
+                let (page, deleted) = merge.location(id);
+                Row {
+                    node: node.clone(),
+                    page,
+                    deleted,
+                    stamp: merge.stamp(id).unwrap_or_default(),
+                }
+            });
+            (id, row)
+        })
+        .collect()
 }
 
 /// Keep a separate indexed maximum so a cross-page move can lower the old page's time.
-pub(crate) fn write_nodes(
-    tx: &Transaction<'_>, graph: &Graph, merge: &Merge, ids: &BTreeSet<NodeId>,
-) -> Result<BTreeMap<NodeId, Option<Stamp>>> {
+pub(crate) fn write_rows(tx: &Transaction<'_>, rows: &BTreeMap<NodeId, Option<Row>>) -> Result<BTreeMap<NodeId, Option<Stamp>>> {
     let mut pages = BTreeSet::new();
     let mut stamps = BTreeMap::new();
-    for &id in ids {
+    for (&id, row) in rows {
         let key = id.to_string();
         let old: Option<String> =
             tx.prepare("SELECT page FROM contributions WHERE node=?1")?.query_row([&key], |r| r.get(0)).optional()?.flatten();
         if let Some(old) = old {
             pages.insert(store::parse_id(&old)?);
         }
-        let Some(node) = graph.node(id).or_else(|| graph.tombstone(id)) else {
+        let Some(row) = row else {
             tx.execute("DELETE FROM nodes WHERE id=?1", [key])?;
             stamps.insert(id, None);
             continue;
         };
-        let (page, deleted) = merge.location(id);
-        let stamp = merge.stamp(id).unwrap_or_default();
-        store::write(tx, page, id, node, deleted, stamp)?;
-        stamps.insert(id, Some(stamp));
-        pages.extend(page);
+        store::write(tx, row.page, id, &row.node, row.deleted, row.stamp)?;
+        stamps.insert(id, Some(row.stamp));
+        pages.extend(row.page);
         tx.prepare("INSERT OR REPLACE INTO contributions VALUES(?1,?2,?3)")?.execute(params![
             key,
-            page.map(|p| p.to_string()),
-            stamp.updated_at
+            row.page.map(|p| p.to_string()),
+            row.stamp.updated_at
         ])?;
     }
     for page in pages {
-        if !graph.node(page).or_else(|| graph.tombstone(page)).is_some_and(|node| node.kind == kastalia_domain::Kind::Page) {
-            continue;
-        }
         let key = page.to_string();
-        tx.prepare("UPDATE nodes SET updated_at=(SELECT MAX(updated_at) FROM contributions WHERE page=?1) WHERE id=?1")?.execute([&key])?;
-        stamps.insert(
-            page,
-            Some(tx.prepare("SELECT created_at,updated_at FROM nodes WHERE id=?1")?.query_row([key], |r| {
+        let updated = tx
+            .prepare(
+                "UPDATE nodes SET updated_at=(SELECT MAX(updated_at) FROM contributions WHERE page=?1)
+                WHERE id=?1 AND kind='page' RETURNING created_at,updated_at",
+            )?
+            .query_row([key], |r| {
                 Ok(Stamp {
                     created_at: r.get(0)?,
                     updated_at: r.get(1)?,
                 })
-            })?),
-        );
+            })
+            .optional()?;
+        if let Some(stamp) = updated {
+            stamps.insert(page, Some(stamp));
+        }
     }
     Ok(stamps)
 }

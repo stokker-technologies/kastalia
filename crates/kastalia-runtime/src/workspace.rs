@@ -25,6 +25,7 @@ use harmos_runtime::Response;
 use harmos_runtime::state::{Reversals, Transaction};
 use harmos_runtime::storage::StorageLayout;
 use harmos_runtime::storage::tools::LayoutStatus;
+use tokio::sync::watch;
 
 // Local Imports
 use crate::application::Runtime;
@@ -43,7 +44,7 @@ use kastalia_domain::{
     Query, RenamePage, SetProperty, Stamp, invert,
 };
 use kastalia_storage::query::{Results as QueryResults, Row as QueryRow};
-use kastalia_storage::{Batch, Cause, Context, Envelope, Store, store::now};
+use kastalia_storage::{Batch, Cause, Context, Envelope, Progress, Save, Store, Writer, store::now};
 
 /* === Constants === */
 
@@ -211,6 +212,15 @@ impl PluginSettings {
     }
 }
 
+/// The thread that writes an open graph, and the signal it gives after each try.
+struct Background {
+    writer: Writer,
+    tried: watch::Sender<()>,
+}
+
+/// Waits for the edits made so far to reach the disk, without holding the workspace.
+pub struct Settling(Option<(Progress, watch::Receiver<()>)>);
+
 pub struct Workspace {
     session: Arc<()>,
     executor: tokio::runtime::Runtime,
@@ -226,7 +236,10 @@ pub struct Workspace {
     pub(crate) source_keys: HashSet<String>,
     pub(crate) project_backoff: Arc<std::sync::Mutex<crate::project::Backoff>>,
     revision: u64,
-    pending: Option<Batch>,
+    /// The save a failed write left in memory.
+    pending: Option<Save>,
+    /// Writes saves off this thread; see [`Workspace::save_in_background`].
+    background: Option<Background>,
     history: History,
     // Undo of a later change hands the field back to the previous edit for successive undo.
     restored: BTreeMap<Field, (Version, Version)>,
@@ -265,6 +278,20 @@ impl History {
         [&self.personal, &self.external]
             .into_iter()
             .any(|stacks| stacks.undo.iter().chain(&stacks.redo).any(|step| step.change.guards.contains_key(field)))
+    }
+}
+
+impl Settling {
+    /// Returns once nothing is on its way to the disk, and whether everything arrived.
+    pub async fn wait(self) -> bool {
+        let Some((progress, mut tried)) = self.0 else { return true };
+        while !progress.is_settled() {
+            // The Writer Leaves Only After Its Last Save.
+            if tried.changed().await.is_err() {
+                break;
+            }
+        }
+        progress.problem().is_none()
     }
 }
 
@@ -360,6 +387,7 @@ impl Workspace {
             project_backoff: Arc::default(),
             revision: 0,
             pending: None,
+            background: None,
             history: History::default(),
             restored: BTreeMap::new(),
             conflicts: Vec::new(),
@@ -414,7 +442,7 @@ impl Workspace {
     }
 
     pub fn apply_as(&mut self, principal: &str, edit: impl Into<Edit>) -> Result<()> {
-        self.save_pending()?;
+        self.retry()?;
         let edit = edit.into();
         let owner = NodeId::project(self.store.graph_id());
         self.read(|graph| {
@@ -433,7 +461,7 @@ impl Workspace {
 
     /// Only the host supplies the package and local device. A principal string alone never authorizes a reserved patch.
     pub fn set_own_properties(&mut self, scope: plugin::Scope<'_>, changes: &[plugin::Entry], expected_revision: u64) -> Result<u64> {
-        self.save_pending()?;
+        self.retry()?;
         if expected_revision != self.revision {
             return Err(Error::StaleRevision);
         }
@@ -458,14 +486,14 @@ impl Workspace {
 
     /// Only the desktop settings editor writes preferences. The guest has read access only.
     pub fn set_plugin_setting(&mut self, key: &plugin::SettingKey, value: Option<String>) -> Result<()> {
-        self.save_pending()?;
+        self.retry()?;
         let patch = self.read(|graph| key.patch(graph, self.store.graph_id(), value))?;
         self.commit(LOCAL, "set_plugin_setting", &patch.ops, HistoryPolicy::Setting)
     }
 
     /// Makes the graph's pages public or private unless they say otherwise, as one undoable step.
     pub fn set_public_by_default(&mut self, public: bool) -> Result<()> {
-        self.save_pending()?;
+        self.retry()?;
         let patch = self.read(|graph| website::set_public_by_default(graph, self.store.graph_id(), public))?;
         self.commit(LOCAL, "set_public_by_default", &patch.ops, HistoryPolicy::Setting)
     }
@@ -496,7 +524,7 @@ impl Workspace {
             }
             self.forget_guards(dropped);
         }
-        self.save_pending()
+        self.save()
     }
 
     // An ownership alias exists solely to allow successive reversals of a field.
@@ -518,8 +546,10 @@ impl Workspace {
 
     /// Only the reconciler enters this path. A caller-supplied principal cannot grant access.
     pub(crate) fn apply_project(&mut self, ops: &[Op]) -> Result<()> {
-        self.save_pending()?;
-        self.commit(crate::project::PRINCIPAL, "typst", ops, HistoryPolicy::Skip)
+        self.retry()?;
+        self.commit(crate::project::PRINCIPAL, "typst", ops, HistoryPolicy::Skip)?;
+        // The Folder's Record of This Edit Is Written Next, So the Edit Must Be on Disk First.
+        self.save_pending()
     }
 
     fn local(
@@ -608,7 +638,7 @@ impl Workspace {
     }
 
     fn reverse(&mut self, principal: &str, cause: Cause) -> Result<bool> {
-        self.save_pending()?;
+        self.retry()?;
         self.conflicts.clear();
         let undo = cause == Cause::Undo;
         let history = self.history.stacks(principal);
@@ -640,7 +670,7 @@ impl Workspace {
             });
         }
         self.forget_guards(removed.change.guards.into_keys());
-        self.save_pending()?;
+        self.save()?;
         Ok(true)
     }
 
@@ -681,7 +711,7 @@ impl Workspace {
         };
         if !envelopes.is_empty() || !batch.originals.is_empty() {
             self.publish(batch, None)?;
-            self.save_pending()?;
+            self.save()?;
         }
         Ok(result)
     }
@@ -696,15 +726,21 @@ impl Workspace {
             // Attribution lives in the originals. An unscoped commit keeps Harmos from
             // retaining a second, unbounded personal undo list for these resolved edits.
             if let Err(error) = self.runtime.state.blocking_commit_owned(Response::new(edit)) {
+                self.save_pending()?;
                 self.store.reload_merge()?;
                 return Err(Error::history(error));
             }
             self.revision += 1;
         }
-        self.pending = Some(batch);
-        let batch = self.pending.as_ref().unwrap();
-        let index = &mut self.index;
-        self.runtime.state.state().blocking_read(|graph| index.update(graph, batch.ids.iter().copied())).map_err(Error::history)?;
+        let (index, store) = (&mut self.index, &self.store);
+        let mut batch = Some(batch);
+        let mut detach = |graph: &Graph| {
+            let batch = batch.take().expect("the read runs once");
+            index.update(graph, batch.ids.iter().copied());
+            store.detach(graph, batch)
+        };
+        let save = self.runtime.state.state().blocking_read(&mut detach).map_err(Error::history)?.value;
+        self.pending = Some(save);
         Ok(())
     }
 
@@ -730,6 +766,8 @@ impl Workspace {
     /// The store, for sync state and the access list, which are not graph content. Every change to
     /// the graph goes through [`Workspace::apply`] or [`Workspace::apply_remote`].
     pub fn store_mut(&mut self) -> &mut Store {
+        // A Failed Save Stays in Memory and Is Reported by Its Own Path.
+        let _ = self.save_pending();
         &mut self.store
     }
 
@@ -787,27 +825,90 @@ impl Workspace {
         Ok(page)
     }
 
+    /// Writes edits on a thread of their own from now on, so an edit returns once it is in memory and
+    /// never waits for the disk. Whoever needs them on disk waits with [`Workspace::settling`], off
+    /// this thread, or with [`Workspace::save_pending`]. Reads of the database, such as queries, see
+    /// an edit once it is written. A graph in memory stays as it is.
+    pub fn save_in_background(&mut self) -> Result<()> {
+        self.save_pending()?;
+        let Some(path) = self.path.as_ref().filter(|_| self.background.is_none()) else { return Ok(()) };
+        let (tried, _) = watch::channel(());
+        let wake = tried.clone();
+        let writer = Writer::start(path, move || {
+            wake.send_replace(());
+        })?;
+        self.background = Some(Background { writer, tried });
+        Ok(())
+    }
+
+    /// Wakes after each try to write an edit in the background; `None` when edits are written at once.
+    pub fn saves(&self) -> Option<watch::Receiver<()>> {
+        self.background.as_ref().map(|background| background.tried.subscribe())
+    }
+
+    /// Takes in what the background writes found, such as when each page last changed.
+    pub fn collect_saved(&mut self) {
+        let written = self.background.as_ref().map(|background| background.writer.take_written()).unwrap_or_default();
+        for written in written {
+            self.store.settle(written);
+        }
+    }
+
+    /// Whether the last write went through. After a failed one (a full disk, a lost permission)
+    /// edits stay in memory and this is `false` until [`Workspace::save_pending`], a later edit, or
+    /// the background writer's own next try writes them.
+    pub fn is_saved(&self) -> bool {
+        self.pending.is_none() && self.save_problem().is_none()
+    }
+
+    /// Why the background writer's last try failed.
+    pub fn save_problem(&self) -> Option<String> {
+        self.background.as_ref()?.writer.progress().problem()
+    }
+
+    /// Whether no edit is on its way to the disk, so the database holds all it is going to.
+    pub fn is_settled(&self) -> bool {
+        self.background.as_ref().is_none_or(|background| background.writer.progress().is_settled())
+    }
+
+    /// Waits for the edits made so far to reach the disk, from another thread or task.
+    pub fn settling(&self) -> Settling {
+        Settling(self.background.as_ref().map(|background| (background.writer.progress().clone(), background.tried.subscribe())))
+    }
+
+    /// Blocks until every edit is in SQLite, trying a failed write again.
+    pub fn save_pending(&mut self) -> Result<()> {
+        if let Some(save) = &self.pending {
+            self.store.write(save)?;
+            self.pending = None;
+        }
+        if let Some(background) = &self.background {
+            background.writer.wait()?;
+        }
+        self.collect_saved();
+        Ok(())
+    }
+
+    /// Before an edit, writes what a failed write left. The background writer tries by itself.
+    fn retry(&mut self) -> Result<()> {
+        if self.background.is_some() { Ok(()) } else { self.save_pending() }
+    }
+
+    /// Writes the edit just published, or hands it to the background writer.
+    fn save(&mut self) -> Result<()> {
+        let Some(background) = &self.background else { return self.save_pending() };
+        if let Some(save) = self.pending.take() {
+            self.store.accept(&save);
+            background.writer.push(save);
+        }
+        Ok(())
+    }
+
     /// Stops the Harmos runtime after its pending work settles.
     ///
     /// Harmos keeps its cleanup after a failed stop, so a second stop resumes it. A graph closed
     /// right after it opens can finalize the storage worker before storage has closed ("storage
     /// cleanup is not ready"); the retry then completes the close.
-    /// Whether every edit shown is in SQLite. After a failed write (a full disk, a lost permission)
-    /// edits stay in memory and this is `false` until [`Workspace::save_pending`] or a later edit
-    /// writes them.
-    pub fn is_saved(&self) -> bool {
-        self.pending.is_none()
-    }
-
-    /// Writes the edits a failed write left in memory, without waiting for another edit.
-    pub fn save_pending(&mut self) -> Result<()> {
-        let Some(batch) = &self.pending else { return Ok(()) };
-        let store = &mut self.store;
-        self.runtime.state.state().blocking_read(|graph| store.persist(graph, batch)).map_err(Error::history)?.value?;
-        self.pending = None;
-        Ok(())
-    }
-
     pub fn close(self) -> Result<()> {
         let mut result = self.executor.block_on(self.runtime.stop());
         for _ in 1..STOP_ATTEMPTS {
@@ -1167,7 +1268,9 @@ impl Workspace {
         self.add_stored(parent, rows)
     }
 
-    fn add_stored(&mut self, parent: NodeId, rows: Vec<File>) -> Result<Vec<NodeId>> {
+    /// Like [`Workspace::add_files`], for files whose bytes are in the store already, such as ones a
+    /// worker put there with [`store_path`].
+    pub fn add_stored(&mut self, parent: NodeId, rows: Vec<File>) -> Result<Vec<NodeId>> {
         let edit = self.read(|graph| kastalia_domain::file_block::insert(graph, parent, rows))?;
         let blocks = edit.blocks.iter().map(|new| new.block).collect();
         self.apply(edit)?;

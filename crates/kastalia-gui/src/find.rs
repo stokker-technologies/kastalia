@@ -22,7 +22,7 @@
 /* === Imports === */
 
 // Standard Library Imports
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
@@ -84,8 +84,6 @@ pub struct FindBar {
     pub replacement: Entity<InputState>,
     pub options: Options,
     pub current: usize,
-    /// Set when the current match should be scrolled into view at the next paint.
-    pub reveal: Rc<Cell<bool>>,
     found: RefCell<Found>,
 }
 
@@ -113,7 +111,6 @@ impl FindBar {
             replacement: cx.new(|cx| InputState::new(window, cx).placeholder("Replace")),
             options: Options::default(),
             current: 0,
-            reveal: Rc::new(Cell::new(false)),
             found: RefCell::new(Found::default()),
         }
     }
@@ -287,22 +284,11 @@ impl Outliner {
         }
     }
 
-    /// Unfolds the blocks above the current match and asks for it to be scrolled into view.
+    /// Unfolds the blocks above the current match and scrolls to it.
     fn show_current(&mut self, cx: &mut Context<Self>) {
-        let Some(found) = self.find_matches(cx).get(self.find.current).cloned() else { return };
-        let folded = self.workspace.read(|graph| {
-            let mut current = graph.node(found.block).and_then(|node| node.parent);
-            let mut any = false;
-            while let Some(node) = current.and_then(|id| graph.node(id)) {
-                any |= node.collapsed;
-                current = node.parent;
-            }
-            any
-        });
-        if folded {
+        if let Some(found) = self.find_matches(cx).get(self.find.current).cloned() {
             self.reveal(found.block, cx);
         }
-        self.find.reveal.set(true);
     }
 
     /// The blocks the bar searches, in page order: the shown page's, or the shown journal days'.
@@ -343,11 +329,6 @@ impl Outliner {
             .get(&block)
             .map(|marks| marks.iter().map(|(index, range)| (range.clone(), highlight(&self.palette, *index == current))).collect())
             .unwrap_or_default()
-    }
-
-    /// Whether `block` holds the current match and still has to be scrolled to.
-    pub(crate) fn find_reveals(&self, block: NodeId, cx: &App) -> bool {
-        self.find.open && self.find.reveal.get() && self.find_matches(cx).get(self.find.current).is_some_and(|found| found.block == block)
     }
 
     fn refresh_found(&self, cx: &App) {
@@ -555,31 +536,6 @@ pub fn replace_all(content: &str, regex: &Regex, replacement: &str, expand: bool
 /// The background of a match: the current one stronger than the others.
 pub fn highlight(palette: &Palette, current: bool) -> Hsla {
     if current { palette.accent.opacity(0.45) } else { palette.bronze.opacity(0.25) }
-}
-
-/// An empty layer over the current match's block that, once laid out, scrolls the main column so
-/// the block sits in its upper third when it lies outside the visible part.
-pub fn reveal_marker(flag: Rc<Cell<bool>>, scroll: ScrollHandle) -> impl IntoElement {
-    canvas(
-        move |bounds, window, _| {
-            if !flag.replace(false) {
-                return;
-            }
-            let view = scroll.bounds();
-            let visible = bounds.top() >= view.top() && bounds.bottom() <= view.bottom();
-            if visible || view.size.height <= px(0.) {
-                return;
-            }
-            let offset = scroll.offset();
-            let target = view.top() + view.size.height / 3.;
-            let y = (offset.y + (target - bounds.top())).min(px(0.)).max(-scroll.max_offset().y);
-            scroll.set_offset(point(offset.x, y));
-            window.refresh();
-        },
-        |_, _, _, _| {},
-    )
-    .absolute()
-    .inset_0()
 }
 
 /* === Private Functions === */

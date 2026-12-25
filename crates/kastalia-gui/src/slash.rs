@@ -667,7 +667,6 @@ impl Outliner {
         let (text, caret) = match command.action {
             Action::Wrap { before, after } => (format!("{before}{after}"), before.len()),
             Action::Timestamp => {
-                #[cfg(feature = "media")]
                 if self.insert_timestamp(slash.start..end, window, cx) {
                     return true;
                 }

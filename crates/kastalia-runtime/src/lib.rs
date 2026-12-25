@@ -12,6 +12,7 @@
 /* === Modules === */
 
 pub mod application;
+pub mod archive;
 pub mod error;
 pub mod journal;
 pub mod project;
@@ -25,7 +26,7 @@ pub use kastalia_blobs::{BlobStore, Folder, Memory};
 pub use kastalia_storage::backup;
 pub use kastalia_storage::query::{Results as QueryResults, Row as QueryRow};
 pub use workspace::{
-    Applied, BLOB_TRASH_KEPT, LOCAL, QueryScope, SYNC, UPKEEP, Workspace, export_file, files_folder, mime, open_copy, run_query,
+    Applied, BLOB_TRASH_KEPT, LOCAL, QueryScope, SYNC, Settling, UPKEEP, Workspace, export_file, files_folder, mime, open_copy, run_query,
     store_bytes, store_path, store_path_unconfirmed,
 };
 

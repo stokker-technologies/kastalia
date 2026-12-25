@@ -84,6 +84,8 @@ pub struct Agents {
     /// Where each agent last edited, and when.
     presence: BTreeMap<String, (NodeId, Instant, i64)>,
     activity: VecDeque<Activity>,
+    /// Where the change log stood before the outside edits not yet recorded.
+    pub unread: Option<i64>,
 }
 
 /* === Enums === */

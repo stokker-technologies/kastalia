@@ -36,10 +36,11 @@ use gpui_kit::*;
 
 // Local Imports
 use crate::agents::Identity;
-use crate::app::{Caret, JOURNAL_DAYS, Outliner, Route, key};
+use crate::app::{Caret, Outliner, Route, key};
 use crate::components::{
     BlockRow, Card, Disclosure, INDENT, TEXT_GAP, TEXT_OFFSET, ToolButton, crumb_separator, h_stack, icon, label, v_stack,
 };
+use crate::derived::Groups;
 use crate::dragdrop::{DraggedBlocks, drop_line};
 use crate::fenced::Fenced;
 use crate::files::Holder;
@@ -48,6 +49,7 @@ use crate::page_list::tag_pill;
 use crate::page_menu::plural;
 use crate::page_settings::{Field, Section};
 use crate::problem::Problem;
+use crate::stream::Listing;
 use crate::text::{self, Body, Hit, Rendered, Segment};
 use crate::theme::{LINE_HEIGHT, TEXT_SIZE, line_px, sans_family, serif_family, text_px, ui, zoom};
 use kastalia_domain::NodeId;
@@ -98,11 +100,9 @@ impl RenderOnce for Word {
 }
 
 impl Outliner {
-    pub(crate) fn render_main(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_main(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body: AnyElement = match self.route {
-            Route::Journals => self.render_journals(cx).into_any_element(),
-            Route::Page(page) => self.render_page(page, cx).into_any_element(),
-            Route::Block(block) => self.render_zoom(block, cx).into_any_element(),
+            Route::Journals | Route::Page(_) | Route::Block(_) => self.render_stream(window, cx).into_any_element(),
             Route::Pages => self.render_all_pages(cx).into_any_element(),
             Route::Tags => self.render_tags(cx).into_any_element(),
             Route::Properties => self.render_properties(cx).into_any_element(),
@@ -126,7 +126,9 @@ impl Outliner {
                 Some(reader) => main.child(div().flex_1().min_h_0().child(reader)),
                 // Graph View Fills the Column and Pans Instead of Scrolling.
                 None if self.route == Route::Graph => main.child(div().flex_1().min_h_0().child(body)),
-                None => main.child(div().id("main").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.main_scroll).child(body)),
+                // The Outline Scrolls Itself, Drawing Only What Is in View.
+                None if matches!(self.route, Route::Journals | Route::Page(_) | Route::Block(_)) => main.child(body),
+                None => main.child(div().id("main").flex_1().min_h_0().overflow_y_scroll().child(body)),
             })
             .children(self.compact_player(cx))
     }
@@ -233,7 +235,8 @@ impl Outliner {
     }
 
     /// One page in the main column.
-    pub(crate) fn render_page(&self, page: NodeId, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The top of a page: its title, description, tags and properties.
+    pub(crate) fn render_head(&self, page: NodeId, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
         let shown = self.workspace.read(|graph| {
             let node = graph.node(page)?;
@@ -254,11 +257,12 @@ impl Outliner {
             ))
         });
         let Some((title, description, tags, properties, aliases, journal)) = shown else {
-            return column(cx).child("This page no longer exists.");
+            return v_stack().child("This page no longer exists.");
         };
         let favorite = self.derived.favorites(&self.workspace).contains(&page);
         let is_tag = self.workspace.read(|graph| graph.node(page).is_some_and(kastalia_domain::tag::is_tag));
-        column(cx)
+        v_stack()
+            .w_full()
             .pt_10()
             .child(
                 // The Buttons Go Under a Title That Leaves Them No Room, Even in the Page's Margin.
@@ -380,10 +384,6 @@ impl Outliner {
                 page_column.child(self.render_summary(page, &aliases, properties, cx))
             })
             .child(div().h_px().bg(palette.rule).mb_3())
-            .child(block_tree().child(self.render_outline(page, cx)))
-            .child(self.render_child_pages(page, cx))
-            // A Built-In Page Is in No Graph, So Nothing Can Reference It.
-            .when(!self.reader, |view| view.child(self.render_references(page, cx)))
     }
 
     /// The page's other names and first few attributes as quiet chips under its title; a click
@@ -484,7 +484,7 @@ impl Outliner {
     }
 
     /// The pages filed under `page`, as a tree, when there are any.
-    fn render_child_pages(&self, page: NodeId, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_child_pages(&self, page: NodeId, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
         let hierarchy = self.derived.hierarchy(&self.workspace);
         if hierarchy.children_of(page).is_empty() {
@@ -527,52 +527,50 @@ impl Outliner {
         )
     }
 
-    /// Today and earlier journal days, newest first, as one stream.
-    fn render_journals(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The title of a journal day, under a rule unless it is the first one shown.
+    pub(crate) fn render_day(&self, page: NodeId, first: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
-        let journals = self.derived.journals(&self.workspace);
-        let days: Vec<(NodeId, String)> = self
-            .workspace
-            .read(|graph| journals.iter().take(JOURNAL_DAYS).filter_map(|page| Some((*page, graph.node(*page)?.name.clone()))).collect());
-        column(cx).pt_10().children(days.into_iter().enumerate().map(|(index, (page, title))| {
-            v_stack()
-                .id(("journal", key(page)))
-                .when(index > 0, |day| day.mt_8().pt_8().border_t_1().border_color(palette.rule))
-                .child(
-                    div()
-                        .id("title")
-                        .pb_3()
-                        .font_family(serif_family())
-                        .text_size(ui(26.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .cursor_pointer()
-                        .hover(|title| title.text_color(palette.link))
-                        .child(title)
-                        .on_click(self.opener(page, cx))
-                        .context_menu(self.page_menu(page, cx)),
-                )
-                .child(block_tree().child(self.render_outline(page, cx)))
-        }))
+        let title = self.workspace.read(|graph| graph.node(page).map(|node| node.name.clone()).unwrap_or_default());
+        v_stack()
+            .id(("journal", key(page)))
+            .when(first, |day| day.pt_10())
+            .when(!first, |day| day.mt_8().pt_8().border_t_1().border_color(palette.rule))
+            .child(
+                div()
+                    .id("title")
+                    .pb_3()
+                    .font_family(serif_family())
+                    .text_size(ui(26.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .cursor_pointer()
+                    .hover(|title| title.text_color(palette.link))
+                    .child(title)
+                    .on_click(self.opener(page, cx))
+                    .context_menu(self.page_menu(page, cx)),
+            )
     }
 
     /// The blocks of `page`, or a prompt to add the first one.
     pub(crate) fn render_outline(&self, page: NodeId, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.palette;
         let visible = self.workspace.read(|graph| graph.visible(page));
-        if visible.is_empty() {
-            return v_stack().id(("outline", key(page))).child(
-                div()
-                    .id("add")
-                    .pl(px(TEXT_OFFSET))
-                    .text_size(text_px(cx))
-                    .line_height(line_px(cx))
-                    .text_color(palette.faint)
-                    .cursor_text()
-                    .child("Click to write")
-                    .on_click(cx.listener(move |this, _, window, cx| this.append_block(page, window, cx))),
-            );
+        let outline = v_stack().id(("outline", key(page)));
+        match visible.is_empty() {
+            true => outline.child(self.render_prompt(page, cx)),
+            false => outline.children(self.render_rows(visible, &[], cx)),
         }
-        v_stack().id(("outline", key(page))).children(self.render_rows(visible, &[], cx))
+    }
+
+    /// What a page without blocks shows: a click adds its first one.
+    pub(crate) fn render_prompt(&self, page: NodeId, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("add")
+            .pl(px(TEXT_OFFSET))
+            .text_size(text_px(cx))
+            .line_height(line_px(cx))
+            .text_color(self.palette.faint)
+            .cursor_text()
+            .child("Click to write")
+            .on_click(cx.listener(move |this, _, window, cx| this.append_block(page, window, cx)))
     }
 
     /// One block: its text, or the editor while it is being edited, in the block chrome.
@@ -665,13 +663,15 @@ impl Outliner {
             false => held,
         };
         let figures = self.render_figures(Holder::Text(id), host, &held, cx);
-        // Snippets the Block Was Missing Are Asked for Now, Off the UI Thread.
+        // What the Block Was Missing Is Asked for Now, Off the UI Thread.
         self.snippets.start(cx);
+        self.math.start(cx);
+        self.attachments.start(cx);
         // Find Matches Are Painted on the Rendered Text, and the Current One Is Scrolled To.
         let marks = self.find_marks(id, cx);
         let rendered = rendered.map(|rendered| rendered.map(|(body, scale, heading)| (body.mark(&marks), scale, heading)));
-        let reveals = self.find_reveals(id, cx);
-        let problems = self.block_problems(&rendered, cx);
+        let marker = hosts.is_empty().then(|| self.stream.marker(id)).flatten();
+        let problems = self.block_problems(id, &rendered, cx);
         let text = match rendered {
             Some(Ok((rendered, scale, heading))) => {
                 let text = self.render_text(id, rendered, scale, heading, cx).into_any_element();
@@ -832,7 +832,7 @@ impl Outliner {
             }))
             .on_drop(cx.listener(move |this, dragged: &DraggedBlocks, window, cx| this.drop_blocks(id, dragged, window, cx)))
             .when_some(flash, |row, (color, seq)| row.child(agent_flash(id, color, seq)))
-            .when(reveals, |row| row.child(crate::find::reveal_marker(self.find.reveal.clone(), self.main_scroll.clone())))
+            .children(marker)
             .child(
                 BlockRow::new(("block", key(id)), depth, body.into_any_element())
                     .spacer(spacer && !editing)
@@ -860,7 +860,7 @@ impl Outliner {
 
     /// What keeps a block at rest from showing as written, each shown as an error card under it.
     /// A block being edited shows none: its editor and preview say what is wrong as it is typed.
-    fn block_problems(&self, rendered: &Option<Result<(Body, f32, bool), AtRest>>, cx: &mut Context<Self>) -> Vec<Problem> {
+    fn block_problems(&self, id: NodeId, rendered: &Option<Result<(Body, f32, bool), AtRest>>, cx: &mut Context<Self>) -> Vec<Problem> {
         let mut problems = Vec::new();
         match rendered {
             Some(Ok((Body::Segments(segments), _, _))) => {
@@ -892,7 +892,8 @@ impl Outliner {
             Some(Err(AtRest::Fenced(Fenced::Code { language, .. }))) if language == file_block::LANGUAGE => {
                 problems.extend(self.file_problem(None, cx));
             }
-            Some(Err(AtRest::Fenced(Fenced::Drawing(body)))) => {
+            // An Open Drawing Was Read Already, and Its Text Changes With Every Stroke.
+            Some(Err(AtRest::Fenced(Fenced::Drawing(body)))) if self.sketch.as_ref().is_none_or(|sketch| sketch.block != id) => {
                 let inked = self.inks.get(body);
                 if !inked.unread.is_empty() {
                     problems.push(Problem::drawing(&inked.unread));
@@ -1068,7 +1069,6 @@ impl Outliner {
 
     /// One styled text run of a block, mapping clicks back to the source.
     pub(crate) fn render_run(&self, id: NodeId, rendered: Rendered, preview: bool, cx: &mut Context<Self>) -> Div {
-        #[cfg(feature = "media")]
         let edit_host = self.edit_host;
         let styled = text::element(&rendered);
         let layout = styled.layout().clone();
@@ -1081,7 +1081,6 @@ impl Outliner {
             .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
                 let hit = hover_layout.index_for_position(event.position).ok().map(|index| hover_rendered.hit(index));
                 let over = match hit {
-                    #[cfg(feature = "media")]
                     Some(Hit::Timestamp(..)) => true,
                     Some(Hit::Caret(_)) | None => false,
                     _ => !preview,
@@ -1113,7 +1112,6 @@ impl Outliner {
                         },
                     };
                     match hit {
-                        #[cfg(feature = "media")]
                         Hit::Timestamp(millis, target) => {
                             window.prevent_default();
                             this.edit_host = edit_host;
@@ -1145,88 +1143,74 @@ impl Outliner {
         formula.mb(px(below - (shown.height - shown.baseline))).child(image)
     }
 
-    /// Linked references, open by default and left out when there are none, and unlinked references,
-    /// computed only when opened.
-    fn render_references(&self, page: NodeId, cx: &mut Context<Self>) -> impl IntoElement {
-        let tagging = self.derived.tagging(&self.workspace, page);
-        let (tagged_pages, tagged_blocks) = (&tagging.0, &tagging.1);
-        let tagged_count = tagged_pages.len() + tagged_blocks.iter().map(|(_, blocks)| blocks.len()).sum::<usize>();
+    /// Whether the pages of `listing` are shown under its title.
+    pub(crate) fn listing_open(&self, listing: Listing) -> bool {
+        match listing {
+            Listing::Tagged => self.tagged_open,
+            Listing::Linked => self.linked_open,
+            Listing::Unlinked => self.unlinked_open,
+        }
+    }
+
+    /// The blocks in `listing` of `page`, by the page they are on. Unlinked references are found only
+    /// while they are shown.
+    pub(crate) fn groups_of(&self, page: NodeId, listing: Listing) -> Groups {
+        match listing {
+            Listing::Tagged => self.derived.tagging(&self.workspace, page).1.clone(),
+            Listing::Linked => self.derived.linked(&self.workspace, page),
+            Listing::Unlinked if self.unlinked_open => self.derived.unlinked(&self.workspace, page),
+            Listing::Unlinked => Groups::default(),
+        }
+    }
+
+    /// The title of `listing` with its count, which opens and closes it, and the pages a tag tags.
+    pub(crate) fn render_listing_title(&self, page: NodeId, listing: Listing, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
-        let linked = self.derived.linked(&self.workspace, page);
-        let linked_count: usize = linked.iter().map(|(_, blocks)| blocks.len()).sum();
-        let unlinked = self.unlinked_open.then(|| self.derived.unlinked(&self.workspace, page));
-        let unlinked_title = match &unlinked {
-            Some(groups) => plural(groups.iter().map(|(_, blocks)| blocks.len()).sum(), "Unlinked Reference"),
-            None => "Unlinked References".to_owned(),
-        };
-        v_stack()
-            .pt_12()
-            .pb_16()
-            .gap_6()
-            // What a Tag Tags Is Listed Apart From What Links to It.
-            .when(tagged_count > 0, |sections| {
+        let open = self.listing_open(listing);
+        let count: usize = self.groups_of(page, listing).iter().map(|(_, blocks)| blocks.len()).sum();
+        let title = |id: &'static str, title: String| Disclosure::new(id, open, title);
+        let toggle = cx.listener(move |this, _: &ClickEvent, _, cx| {
+            let open = match listing {
+                Listing::Tagged => &mut this.tagged_open,
+                Listing::Linked => &mut this.linked_open,
+                Listing::Unlinked => &mut this.unlinked_open,
+            };
+            *open = !*open;
+            cx.notify();
+        });
+        match listing {
+            Listing::Linked => v_stack().child(title("linked", plural(count, "Linked Reference")).on_click(toggle)),
+            Listing::Unlinked if open => v_stack().child(title("unlinked", plural(count, "Unlinked Reference")).on_click(toggle)),
+            Listing::Unlinked => v_stack().child(title("unlinked", "Unlinked References".to_owned()).on_click(toggle)),
+            Listing::Tagged => {
+                let tagging = self.derived.tagging(&self.workspace, page);
                 let pages = self.workspace.read(|graph| {
-                    tagged_pages.iter().filter_map(|id| graph.node(*id).map(|_| (*id, graph.display_title(*id)))).collect::<Vec<_>>()
+                    tagging.0.iter().filter_map(|id| graph.node(*id).map(|_| (*id, graph.display_title(*id)))).collect::<Vec<_>>()
                 });
-                sections.child(
-                    v_stack()
-                        .gap_3()
-                        .child(Disclosure::new("tagged", self.tagged_open, format!("{tagged_count} Tagged")).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.tagged_open = !this.tagged_open;
-                                cx.notify();
-                            },
-                        )))
-                        .when(self.tagged_open && !pages.is_empty(), |section| {
-                            section.child(h_stack().flex_wrap().gap_2().children(pages.into_iter().map(|(id, title)| {
-                                div()
-                                    .id(("tagged-page", key(id)))
-                                    .px_2()
-                                    .py_0p5()
-                                    .rounded(px(3.))
-                                    .border_1()
-                                    .border_color(palette.rule)
-                                    .cursor_pointer()
-                                    .hover(move |chip| chip.text_color(palette.link))
-                                    .child(title)
-                                    .on_click(self.opener(id, cx))
-                            })))
-                        })
-                        .when(self.tagged_open, |section| {
-                            section.children(tagged_blocks.iter().map(|(source, blocks)| self.render_group(*source, blocks, cx)))
-                        }),
+                v_stack().gap_3().child(title("tagged", format!("{} Tagged", tagging.0.len() + count)).on_click(toggle)).when(
+                    open && !pages.is_empty(),
+                    |section| {
+                        section.child(h_stack().flex_wrap().gap_2().children(pages.into_iter().map(|(id, title)| {
+                            div()
+                                .id(("tagged-page", key(id)))
+                                .px_2()
+                                .py_0p5()
+                                .rounded(px(3.))
+                                .border_1()
+                                .border_color(palette.rule)
+                                .cursor_pointer()
+                                .hover(move |chip| chip.text_color(palette.link))
+                                .child(title)
+                                .on_click(self.opener(id, cx))
+                        })))
+                    },
                 )
-            })
-            .when(linked_count > 0, |sections| {
-                sections.child(
-                    v_stack()
-                        .gap_3()
-                        .child(Disclosure::new("linked", self.linked_open, plural(linked_count, "Linked Reference")).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.linked_open = !this.linked_open;
-                                cx.notify();
-                            },
-                        )))
-                        .when(self.linked_open, |section| {
-                            section.children(linked.iter().map(|(source, blocks)| self.render_group(*source, blocks, cx)))
-                        }),
-                )
-            })
-            .child(
-                v_stack()
-                    .gap_3()
-                    .child(Disclosure::new("unlinked", self.unlinked_open, unlinked_title).on_click(cx.listener(|this, _, _, cx| {
-                        this.unlinked_open = !this.unlinked_open;
-                        cx.notify();
-                    })))
-                    .children(
-                        unlinked.iter().flat_map(|groups| groups.iter()).map(|(source, blocks)| self.render_group(*source, blocks, cx)),
-                    ),
-            )
+            }
+        }
     }
 
     /// The referencing blocks of one source page, each with its open children.
-    fn render_group(&self, source: NodeId, blocks: &[NodeId], cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_group(&self, source: NodeId, blocks: &[NodeId], cx: &mut Context<Self>) -> AnyElement {
         let (title, shown) = self.workspace.read(|graph| {
             let title = graph.display_title(source);
             let mut shown = Vec::new();
@@ -1338,12 +1322,16 @@ fn agent_tag(id: NodeId, identity: &Identity, seq: i64) -> impl IntoElement {
 
 /// The centred page column. Measure both the text and its padding in zoomed UI units.
 pub fn column(cx: &App) -> Div {
+    line(cx).pb_16()
+}
+
+/// Part of the centred column, as wide as all of it.
+pub(crate) fn line(cx: &App) -> Div {
     v_stack()
         .w_full()
         .when_some(cx.global::<crate::theme::ContentWidth>().0, |column, width| column.max_w(ui(f32::from(width) + 2. * COLUMN_PADDING)))
         .mx_auto()
         .px(ui(COLUMN_PADDING))
-        .pb_16()
 }
 
 /// Hang the whole tree in the main column's padding so all row-relative geometry moves with it.

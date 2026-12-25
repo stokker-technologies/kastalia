@@ -182,7 +182,6 @@ impl Models {
     }
 
     /// Pin the current generation across validation, child startup and inference.
-    #[cfg(any(feature = "whisper", feature = "translate-local", test))]
     pub(crate) fn acquire(&self, model: &LocalModel) -> Result<(fs::File, PathBuf)> {
         let file = lock_file(&self.directory.join(model.id))?;
         file.lock_shared().map_err(file_error)?;
@@ -226,9 +225,7 @@ impl Models {
         let _lock = lock(&root)?;
         let Some(path) = current(&root)? else { return Ok(()) };
         fs::remove_file(root.join("current")).map_err(file_error)?;
-        #[cfg(feature = "whisper")]
         crate::whisper::release(id, &path);
-        #[cfg(feature = "translate-local")]
         crate::marian::release(id, &path);
         match fs::remove_dir_all(path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -303,9 +300,7 @@ impl Models {
         pointer.persist(root.join("current")).map_err(|e| file_error(e.error))?;
         let path = part.keep();
         if let Some(previous) = previous {
-            #[cfg(feature = "whisper")]
             crate::whisper::release(model.id, &previous);
-            #[cfg(feature = "translate-local")]
             crate::marian::release(model.id, &previous);
             if let Err(error) = fs::remove_dir_all(&previous) {
                 tracing::warn!(%error, "could not remove previous local model");
@@ -340,7 +335,6 @@ fn lock(root: &Path) -> Result<fs::File> {
 }
 
 fn model(id: &str) -> Result<&'static LocalModel> {
-    #[cfg(feature = "translate-local")]
     if let Some(pair) = crate::TRANSLATION_PAIRS.iter().find(|pair| pair.model.id == id) {
         return Ok(&pair.model);
     }
@@ -387,7 +381,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "translate-local")]
     #[test]
     fn translation_download() {
         let dir = tempfile::tempdir().unwrap();

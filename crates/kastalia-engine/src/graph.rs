@@ -39,7 +39,7 @@ use kastalia_domain::{
     Patch, Query, SetCollapsed, SetProperty,
 };
 use kastalia_domain::{metadata, namespace, plugin, task};
-use kastalia_runtime::{QueryResults, QueryScope, Workspace, files_folder, journal};
+use kastalia_runtime::{QueryResults, QueryScope, Settling, Workspace, files_folder, journal};
 use kastalia_storage::{ChangeRecord, Store};
 
 /* === Constants === */
@@ -910,6 +910,11 @@ impl<'w> Graph<'w> {
     /// keep sync state through it. Fails for a read-only graph.
     pub fn workspace_mut(&mut self) -> Result<&mut Workspace> {
         Ok(self.writer()?.0)
+    }
+
+    /// Waits for the edits made so far to reach the disk; `None` for a graph that only reads.
+    pub(crate) fn settling(&self) -> Option<Settling> {
+        self.workspace().map(Workspace::settling)
     }
 
     // --- Internals ---

@@ -84,7 +84,6 @@ struct Piece {
     reference: Option<String>,
     url: Option<String>,
     block: Option<NodeId>,
-    #[cfg(feature = "media")]
     timestamp: Option<(u64, Option<NodeId>)>,
 
     /// Bytes of source before the displayed text starts, such as an opening backtick.
@@ -143,7 +142,6 @@ pub enum Hit {
     Reference(String),
     Block(NodeId),
     Url(String),
-    #[cfg(feature = "media")]
     Timestamp(u64, Option<NodeId>),
     Caret(usize),
 }
@@ -287,7 +285,6 @@ impl Rendered {
                 source: inline.source.clone(),
                 reference,
                 url,
-                #[cfg(feature = "media")]
                 timestamp: match &inline.kind {
                     InlineKind::Timestamp { millis, target } => Some((
                         *millis,
@@ -344,7 +341,6 @@ impl Rendered {
                     reference: piece.reference.clone(),
                     url: piece.url.clone(),
                     block: piece.block,
-                    #[cfg(feature = "media")]
                     timestamp: piece.timestamp,
                     lead: piece.lead + from - piece.display.start,
                 });
@@ -404,7 +400,6 @@ impl Rendered {
         let Some(piece) = self.pieces.iter().find(|piece| piece.display.contains(&display)).or(self.pieces.last()) else {
             return Hit::Caret(0);
         };
-        #[cfg(feature = "media")]
         if let Some((millis, target)) = piece.timestamp {
             return if piece.display.contains(&display) { Hit::Timestamp(millis, target) } else { Hit::Caret(piece.source.end) };
         }
@@ -653,14 +648,9 @@ mod tests {
         let rendered = Rendered::new(&source, &palette, &|_, _| None);
         assert_eq!(rendered.text, "12:34 and 0:42.500/1:02");
         assert_eq!(rendered.runs[0].color, palette.link);
-        #[cfg(feature = "media")]
-        {
-            assert_eq!(rendered.hit(12), Hit::Timestamp(42500, Some(NodeId(17))));
-            assert_eq!(rendered.hit(20), Hit::Timestamp(62000, None));
-            assert_eq!(rendered.hit(rendered.text.len()), Hit::Caret(source.len()));
-        }
-        #[cfg(not(feature = "media"))]
-        assert!(matches!(rendered.hit(12), Hit::Caret(_)));
+        assert_eq!(rendered.hit(12), Hit::Timestamp(42500, Some(NodeId(17))));
+        assert_eq!(rendered.hit(20), Hit::Timestamp(62000, None));
+        assert_eq!(rendered.hit(rendered.text.len()), Hit::Caret(source.len()));
         assert!(segments(&source, &palette, &Math::new(), &no_worker(), 1., &|_, _| None).is_none());
     }
 
@@ -775,6 +765,8 @@ mod tests {
         let snippets = no_worker();
         assert!(segments("no math here", &palette, &math, &snippets, 1., &|_, _| None).is_none());
         assert!(segments("broken $frac(1$ only", &palette, &math, &snippets, 1., &|_, _| None).is_none());
+        assert!(segments("so $a^2$ holds", &palette, &math, &snippets, 1., &|_, _| None).is_none(), "the source shows meanwhile");
+        math.settle();
         let segments = segments("so $a^2$ holds", &palette, &math, &snippets, 1., &|_, _| None).unwrap();
         assert_eq!(segments.len(), 5);
         assert!(matches!(&segments[4], Segment::LineEnd { caret: 14, blank: false, more: false }));
@@ -787,6 +779,8 @@ mod tests {
     #[::core::prelude::v1::test]
     fn display_math_drops_the_spaces_around_it() {
         let math = Math::new();
+        segments("so $ x^2 $ ends", &Palette::light(), &math, &no_worker(), 1., &|_, _| None);
+        math.settle();
         let segments = segments("so $ x^2 $ ends", &Palette::light(), &math, &no_worker(), 1., &|_, _| None).unwrap();
         let texts: Vec<_> = segments
             .iter()

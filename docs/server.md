@@ -1,8 +1,5 @@
 # Kastalia Server
 
-Status: Phase 1, accounts and sync. [server-deployment.md](server-deployment.md) holds the longer
-design; this page describes what `kastalia-server` does today and how to run it.
-
 `kastalia-server` hosts graphs for accounts. Desktop apps keep a full replica of each graph and
 sync through the server with the same sync service that powers Share From This Device
 ([sync.md](sync.md)), here over gRPC and gRPC-Web on one HTTP port, so it works behind proxies

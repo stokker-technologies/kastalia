@@ -37,8 +37,8 @@ use crate::diagram::{Diagrams, Shown};
 use crate::export::Format;
 use crate::math::Math;
 use crate::menu::{
-    About, AddServer, CheckForUpdates, ConnectToServer, DecreaseTextSize, ExportGraphMarkdown, ExportMarkdown, ExportPdf, ExportPdfA,
-    ExportWebsite, FocusSearch, GoBack, GoForward, GoGraph, GoJournals, GoPages, GoProperties, GoTags, GoTasks, ImportLogseq,
+    About, AddServer, BackUpGraph, CheckForUpdates, ConnectToServer, DecreaseTextSize, ExportGraphMarkdown, ExportMarkdown, ExportPdf,
+    ExportPdfA, ExportWebsite, FocusSearch, GoBack, GoForward, GoGraph, GoJournals, GoPages, GoProperties, GoTags, GoTasks, ImportLogseq,
     ImportMarkdown, IncreaseTextSize, ManageGraphs, Menus, NewGraph, NextTheme, OpenGraph, OpenSettings, PublishGraph, Quit, RenameGraph,
     ResetTextSize, RestoreBackup, ShowAgentEdits, ShowBackups, ShowOutline, ShowPagesPanel, ShowShortcuts, ThemeDark, ThemeLight,
     ThemeSystem, ToggleFullScreen, ToggleRightSidebar, ToggleWideMode,
@@ -211,10 +211,8 @@ pub struct Outliner {
     /// The pending save of the edited block's text, restarted by every change.
     autosave: Option<Task<()>>,
     /// Set once leaving was refused because edits could not be saved, so a second try goes ahead.
-    unsaved_warned: bool,
-    /// The loop that backs up the open graph, and the graph and revision it last checked.
-    pub(crate) backups: Option<Task<()>>,
-    pub(crate) backed_up: Option<(PathBuf, u64)>,
+    pub(crate) unsaved_warned: bool,
+    pub(crate) backups: crate::backups::Backups,
     pub(crate) editor: Entity<TextareaState>,
 
     /// The field a drawing's text boxes are typed in.
@@ -243,8 +241,8 @@ pub struct Outliner {
     pub(crate) find: crate::find::FindBar,
     /// The command palette, opened with Ctrl+Shift+P.
     pub(crate) palette_state: crate::palette::Palette,
-    /// The main column's scroll, which the find bar moves to its current match.
-    pub(crate) main_scroll: ScrollHandle,
+    /// What the main column shows of a page or the journals, and where it is scrolled to.
+    pub(crate) stream: crate::stream::Stream,
     /// The page whose title is being edited, and its field.
     pub(crate) renaming: Option<NodeId>,
     pub(crate) title_input: Entity<InputState>,
@@ -504,11 +502,8 @@ impl Outliner {
         }
         // Diagrams Are Cached on Disk Only When Settings Are, So Tests Leave No Files Behind.
         let config_dir_cache = config_dir.is_some();
-        #[cfg(feature = "media")]
         let media =
             cx.new(|cx| crate::media::MediaPlayer::new(settings.playback, config_dir_cache.then(|| data_dir.join("positions.json")), cx));
-        #[cfg(not(feature = "media"))]
-        let media = cx.new(|_| crate::media::MediaPlayer::default());
         let mut this = Self {
             workspace,
             graph_name,
@@ -561,8 +556,7 @@ impl Outliner {
             autosave: None,
             unsaved_warned: false,
             adding: Vec::new(),
-            backups: None,
-            backed_up: None,
+            backups: crate::backups::Backups::default(),
             editor,
             text_box,
             format_bar,
@@ -579,7 +573,7 @@ impl Outliner {
             search,
             find,
             palette_state,
-            main_scroll: ScrollHandle::new(),
+            stream: crate::stream::Stream::default(),
             link_preview: None,
             call_docs: None,
             spelling: crate::spelling::SpellState::default(),
@@ -1498,7 +1492,7 @@ impl Outliner {
     /// first attempt is refused with a warning; a second one goes ahead and drops them.
     pub(crate) fn ready_to_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.stop_typing(window, cx);
-        if !self.leave_adding() {
+        if !self.leave_adding() || !self.leave_backup() {
             cx.notify();
             return false;
         }
@@ -1597,6 +1591,9 @@ impl Outliner {
     /// Takes a backup of the open graph before tags are converted; false, with a problem shown, when
     /// it failed, so nothing is converted without one.
     fn backup_before_converting(&mut self) -> bool {
+        if self.workspace.save_pending().is_err() {
+            return false;
+        }
         if let Some(path) = self.workspace.path().map(Path::to_path_buf)
             && let Err(error) = crate::backups::take_now(&path)
         {
@@ -1651,6 +1648,10 @@ impl Outliner {
             self.edit_host = None;
         }
         self.editing = Some(block);
+        // The Keyboard Moves the View Along; a Press Is on a Block Already in Sight.
+        if window.last_input_was_keyboard() {
+            self.stream.reveal(block);
+        }
         self.editing_from.clone_from(&content);
         self.editing_start.clone_from(&content);
         self.present_here();
@@ -1837,56 +1838,6 @@ impl Outliner {
         if self.report(result).is_some() {
             self.navigate(Route::Journals, window, cx);
         }
-    }
-
-    /// Asks for a Logseq DB graph, its folder or `db.sqlite`, imports it and says what came over.
-    pub(crate) fn import_logseq(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_text(window, cx);
-        let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: true,
-            multiple: false,
-            prompt: Some("Import Logseq Graph".into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(mut paths))) = paths.await else { return };
-            let Some(path) = paths.pop() else { return };
-            this.update(cx, |this, cx| {
-                let result = kastalia_import::import_logseq(&mut this.workspace, &path);
-                match result {
-                    Ok(report) => this.inform(report.summary()),
-                    Err(error) => this.status = Some(format!("Import failed: {error}").into()),
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// Asks for a folder of Markdown files, a Logseq file graph or an Obsidian vault, or one Markdown
-    /// file, imports it and says what came over.
-    pub(crate) fn import_markdown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_text(window, cx);
-        let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: true,
-            multiple: false,
-            prompt: Some("Import Markdown".into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(mut paths))) = paths.await else { return };
-            let Some(path) = paths.pop() else { return };
-            this.update(cx, |this, cx| {
-                match kastalia_import::import_markdown(&mut this.workspace, &path) {
-                    Ok(report) => this.inform(report.summary()),
-                    Err(error) => this.status = Some(format!("Import failed: {error}").into()),
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
     }
 
     pub(crate) fn toggle_favorite(&mut self, page: NodeId, cx: &mut Context<Self>) {
@@ -2200,7 +2151,7 @@ impl Outliner {
         cx.notify();
     }
 
-    /// Unfolds every folded block above `block`, so it shows on its page, as one undoable edit each.
+    /// Unfolds every folded block above `block`, as one undoable edit each, and scrolls to it.
     pub(crate) fn reveal(&mut self, block: NodeId, cx: &mut Context<Self>) {
         let folded: Vec<NodeId> = self.workspace.read(|graph| {
             let mut out = Vec::new();
@@ -2218,6 +2169,7 @@ impl Outliner {
             let result = self.workspace.apply(SetCollapsed { block: ancestor, collapsed: false });
             self.report(result);
         }
+        self.stream.reveal(block);
         cx.notify();
     }
 
@@ -2290,7 +2242,7 @@ impl Render for Outliner {
             return self.render_lock(cx);
         }
         if self.reader {
-            return self.render_reader(cx);
+            return self.render_reader(window, cx);
         }
         // The Focus Is Settled Once This Frame Is Drawn, so a Pane Closed in an Earlier One No Longer Counts.
         let pane = self.pdf.view.is_some() || self.pdf.epub.is_some();
@@ -2312,7 +2264,6 @@ impl Render for Outliner {
         if self.has_text_box() {
             context.add("drawing_text");
         }
-        #[cfg(feature = "media")]
         let root = root.on_action(cx.listener(Self::on_insert_timestamp));
         root.relative()
             .flex()
@@ -2346,6 +2297,7 @@ impl Render for Outliner {
             .on_action(cx.listener(Self::on_attach))
             .on_action(cx.listener(|this, _: &ImportLogseq, window, cx| this.import_logseq(window, cx)))
             .on_action(cx.listener(|this, _: &ImportMarkdown, window, cx| this.import_markdown(window, cx)))
+            .on_action(cx.listener(|this, _: &BackUpGraph, window, cx| this.save_backup(window, cx)))
             .on_action(cx.listener(|this, _: &RestoreBackup, window, cx| this.restore_backup(window, cx)))
             .on_action(cx.listener(|this, _: &ShowBackups, _, cx| this.show_backups(cx)))
             .on_action(cx.listener(|this, _: &ExportPdf, window, cx| this.open_export(None, Format::Pdf, window, cx)))
@@ -2465,7 +2417,7 @@ impl Render for Outliner {
                     .flex_1()
                     .min_h_0()
                     .child(self.render_sidebar(cx))
-                    .child(self.render_main(cx))
+                    .child(self.render_main(window, cx))
                     .children(self.render_pdf_pane(window, cx))
                     .when(self.settings.right_sidebar, |row| row.child(self.render_right(cx))),
             )
@@ -4601,24 +4553,6 @@ pub(crate) mod tests {
         let bullet = window.within(row).find("bullet").bounds();
         let offset = gpui_kit::point(bullet.right() - bounds.left() + px(12.), bullet.center().y - bounds.top());
         window.click_at(row, offset, cx);
-    }
-
-    #[cfg(not(feature = "media"))]
-    #[gpui_kit::test]
-    fn timestamps_edit_like_plain_text_without_playback(cx: &mut TestAppContext) {
-        let (window, outliner) = open(cx);
-        let block = outliner.update(cx, |this, cx| {
-            let page = this.workspace.today().unwrap();
-            let block = this.workspace.read(|g| g.node(page).unwrap().children[0]);
-            this.workspace.apply(EditBlock { block, content: "#time(1:23)".into() }).unwrap();
-            cx.notify();
-            block
-        });
-        act(window, cx, |window, cx| click_timestamp(window, block, cx));
-        outliner.read_with(cx, |this, cx| {
-            assert_eq!(this.editing, Some(block));
-            assert_eq!(this.editor.read(cx).value().as_ref(), "#time(1:23)");
-        });
     }
 
     #[gpui_kit::test]
