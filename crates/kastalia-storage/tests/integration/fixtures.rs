@@ -30,7 +30,7 @@ use super::fixture_graph::{BORROWING, CODE, CONTENTS, DELETED, FILE, JOURNAL, LI
 use kastalia_domain::merge::{Field, Hlc};
 use kastalia_domain::{EditBlock, NodeId, Op, PropertyKind, SetText};
 use kastalia_storage::schema::{MINIMUM, VERSION};
-use kastalia_storage::{Cause, Context, Store};
+use kastalia_storage::{Cause, ChangeRecord, Context, Envelope, Store};
 
 /* === Constants === */
 
@@ -303,7 +303,7 @@ fn pre_log_birth_yields_to_an_offline_write_across_independent_upgrades() {
     let birth = Field::Birth(BORROWING);
     assert_ne!(a.merge().ledger()[&birth].device, b.merge().ledger()[&birth].device);
     // This predates the attachment and both upgrades, but postdates the original birth.
-    let offline = kastalia_storage::Envelope {
+    let offline = Envelope {
         device: NodeId::generate(),
         counter: 1,
         hlc: Hlc::pack(2000, 0).unwrap().packed(),
@@ -315,7 +315,7 @@ fn pre_log_birth_yields_to_an_offline_write_across_independent_upgrades() {
         op: kastalia_storage::store::encode_op(&Op::Text(SetText { node: BORROWING, text: "offline".into() })),
         server_seq: None,
     };
-    let receive = |store: &mut Store, rows: &[kastalia_storage::Envelope]| {
+    let receive = |store: &mut Store, rows: &[Envelope]| {
         let batch = store.prepare_remote(None, rows, kastalia_storage::store::now()).unwrap();
         let graph = store.merge().projection().graph;
         store.persist(&graph, &batch).unwrap();
@@ -419,8 +419,6 @@ fn snapshot_repairs_are_unique_and_stay_private_when_copied() {
     assert_ne!(id, private(&other));
     let (_copy, copied) = copy(&path);
     assert_eq!(id, private(&copied));
-    let mut host = Store::open(&copied).unwrap();
-    assert_eq!(host.start_hosting().unwrap(), 0);
 }
 
 #[test]
@@ -436,16 +434,20 @@ fn migration_keeps_snapshot_private_until_originals_replace_it() {
     assert_recorded(&client);
     assert!(client.unsent(1, 100).unwrap().is_empty());
     assert_eq!(client.cursor(1).unwrap(), 0);
-    let mut host = Store::open(&host_path).unwrap();
-    host.start_hosting().unwrap();
-    let originals = host.sequenced_after(None, 0, 1000).unwrap();
+    let host = Store::open(&host_path).unwrap();
+    let head = host.last_change().unwrap();
+    let numbered = |record: ChangeRecord| Envelope {
+        server_seq: Some(record.seq),
+        ..record.into()
+    };
+    let originals: Vec<_> = host.changes_since(0).unwrap().into_iter().map(numbered).collect();
     // Reset a partly received snapshot without exposing provisional rows or
     // forgetting the cut at which the server originals must replace them.
-    client.connected(1, "old", host.head(), "editor", "old").unwrap();
+    client.connected(1, "old", head, "editor", "old").unwrap();
     let partial = client.prepare_remote(Some(1), &originals[..1], kastalia_storage::store::now()).unwrap();
     client.persist(&client.merge().projection().graph, &partial).unwrap();
     assert_eq!(client.cursor(1).unwrap(), 1);
-    assert!(client.connected(1, "new", host.head(), "editor", "new").unwrap());
+    assert!(client.connected(1, "new", head, "editor", "new").unwrap());
     assert_eq!(client.cursor(1).unwrap(), 0);
     assert_eq!(client.unsent(1, 100).unwrap().len(), 1);
     let batch = client.prepare_remote(Some(1), &originals, kastalia_storage::store::now()).unwrap();
@@ -455,7 +457,7 @@ fn migration_keeps_snapshot_private_until_originals_replace_it() {
     let client = Store::open(&client_path).unwrap();
     assert_eq!(client.graph(), host.graph());
     assert_eq!(client.merge().ledger(), host.merge().ledger());
-    assert_eq!(client.cursor(1).unwrap(), host.head());
+    assert_eq!(client.cursor(1).unwrap(), head);
     assert!(client.unsent(1, 100).unwrap().is_empty());
 }
 
@@ -484,12 +486,9 @@ fn legacy_subtree_boundaries_and_receipts_survive_migration() {
         assert_eq!(&view.graph, store.graph());
         assert_eq!(view.deleted_with[&BORROWING], OWNERSHIP, "a hidden child is not independently deleted");
         assert_eq!(view.deleted_with[&DELETED], DELETED);
-        assert_eq!(store.sequenced_after((!store.is_hosting()).then_some(1), 0, 2).unwrap().len(), 2);
-        if host {
-            let head = store.start_hosting().unwrap();
-            assert_eq!(head, store.last_change().unwrap());
-            assert_eq!(head, store.start_hosting().unwrap());
-        } else {
+        assert_eq!(store.was_shared_here().unwrap(), host);
+        if !host {
+            assert_eq!(store.link_head(1).unwrap(), 2);
             assert_eq!(store.cursor(1).unwrap(), 2);
             assert_eq!(store.link_role(1).unwrap(), "editor");
             let links = store.reconcile_links(&[("other", "a"), ("example", "b")]).unwrap();
@@ -504,22 +503,6 @@ fn legacy_subtree_boundaries_and_receipts_survive_migration() {
         drop(store);
         assert_eq!(Store::open(&path).unwrap().graph(), &view.graph);
     }
-}
-
-#[test]
-fn restored_host_numbers_its_own_receipts_from_one() {
-    let (dir, path) = copy(&database(7).unwrap());
-    let mut host = Store::open(&path).unwrap();
-    let count = host.start_hosting().unwrap();
-    assert!(count > 0);
-    drop(host);
-
-    let target = dir.path().join("restored.db");
-    kastalia_storage::backup::restore_copy(&path, &target).unwrap();
-    let mut restored = Store::open(&target).unwrap();
-    assert!(!restored.is_hosting());
-    assert_eq!(restored.start_hosting().unwrap(), count);
-    assert_eq!(restored.sequenced_after(None, 0, 1).unwrap()[0].server_seq, Some(1));
 }
 
 #[test]

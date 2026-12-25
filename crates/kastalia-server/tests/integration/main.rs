@@ -701,10 +701,11 @@ async fn a_graph_shared_from_the_apps_server_syncs_through_a_tunnel_with_a_share
     let folder = library.path().join("Notes");
     let (database, id, page) = tokio::task::spawn_blocking(move || {
         let mut graph = Graph::create(&folder).unwrap();
-        graph.workspace_mut().unwrap().start_hosting().unwrap();
         let page = graph.create_page("Plans", &["from the host".into()]).unwrap();
         let made = (graph.path().unwrap().to_owned(), graph.id(), page);
         graph.close().unwrap();
+        let shared = "INSERT INTO sync_state(key,value) VALUES('role','host')";
+        rusqlite::Connection::open(&made.0).unwrap().execute(shared, []).unwrap();
         made
     })
     .await
@@ -729,7 +730,7 @@ async fn a_graph_shared_from_the_apps_server_syncs_through_a_tunnel_with_a_share
         let mut graph = Graph::open(path).unwrap();
         let workspace = graph.workspace_mut().unwrap();
         let link = state.install_here(workspace.store_mut()).unwrap();
-        workspace.stop_hosting().unwrap();
+        assert!(!workspace.store().was_shared_here().unwrap());
         // The List of Servers Says Nothing About This Link, Which Stays.
         workspace.store_mut().reconcile_links(&[]).unwrap();
         assert!(workspace.store().is_shared_here().unwrap());

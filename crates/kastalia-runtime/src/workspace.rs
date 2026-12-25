@@ -16,7 +16,7 @@
 /* === Imports === */
 
 // Standard Library Imports
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -692,15 +692,8 @@ impl Workspace {
     }
 
     pub fn apply_remote_at(&mut self, link: Option<i64>, envelopes: &[Envelope], wall_ms: i64) -> Result<Applied> {
-        self.apply_remote_with_missing(link, envelopes, wall_ms, &BTreeSet::new())
-    }
-
-    /// Validate any unavailable blobs against the writes admitted at this wall time.
-    pub fn apply_remote_with_missing(
-        &mut self, link: Option<i64>, envelopes: &[Envelope], wall_ms: i64, missing: &BTreeSet<String>,
-    ) -> Result<Applied> {
         self.save_pending()?;
-        let batch = self.store.prepare_with_missing(link, envelopes, wall_ms, missing)?;
+        let batch = self.store.prepare_remote(link, envelopes, wall_ms)?;
         let winners: std::collections::BTreeSet<_> = batch.delta.fields.values().flatten().collect();
         let applied = batch.delta.accepted.iter().filter(|v| winners.contains(v)).count();
         let result = Applied {
@@ -750,17 +743,6 @@ impl Workspace {
     pub fn acknowledge(&mut self, link: i64, acks: &[(NodeId, i64, i64)]) -> Result<()> {
         self.save_pending()?;
         Ok(self.store.acknowledge(link, acks)?)
-    }
-
-    /// Makes this graph's own log the sequencer for its peers; see [`Store::start_hosting`].
-    pub fn start_hosting(&mut self) -> Result<i64> {
-        self.save_pending()?;
-        Ok(self.store.start_hosting()?)
-    }
-
-    pub fn stop_hosting(&mut self) -> Result<()> {
-        self.save_pending()?;
-        Ok(self.store.stop_hosting()?)
     }
 
     /// The store, for sync state and the access list, which are not graph content. Every change to

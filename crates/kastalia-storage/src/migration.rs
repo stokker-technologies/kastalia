@@ -68,7 +68,6 @@ pub(crate) fn upgrade(tx: &Transaction<'_>) -> Result<()> {
     // The v7 migration has just created a single row for the legacy remote.
     let migrated = tx.query_row("SELECT link FROM sync_links", [], |r| r.get(0))?;
     let provisional = crate::sync::snapshot_cut(tx, migrated)? > 0;
-    let hosting: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sync_state WHERE key='role' AND value='host')", [], |r| r.get(0))?;
     for (v, op) in &all[logged..] {
         batch::append(
             tx,
@@ -84,7 +83,6 @@ pub(crate) fn upgrade(tx: &Transaction<'_>) -> Result<()> {
                 op: store::encode_op(op),
                 server_seq: None,
             },
-            hosting,
             provisional,
             Some(op),
         )?;

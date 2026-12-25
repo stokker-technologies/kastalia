@@ -7,9 +7,9 @@
  * ***
  */
 
-// The change log as sync sees it: operations with their ids, clocks and sequence numbers, the
-// host's sequencing, a replica's cursor and acknowledgements, and a light reader that serves the
-// sequenced log beside the writer without loading the graph. `docs/sync.md` is the model.
+// The change log as sync sees it: operations with their ids and clocks, each link's cursor and the
+// numbers its server gave them, and a light reader that finds what is still to send beside the
+// writer without loading the graph. `docs/sync.md` is the model.
 
 /* === Modules === */
 
@@ -41,8 +41,7 @@ pub const THIS_DEVICE: &str = "this-device";
 /// The columns [`envelope`] reads, in its order.
 const COLUMNS: &str = "c.device,c.counter,c.hlc,c.at,c.actor,c.cause,c.edit,c.batch,c.payload";
 const PENDING: &str = "FROM changes c WHERE c.provisional=0 AND NOT EXISTS
-    (SELECT 1 FROM sync_acks a WHERE a.link=?1 AND a.device=c.device AND a.counter=c.counter)
-    AND NOT EXISTS (SELECT 1 FROM sync_state WHERE key='role' AND value='host')";
+    (SELECT 1 FROM sync_acks a WHERE a.link=?1 AND a.device=c.device AND a.counter=c.counter)";
 const ELIGIBLE: &str = "AND NOT EXISTS (SELECT 1 FROM sync_refusals r WHERE r.link=?1
     AND r.device=c.device AND r.counter=c.counter AND (r.retry_at IS NULL OR r.retry_at>?2))";
 
@@ -64,8 +63,8 @@ pub struct Envelope {
     pub server_seq: Option<i64>,
 }
 
-/// A read-only view of a graph's change log beside its writer, for serving the sequenced log off
-/// the writer's thread. It never loads the graph.
+/// A read-only view of a graph's change log beside its writer, for reading what is still to
+/// send off the writer's thread. It never loads the graph.
 pub struct Log {
     connection: Connection,
     pending: BTreeMap<i64, Pending>,
@@ -94,13 +93,13 @@ impl From<ChangeRecord> for Envelope {
             edit: record.edit,
             batch: record.batch,
             op: record.op,
-            server_seq: record.server_seq,
+            server_seq: None,
         }
     }
 }
 
 impl Store {
-    /// Deferred writes always need their bytes. Only linked graphs and hosts also retain originals for relay.
+    /// Deferred writes always need their bytes. Only a graph that syncs, or is about to, also retains originals.
     pub fn retained_blobs(&self) -> Result<std::collections::HashSet<String>> {
         let mut stmt = self.connection.prepare(
             // Deferred envelopes have no op column. A File oneof starts with the protobuf
@@ -109,7 +108,7 @@ impl Store {
              (op='file' OR (op IN ('text','create') AND instr(payload,CAST('blob:' AS BLOB))>0))
              UNION ALL SELECT payload FROM deferred WHERE substr(payload,1,1)=x'4a' OR instr(payload,CAST('blob:' AS BLOB))>0",
         )?;
-        let mut rows = stmt.query([self.is_hosting() || self.has_links()?])?;
+        let mut rows = stmt.query([self.was_shared_here()? || self.has_links()?])?;
         let mut hashes = std::collections::HashSet::new();
         while let Some(row) = rows.next()? {
             let op = kastalia_protocol::decode(&row.get::<_, Vec<u8>>(0)?)?;
@@ -118,41 +117,10 @@ impl Store {
         Ok(hashes)
     }
 
-    /// Whether this store sequences its graph for peers.
-    pub fn is_hosting(&self) -> bool {
-        self.hosting
-    }
-
-    /// The head of this store's own receipt log.
-    pub fn head(&self) -> i64 {
-        self.head
-    }
-
-    /// Makes this store the graph's sequencer: every operation logged from now on gets the next
-    /// sequence number in the transaction that logs it, and the operations logged before are
-    /// sequenced now, in log order. Returns the head.
-    pub fn start_hosting(&mut self) -> Result<i64> {
-        let transaction = self.connection.transaction()?;
-        transaction.execute(
-            "INSERT INTO host_receipts(device,counter)
-            SELECT device,counter FROM changes c WHERE provisional=0 AND NOT EXISTS
-            (SELECT 1 FROM host_receipts h WHERE h.device=c.device AND h.counter=c.counter) ORDER BY seq",
-            [],
-        )?;
-        let head = host_head(&transaction)?;
-        transaction
-            .execute("INSERT INTO sync_state (key, value) VALUES ('role', 'host') ON CONFLICT (key) DO UPDATE SET value = 'host'", [])?;
-        transaction.commit()?;
-        (self.hosting, self.head) = (true, head);
-        Ok(head)
-    }
-
-    /// Stops sequencing. The sequenced log and the sharing tables stay, so hosting can start again.
-    pub fn stop_hosting(&mut self) -> Result<()> {
-        self.connection.execute("DELETE FROM sync_state WHERE key = 'role'", [])?;
-        self.hosting = false;
-        self.head = 0;
-        Ok(())
+    /// Whether a version up to 0.1.12 shared this graph from its own database, and it is not on this
+    /// device's server yet.
+    pub fn was_shared_here(&self) -> Result<bool> {
+        Ok(self.connection.query_row("SELECT EXISTS(SELECT 1 FROM sync_state WHERE key='role' AND value='host')", [], |r| r.get(0))?)
     }
 
     /// Reconcile the registry as a set. A disconnected row keeps its receipts for
@@ -262,12 +230,13 @@ impl Store {
     /// goes: the server is this device, and may have started over.
     pub fn share_here(&mut self, account: &str) -> Result<i64> {
         let link = self.add_link(THIS_DEVICE, account)?;
-        self.connection.execute("DELETE FROM sync_state WHERE key=?1", [format!("pin/{link}")])?;
+        self.connection.execute("DELETE FROM sync_state WHERE key IN (?1,'role')", [format!("pin/{link}")])?;
         Ok(link)
     }
 
     /// Stops following this device's own server. The link keeps its receipts for sharing again.
     pub fn stop_sharing_here(&mut self) -> Result<()> {
+        self.connection.execute("DELETE FROM sync_state WHERE key='role'", [])?;
         self.connection.execute("UPDATE sync_links SET status='disconnected' WHERE server=?1", [THIS_DEVICE])?;
         Ok(())
     }
@@ -400,17 +369,9 @@ impl Store {
         Ok(())
     }
 
-    /// None selects the host's own receipt log.
-    pub fn sequenced_after(&self, link: Option<i64>, after: i64, limit: usize) -> Result<Vec<Envelope>> {
-        sequenced_after(&self.connection, after, limit, link)
-    }
-
-    pub fn sequence_of(&self, link: Option<i64>, device: NodeId, counter: i64) -> Result<Option<i64>> {
-        let sql = if link.is_none() {
-            "SELECT server_seq FROM host_receipts WHERE device=?1 AND counter=?2 AND ?3 IS NULL"
-        } else {
-            "SELECT server_seq FROM sync_acks WHERE link=?3 AND device=?1 AND counter=?2"
-        };
+    /// The number the server of `link` gave an operation, once it has it.
+    pub fn sequence_of(&self, link: i64, device: NodeId, counter: i64) -> Result<Option<i64>> {
+        let sql = "SELECT server_seq FROM sync_acks WHERE link=?3 AND device=?1 AND counter=?2";
         Ok(self.connection.query_row(sql, params![device.to_string(), counter, link], |r| r.get(0)).optional()?)
     }
 
@@ -547,19 +508,9 @@ impl Log {
         found.map(|(device, counter, hlc)| Ok(((parse_id(&device)?, counter), hlc))).transpose()
     }
 
-    /// The latest sequence number.
-    pub fn head(&self) -> Result<i64> {
-        host_head(&self.connection)
-    }
-
     /// A number that changes whenever the writer commits; cheap enough to poll.
     pub fn data_version(&self) -> Result<i64> {
         Ok(self.connection.pragma_query_value(None, "data_version", |row| row.get(0))?)
-    }
-
-    /// Sequenced operations after `after`, in sequence order, at most `limit`.
-    pub fn sequenced_after(&self, after: i64, limit: usize) -> Result<Vec<Envelope>> {
-        sequenced_after(&self.connection, after, limit, None)
     }
 
     pub fn unsent_after(&self, link: i64, after: i64, limit: usize) -> Result<(Vec<Envelope>, i64)> {
@@ -587,10 +538,6 @@ impl Log {
         // append will be picked up by the next scan even if it arrives during this one.
         let tx = self.connection.transaction()?;
         let epoch = epoch(&tx, link)?;
-        // While hosting, the outbox is suppressed, not acknowledged.
-        if tx.query_row("SELECT EXISTS(SELECT 1 FROM sync_state WHERE key='role' AND value='host')", [], |r| r.get::<_, bool>(0))? {
-            return Ok(0);
-        }
         let through = tx.query_row("SELECT coalesce(max(seq),0) FROM changes", [], |r| r.get(0))?;
         let empty = Pending::default();
         let known = self.pending.get(&link).filter(|p| p.epoch == epoch).unwrap_or(&empty);
@@ -637,10 +584,6 @@ impl Log {
 
     pub fn refusal(&self, link: i64) -> Result<Option<String>> {
         Ok(self.connection.query_row("SELECT reason FROM sync_refusals WHERE link=?1 LIMIT 1", [link], |r| r.get(0)).optional()?)
-    }
-
-    pub fn generation(&self) -> Result<String> {
-        Ok(self.connection.query_row("SELECT value FROM meta WHERE key='device_id'", [], |r| r.get(0))?)
     }
 }
 
@@ -734,10 +677,6 @@ fn from_hex(text: &str) -> Option<Vec<u8>> {
     (0..text.len()).step_by(2).map(|at| text.get(at..at + 2).and_then(|pair| u8::from_str_radix(pair, 16).ok())).collect()
 }
 
-pub(crate) fn host_head(connection: &Connection) -> Result<i64> {
-    Ok(connection.query_row("SELECT coalesce(max(server_seq),0) FROM host_receipts", [], |r| r.get(0))?)
-}
-
 /// A receipt fixes both the identity and the sequence within this log generation.
 pub(crate) fn validate_receipt(db: &Connection, link: i64, device: NodeId, counter: i64, seq: i64) -> Result<()> {
     if seq <= 0
@@ -783,16 +722,6 @@ pub(crate) fn due(connection: &Connection, limit: i64) -> Result<Vec<Envelope>> 
     collect(statement.query_map([limit], envelope)?)
 }
 
-fn sequenced_after(connection: &Connection, after: i64, limit: usize, link: Option<i64>) -> Result<Vec<Envelope>> {
-    let source = if link.is_none() { "host_receipts r WHERE ?3 IS NULL AND" } else { "sync_acks r WHERE r.link=?3 AND" };
-    let mut statement = connection.prepare(&format!(
-        "SELECT {COLUMNS},r.server_seq FROM changes c JOIN {source}
-        c.device=r.device AND c.counter=r.counter AND r.server_seq>?1 ORDER BY r.server_seq LIMIT ?2"
-    ))?;
-    let rows = statement.query_map(params![after, i64::try_from(limit).unwrap_or(i64::MAX), link], envelope)?;
-    collect(rows)
-}
-
 /// Reads one row selected with [`COLUMNS`]; the payload is decoded by [`collect`].
 fn envelope(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, Envelope, Vec<u8>)> {
     let device: String = row.get(0)?;
@@ -832,6 +761,15 @@ mod tests {
     use crate::{Cause, Context};
     use kastalia_domain::{CreatePage, Edit, EditBlock, Graph};
 
+    /// The log as a server that received it in order would number it.
+    fn sequenced(store: &Store) -> Vec<Envelope> {
+        let numbered = |record: ChangeRecord| Envelope {
+            server_seq: Some(record.seq),
+            ..record.into()
+        };
+        store.changes_since(0).unwrap().into_iter().map(numbered).collect()
+    }
+
     impl Store {
         fn record_for_test(&mut self, rows: &[Envelope]) {
             let batch = self.prepare_remote(Some(1), rows, crate::store::now()).unwrap();
@@ -862,29 +800,19 @@ mod tests {
     }
 
     #[test]
-    fn hosting_sequences_the_old_log_then_each_new_operation() {
+    fn a_graph_an_earlier_version_shared_moves_to_this_devices_server() {
         let mut store = Store::open_in_memory().unwrap();
-        let mut graph = Graph::default();
-        let (page, block) = (NodeId::generate(), NodeId::generate());
-        commit(
-            &mut store,
-            &mut graph,
-            CreatePage {
-                page,
-                title: "Notes".into(),
-                journal: None,
-                block,
-            },
-        );
-        assert_eq!(store.unsent(1, 10).unwrap().len(), 2);
-        assert_eq!(store.start_hosting().unwrap(), 2);
-        assert!(store.unsent(1, 10).unwrap().is_empty());
-        commit(&mut store, &mut graph, EditBlock { block, content: "hello".into() });
-        assert_eq!(store.head(), 3);
-        let log = store.sequenced_after((!store.is_hosting()).then_some(1), 0, 10).unwrap();
-        assert_eq!(log.iter().map(|envelope| envelope.server_seq).collect::<Vec<_>>(), [Some(1), Some(2), Some(3)]);
-        assert!(matches!(decode_op(&log[2].op), Some(Op::Text(_))));
-        assert_eq!(store.sequenced_after((!store.is_hosting()).then_some(1), 2, 10).unwrap().len(), 1);
+        let role = "INSERT INTO sync_state(key,value) VALUES('role','host')";
+        store.connection.execute(role, []).unwrap();
+        assert!(store.was_shared_here().unwrap() && !store.is_shared_here().unwrap());
+        let link = store.share_here("account").unwrap();
+        assert!(!store.was_shared_here().unwrap() && store.is_shared_here().unwrap());
+        store.stop_sharing_here().unwrap();
+        assert!(!store.is_shared_here().unwrap());
+        assert_eq!(store.share_here("account").unwrap(), link, "sharing again goes on where it stopped");
+        store.connection.execute(role, []).unwrap();
+        store.stop_sharing_here().unwrap();
+        assert!(!store.was_shared_here().unwrap());
     }
 
     #[test]
@@ -911,7 +839,7 @@ mod tests {
         let device = store.device_id();
         assert!(store.acknowledge(1, &[(device, 1, 5), (device, 2, 6)]).is_err());
         assert_eq!(store.link_head(1).unwrap(), 0);
-        assert_eq!(store.sequence_of(Some(1), device, 1).unwrap(), None);
+        assert_eq!(store.sequence_of(1, device, 1).unwrap(), None);
         store.connection.execute_batch("DROP TRIGGER full").unwrap();
         store.acknowledge(1, &[(device, 1, 5), (device, 2, 6)]).unwrap();
         assert_eq!(store.link_head(1).unwrap(), 6);
@@ -932,8 +860,7 @@ mod tests {
                 block,
             },
         );
-        host.start_hosting().unwrap();
-        let sent = host.sequenced_after(None, 0, 10).unwrap();
+        let sent = sequenced(&host);
 
         let mut replica = Store::open_in_memory().unwrap();
         replica.record_for_test(&sent);
@@ -941,19 +868,8 @@ mod tests {
         assert_eq!(replica.cursor(1).unwrap(), 2);
         assert!(replica.contains(sent[0].device, sent[0].counter).unwrap());
         assert!(replica.unsent(1, 10).unwrap().is_empty());
-        let logged = replica.sequenced_after(Some(1), 0, 10).unwrap();
-        assert_eq!(logged.len(), 2);
-        assert_eq!((logged[1].device, logged[1].counter, logged[1].server_seq), (sent[1].device, sent[1].counter, Some(2)));
-
-        // A Host Gives Pushed Operations Its Own Next Numbers, and Ignores a Retried Push.
-        let mut pushed = sent.clone();
-        for envelope in &mut pushed {
-            envelope.device = NodeId::generate();
-            envelope.server_seq = None;
-        }
-        host.record_for_test(&pushed);
-        host.record_for_test(&pushed);
-        assert_eq!(host.head(), 4);
+        assert_eq!(replica.last_change().unwrap(), 2);
+        assert_eq!(replica.sequence_of(1, sent[1].device, sent[1].counter).unwrap(), Some(2));
     }
 
     #[test]
@@ -1025,7 +941,7 @@ mod tests {
         let unsent = store.unsent(1, 10).unwrap();
         store.acknowledge(1, &[(unsent[0].device, unsent[0].counter, 7)]).unwrap();
         assert_eq!(store.unsent(1, 10).unwrap().len(), 1);
-        assert_eq!(store.sequence_of(Some(1), unsent[0].device, unsent[0].counter).unwrap(), Some(7));
+        assert_eq!(store.sequence_of(1, unsent[0].device, unsent[0].counter).unwrap(), Some(7));
         assert!(store.acknowledge(1, &[(unsent[0].device, unsent[0].counter, 8)]).is_err());
         assert!(store.acknowledge(1, &[(unsent[1].device, unsent[1].counter, 7)]).is_err());
         assert_eq!(store.link_head(1).unwrap(), 7);

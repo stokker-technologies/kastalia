@@ -262,7 +262,7 @@ impl Merge {
 
     /// An explicit write stays indexed even before the birth or first file put
     /// arrives. Only a newer write to the same register can retire its bytes.
-    pub fn blob_superseded(&self, version: Version, op: &Op, incoming: &[(Version, Op)]) -> bool {
+    pub fn blob_superseded(&self, version: Version, op: &Op) -> bool {
         let node = op.node();
         let field = match op {
             Op::Text(_) | Op::Create(_) => Field::Text(node),
@@ -270,7 +270,6 @@ impl Merge {
             _ => return false,
         };
         self.registers.candidates.get(&node).and_then(|fields| fields.get(&field)).is_some_and(|v| *v > version)
-            || incoming.iter().any(|(v, write)| *v > version && write.node() == node && Field::target(write) == field)
     }
 
     pub fn history(&self, tree: Tree) -> &BTreeMap<Version, Movement> {

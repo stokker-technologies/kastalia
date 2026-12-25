@@ -402,17 +402,6 @@ fn retained_file_history() {
         assert!(linked.blobs().has(hash).unwrap());
     }
     linked.close().unwrap();
-    let mut local = collect(&[], 2);
-    age(&local);
-    local.start_hosting().unwrap();
-    assert_eq!(local.collect_blobs().unwrap(), 0);
-    for hash in old {
-        assert!(local.blobs().has(hash).unwrap());
-    }
-    local.close().unwrap();
-    let mut host = collect(&[], 0);
-    host.stop_hosting().unwrap();
-    host.close().unwrap();
     let local = collect(&[], 2);
     age(&local);
     local.close().unwrap();

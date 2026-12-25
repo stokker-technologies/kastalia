@@ -146,7 +146,7 @@ impl Outliner {
         }
         let store = self.workspace.store();
         // An Older Version Shared It From the Graph's Own Database.
-        if store.is_hosting() || store.is_shared_here().unwrap_or(false) {
+        if store.was_shared_here().unwrap_or(false) || store.is_shared_here().unwrap_or(false) {
             self.share_here(window, cx);
         }
         let Some(graph) = self.registry.get(&self.graph_name).cloned() else { return };
@@ -231,9 +231,7 @@ impl Outliner {
     pub(crate) fn stop_sharing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.peers.tunnel = None;
         self.peers.opening = None;
-        let stopped = self.workspace.store_mut().stop_sharing_here();
-        // A Graph an Older Version Shared Can Still Be on Its Way to the Server.
-        if let Err(error) = stopped.map_err(kastalia_runtime::Error::from).and_then(|()| self.workspace.stop_hosting()) {
+        if let Err(error) = self.workspace.store_mut().stop_sharing_here() {
             self.share.attempt.error = Some(error.to_string());
         }
         self.connect_peers(window, cx);
@@ -288,9 +286,6 @@ impl Outliner {
     ) -> Result<(), String> {
         self.open_tunnel(cx)?;
         let link = state.install_here(self.workspace.store_mut()).map_err(|error| error.to_string())?;
-        if self.workspace.store().is_hosting() {
-            self.workspace.stop_hosting().map_err(|error| error.to_string())?;
-        }
         let graph = self.workspace.store().graph_id();
         let mut following = Following {
             id: link,

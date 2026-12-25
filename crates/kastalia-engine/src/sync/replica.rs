@@ -309,7 +309,7 @@ pub async fn join_server(server: &ServerAddress, graph: NodeId, folder: &Path, i
 
 /// Published replicas retain all originals and can follow additional servers.
 pub fn publishable(store: &kastalia_storage::Store) -> Result<NodeId> {
-    if store.is_hosting() || store.is_shared_here()? {
+    if store.was_shared_here()? || store.is_shared_here()? {
         return Err(Error::Invalid("stop sharing from this device before publishing".into()));
     }
     Ok(store.graph_id())
@@ -569,7 +569,7 @@ async fn available(options: &Link, files: &Folder, page: Vec<Envelope>) -> Resul
 /// Apply only after the other writes have passed validation and future-clock checks.
 /// Unresolved receipts stay behind a cursor gap and are retried by the stream.
 fn apply_superseded(workspace: &mut Workspace, link: i64, missing: Vec<Envelope>) -> Result<Vec<Envelope>> {
-    let (old, waiting): (Vec<_>, Vec<_>) = missing.into_iter().partition(|e| e.blob_superseded(workspace.store().merge(), &[]));
+    let (old, waiting): (Vec<_>, Vec<_>) = missing.into_iter().partition(|e| e.blob_superseded(workspace.store().merge()));
     if !old.is_empty() {
         workspace.apply_remote(Some(link), &old)?;
     }
@@ -1083,7 +1083,7 @@ async fn push(client: &mut Client, host: &Host, options: &Link, files: &Folder, 
             let check: Vec<_> = unavailable.iter().map(|(e, _)| (*e).clone()).collect();
             let old = run(host, move |graph| {
                 let merge = graph.workspace_mut()?.store().merge();
-                Ok(check.iter().map(|e| e.blob_superseded(merge, &[])).collect::<Vec<_>>())
+                Ok(check.iter().map(|e| e.blob_superseded(merge)).collect::<Vec<_>>())
             })
             .await?;
             for ((e, reason), superseded) in unavailable.into_iter().zip(old) {

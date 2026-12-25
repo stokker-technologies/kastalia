@@ -58,13 +58,11 @@ pub struct Save {
     rows: Rows,
     counter: i64,
     clock: i64,
-    hosting: bool,
 }
 
 /// What SQLite worked out while writing a [`Save`].
 pub struct Written {
     stamps: BTreeMap<NodeId, Option<Stamp>>,
-    head: Option<i64>,
 }
 
 /// A node as its rows hold it.
@@ -92,7 +90,7 @@ enum Rows {
 /* === Public Functions === */
 
 impl Envelope {
-    pub fn blob_superseded(&self, merge: &Merge, incoming: &[(Version, Op)]) -> bool {
+    pub fn blob_superseded(&self, merge: &Merge) -> bool {
         let (Some(op), Ok(hlc)) = (decode_op(&self.op), Hlc::from_packed(self.hlc)) else { return false };
         merge.blob_superseded(
             Version {
@@ -101,7 +99,6 @@ impl Envelope {
                 counter: self.counter,
             },
             &op,
-            incoming,
         )
     }
 }
@@ -193,12 +190,6 @@ impl Store {
     }
 
     pub fn prepare_remote(&mut self, link: Option<i64>, envelopes: &[Envelope], now: i64) -> Result<Batch> {
-        self.prepare_with_missing(link, envelopes, now, &BTreeSet::new())
-    }
-
-    pub fn prepare_with_missing(
-        &mut self, link: Option<i64>, envelopes: &[Envelope], now: i64, missing: &BTreeSet<String>,
-    ) -> Result<Batch> {
         let mut batch = Batch { link, ..Batch::default() };
         let limit = Hlc::pack(now.saturating_add(FUTURE_ALLOWANCE_MS), u16::MAX).map_or(i64::MAX, Hlc::packed);
         let ready = sync::due(&self.connection, limit)?;
@@ -244,7 +235,10 @@ impl Store {
                     return Err(Error::Conflict(e.device, e.counter));
                 }
                 if !deferred {
-                    if link.is_some() && e.server_seq.is_some() && self.sequence_of(link, e.device, e.counter)?.is_none() {
+                    if let Some(link) = link
+                        && e.server_seq.is_some()
+                        && self.sequence_of(link, e.device, e.counter)?.is_none()
+                    {
                         batch.acknowledged += 1;
                     } else {
                         batch.duplicates += 1;
@@ -261,17 +255,6 @@ impl Store {
                 ops.push((version, op));
             }
             batch.originals.push(e.clone());
-        }
-        // Only decoded, admitted writes may supersede a reference in this push.
-        // Check the entire batch before changing the merge or persisting a receipt.
-        if !missing.is_empty() {
-            for e in envelopes {
-                if let Some(hash) = sync::blob_hashes(&e.op).into_iter().find(|h| missing.contains(h))
-                    && !e.blob_superseded(&self.merge, &ops)
-                {
-                    return Err(Error::MissingBlob(hash));
-                }
-            }
         }
         // Superseded scalars need not be resident after reopen. The version index still
         // detects reuse of their stamps, even if the payload has left the merge cache.
@@ -347,7 +330,6 @@ impl Store {
             rows,
             counter: own.fold(self.counter, i64::max),
             clock: self.merge.clock().packed(),
-            hosting: self.hosting,
             batch,
         }
     }
@@ -386,7 +368,6 @@ impl Store {
 
     /// Takes in what writing the latest accepted save found.
     pub fn settle(&mut self, written: Written) {
-        self.head = written.head.unwrap_or(self.head);
         for (id, stamp) in written.stamps {
             match stamp {
                 Some(stamp) => self.stamps.insert(id, stamp),
@@ -421,7 +402,7 @@ impl Save {
             tx.execute("UPDATE sync_links SET snapshot_cut=0 WHERE link=?1", [batch.link])?;
         }
         for e in &batch.originals {
-            append(&tx, e, self.hosting, false, None)?;
+            append(&tx, e, false, None)?;
             if !batch.local {
                 tx.execute("DELETE FROM deferred WHERE device=?1 AND counter=?2", params![e.device.to_string(), e.counter])?;
             }
@@ -450,13 +431,12 @@ impl Save {
             "UPDATE meta SET value=CASE key WHEN 'counter' THEN ?1 ELSE ?2 END WHERE key IN ('counter','hlc')",
             params![self.counter.to_string(), self.clock.to_string()],
         )?;
-        let head = if self.hosting && !batch.originals.is_empty() { Some(sync::host_head(&tx)?) } else { None };
         tx.commit()?;
-        Ok(Written { stamps, head })
+        Ok(Written { stamps })
     }
 }
 
-pub(crate) fn append(tx: &Transaction<'_>, e: &Envelope, host: bool, provisional: bool, known: Option<&Op>) -> Result<()> {
+pub(crate) fn append(tx: &Transaction<'_>, e: &Envelope, provisional: bool, known: Option<&Op>) -> Result<()> {
     let decoded;
     let op = if known.is_some() {
         known
@@ -483,9 +463,6 @@ pub(crate) fn append(tx: &Transaction<'_>, e: &Envelope, host: bool, provisional
         e.op.encode_to_vec(),
         provisional
     ])?;
-    if host && !provisional {
-        tx.execute("INSERT INTO host_receipts(device,counter) VALUES(?1,?2)", params![e.device.to_string(), e.counter])?;
-    }
     Ok(())
 }
 

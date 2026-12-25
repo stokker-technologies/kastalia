@@ -65,12 +65,6 @@ pub struct Store {
     pub(crate) counter: i64,
     pub(crate) merge: kastalia_domain::merge::Merge,
 
-    /// Whether this store sequences the graph for its peers; see [`Store::start_hosting`].
-    pub(crate) hosting: bool,
-
-    /// The latest sequence number in the log.
-    pub(crate) head: i64,
-
     /// When each node was created and last written, from its row; a page's includes its blocks.
     pub(crate) stamps: HashMap<NodeId, Stamp>,
 
@@ -115,9 +109,6 @@ pub struct ChangeRecord {
     pub batch: i64,
 
     pub op: proto::Op,
-
-    /// The host's sequence number, `None` until the operation is sequenced.
-    pub server_seq: Option<i64>,
 }
 
 /* === Enums === */
@@ -193,10 +184,6 @@ impl Store {
         let device = parse_id(&meta("device_id")?)?;
         let counter: i64 = meta("counter")?.parse().unwrap_or(0);
         let hlc = meta("hlc")?.parse().unwrap_or(0);
-        let hosting = connection
-            .query_row("SELECT value FROM sync_state WHERE key = 'role'", [], |row| row.get::<_, String>(0))
-            .is_ok_and(|role| role == "host");
-        let head = if hosting { crate::sync::host_head(&connection)? } else { 0 };
         let mut graph = read_graph(&connection)?;
         graph.project = Some(NodeId::project(graph_id));
         let clock = kastalia_domain::merge::Hlc::from_packed(hlc)?;
@@ -222,8 +209,6 @@ impl Store {
             device,
             counter,
             merge,
-            hosting,
-            head,
             outcome,
             stamps: HashMap::new(),
         };
@@ -379,13 +364,10 @@ impl Store {
     /// At most `limit` change-log rows after `seq`, oldest first: one page of the log, so a reader
     /// that follows it never holds more than a page. The next page starts after the last row's `seq`.
     pub fn changes_after(&self, seq: i64, limit: usize) -> Result<Vec<ChangeRecord>> {
-        let mut statement = self.connection.prepare(
-            "SELECT seq,at,c.device,c.counter,hlc,actor,cause,edit,batch,payload,
-            CASE WHEN ?3 THEN (SELECT server_seq FROM host_receipts h WHERE h.device=c.device AND h.counter=c.counter)
-            END
-            FROM changes c WHERE seq>?1 ORDER BY seq LIMIT ?2",
-        )?;
-        let mut rows = statement.query(params![seq, i64::try_from(limit).unwrap_or(i64::MAX), self.hosting])?;
+        let mut statement = self
+            .connection
+            .prepare("SELECT seq,at,device,counter,hlc,actor,cause,edit,batch,payload FROM changes WHERE seq>?1 ORDER BY seq LIMIT ?2")?;
+        let mut rows = statement.query(params![seq, i64::try_from(limit).unwrap_or(i64::MAX)])?;
         let mut out = Vec::new();
         while let Some(row) = rows.next()? {
             let payload: Vec<u8> = row.get(9)?;
@@ -400,7 +382,6 @@ impl Store {
                 edit: row.get(7)?,
                 batch: row.get(8)?,
                 op: kastalia_protocol::decode(&payload)?,
-                server_seq: row.get(10)?,
             });
         }
         Ok(out)
