@@ -374,6 +374,9 @@ impl Outliner {
         let (host, mut jobs) = Host::channel();
         self.peers.tasks.push(cx.spawn_in(window, async move |this, cx| {
             while let Some(job) = jobs.next().await {
+                if crate::service::settled(&this, cx).await.is_none() {
+                    break;
+                }
                 if this.update_in(cx, |this, _, cx| this.run_outside(job, kastalia_engine::sync::PRINCIPAL, cx)).is_err() {
                     break;
                 }

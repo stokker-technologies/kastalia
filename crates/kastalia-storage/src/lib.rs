@@ -24,15 +24,17 @@ pub mod relay;
 pub mod schema;
 pub mod store;
 pub mod sync;
+pub mod writer;
 
 /* === Re-Exports === */
 
 pub use access::Role;
-pub use batch::Batch;
+pub use batch::{Batch, Save, Written};
 pub use error::{Error, Result};
 pub use layout::GraphLayout;
 pub use store::{Cause, ChangeRecord, Context, Store};
 pub use sync::{Envelope, FileHistory, Log, decode_op};
+pub use writer::{Progress, Writer};
 
 /* === Imports === */
 

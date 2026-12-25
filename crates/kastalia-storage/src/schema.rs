@@ -242,6 +242,15 @@ const V7: &str = r"
 
 /* === Public Functions === */
 
+/// Sets up a connection that writes a graph.
+pub(crate) fn prepare(connection: &Connection) -> Result<()> {
+    // FULL Syncs the Log on Every Commit, So a Power Cut Keeps the Last Edit; Commits Are Per Edit, Not Per Keystroke.
+    connection.pragma_update(None, "synchronous", "FULL")?;
+    connection.pragma_update(None, "foreign_keys", true)?;
+    connection.busy_timeout(std::time::Duration::from_secs(5))?;
+    Ok(())
+}
+
 /// Opens the connection for live readers and brings the database to [`VERSION`], reporting how it
 /// opened as a Harmos [`OpenOutcome`]. A database this build cannot read, written by a newer build
 /// or not a graph at all, is refused untouched.
@@ -250,10 +259,7 @@ const V7: &str = r"
 pub fn migrate(connection: &mut Connection) -> Result<OpenOutcome> {
     let found = classify(connection)?;
     connection.pragma_update(None, "journal_mode", "WAL")?;
-    // FULL Syncs the Log on Every Commit, So a Power Cut Keeps the Last Edit; Commits Are Per Edit, Not Per Keystroke.
-    connection.pragma_update(None, "synchronous", "FULL")?;
-    connection.pragma_update(None, "foreign_keys", true)?;
-    connection.busy_timeout(std::time::Duration::from_secs(5))?;
+    prepare(connection)?;
     if found > 0 && found < VERSION {
         back_up(connection, found)?;
     }

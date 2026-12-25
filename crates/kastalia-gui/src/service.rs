@@ -33,7 +33,7 @@ use gpui_kit::*;
 
 // Local Imports
 use crate::agents::{Admit, Agents, FLASH, Identity, PRESENCE};
-use crate::app::Outliner;
+use crate::app::{Outliner, Route};
 use crate::components::{h_stack, v_stack};
 use crate::theme::{serif_family, ui};
 use kastalia_engine::export::Exporter;
@@ -64,6 +64,9 @@ static EMBEDDED: OnceLock<Result<Embedded, String>> = OnceLock::new();
 /// The app's one Tokio runtime, for its server and for every network call it makes.
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 
+/// How the status starts while edits could not be written.
+pub(crate) const NOT_SAVED: &str = "Not saved";
+
 /* === Structs === */
 
 /// Every open workspace owns a queue. Only the embedded server attachment is optional.
@@ -71,6 +74,7 @@ pub(crate) struct Hosted {
     pub(crate) host: Host,
     pub(crate) attached: Option<Attached>,
     _jobs: Task<()>,
+    _saves: Option<Task<()>>,
 }
 
 /// The server the app embeds and the loopback address it listens on.
@@ -125,13 +129,58 @@ impl Outliner {
         self.start_plugins(&host, window, cx);
         let task = cx.spawn_in(window, async move |this, cx| {
             while let Some(job) = jobs.next().await {
+                if settled(&this, cx).await.is_none() {
+                    break;
+                }
                 let ran = this.update_in(cx, |this, window, cx| this.admit(job, window, cx));
                 if ran.is_err() {
                     break;
                 }
             }
         });
-        self.service = Some(Hosted { host, attached, _jobs: task });
+        let saves = self.workspace.saves().map(|mut saves| {
+            cx.spawn(async move |this, cx| {
+                while saves.changed().await.is_ok() {
+                    if this.update(cx, |this, cx| this.after_save(cx)).is_err() {
+                        break;
+                    }
+                }
+            })
+        });
+        self.service = Some(Hosted {
+            host,
+            attached,
+            _jobs: task,
+            _saves: saves,
+        });
+    }
+
+    /// Shows what only the database knows, once the background writer has tried to store the latest
+    /// edits: whether it could, what an outside edit changed, and the answers of queries.
+    fn after_save(&mut self, cx: &mut Context<Self>) {
+        if !self.workspace.is_settled() {
+            return;
+        }
+        self.workspace.collect_saved();
+        let warned = self.status.as_ref().is_some_and(|status| status.starts_with(NOT_SAVED));
+        if let Some(problem) = self.workspace.save_problem() {
+            if !warned {
+                self.status = Some(format!("{NOT_SAVED}: {problem}. Recent edits are kept in memory, and Kastalia keeps trying.").into());
+                cx.notify();
+            }
+            return;
+        }
+        self.unsaved_warned = false;
+        if warned {
+            self.status = None;
+        }
+        if let Some(service) = &self.service {
+            service.host.changed();
+        }
+        let recorded = self.record_outside_changes(cx);
+        if warned || recorded || self.queries.any() || !matches!(self.route, Route::Page(_) | Route::Block(_) | Route::Journals) {
+            cx.notify();
+        }
     }
 
     fn attach_service(&self, host: &Host) -> Option<Attached> {
@@ -189,26 +238,31 @@ impl Outliner {
     pub(crate) fn run_outside(&mut self, job: Job, principal: &str, cx: &mut Context<Self>) {
         let writes = job.access() == Access::Write;
         let before = self.workspace.revision();
-        let seen = match writes {
-            true => Graph::borrowed(&mut self.workspace, principal).last_change().ok(),
-            false => None,
-        };
+        if writes && self.agents.unread.is_none() {
+            self.agents.unread = Graph::borrowed(&mut self.workspace, principal).last_change().ok();
+        }
         job.run(&mut Graph::borrowed(&mut self.workspace, principal));
         if self.workspace.revision() == before {
+            if self.workspace.is_settled() {
+                self.agents.unread = None;
+            }
             return;
         }
-        if let Some(seen) = seen {
-            self.record_outside_changes(seen, cx);
-        }
+        self.record_outside_changes(cx);
         self.after_outside_edit();
         self.typst_changed_outside(cx);
         cx.notify();
     }
 
     /// Notes what an outside edit changed, so its author's cursor and flashes show, and draws again
-    /// once they have faded: one scheduled redraw at a time, however many edits arrive.
-    fn record_outside_changes(&mut self, seen: i64, cx: &mut Context<Self>) {
-        let Ok(changes) = Graph::borrowed(&mut self.workspace, DEFAULT_PRINCIPAL).changes_since(seen) else { return };
+    /// once they have faded: one scheduled redraw at a time, however many edits arrive. Edits still on
+    /// their way to the disk are noted once they are there. Returns whether there were any.
+    fn record_outside_changes(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.workspace.is_settled() {
+            return false;
+        }
+        let Some(seen) = self.agents.unread.take() else { return false };
+        let Ok(changes) = Graph::borrowed(&mut self.workspace, DEFAULT_PRINCIPAL).changes_since(seen) else { return false };
         let workspace = &self.workspace;
         let describe = |node| {
             workspace.read(|graph| {
@@ -229,6 +283,7 @@ impl Outliner {
             cx.background_executor().timer(PRESENCE.saturating_sub(FLASH)).await;
             this.update(cx, |_, cx| cx.notify()).ok();
         }));
+        !changes.is_empty()
     }
 
     /// Asks whether `principal` may edit this graph; its writes wait until the person answers.
@@ -363,12 +418,12 @@ impl Outliner {
 
     /// Takes back `principal`'s latest edit, as the person asked from the Agent Edits panel.
     pub(crate) fn undo_agent(&mut self, principal: &str, cx: &mut Context<Self>) {
-        let seen = Graph::borrowed(&mut self.workspace, DEFAULT_PRINCIPAL).last_change().ok();
+        if self.agents.unread.is_none() {
+            self.agents.unread = Graph::borrowed(&mut self.workspace, DEFAULT_PRINCIPAL).last_change().ok();
+        }
         match self.workspace.undo_as(principal) {
             Ok(true) => {
-                if let Some(seen) = seen {
-                    self.record_outside_changes(seen, cx);
-                }
+                self.record_outside_changes(cx);
                 self.after_outside_edit();
                 self.notice = Some(format!("Undid {}'s last edit.", Identity::of(principal).name).into());
             }
@@ -389,6 +444,20 @@ impl Outliner {
 }
 
 /* === Public Functions === */
+
+/// Waits, without holding up the window, until the open graph's edits are on disk, so a call from
+/// outside finds them there and never waits for them on the window's thread. `None` once the window
+/// is gone.
+pub(crate) async fn settled(outliner: &WeakEntity<Outliner>, cx: &mut AsyncApp) -> Option<()> {
+    loop {
+        // An Edit Made Meanwhile Is Waited for Too.
+        let settling = outliner.read_with(cx, |this, _| (!this.workspace.is_settled()).then(|| this.workspace.settling())).ok()?;
+        match settling {
+            Some(settling) => settling.wait().await,
+            None => return Some(()),
+        };
+    }
+}
 
 /// The app's server, started the first time it is needed: control data in `data_dir`, graphs in
 /// `library`, listening on a free loopback port.

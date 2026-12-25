@@ -170,7 +170,7 @@ impl Host {
     }
 
     /// Runs `call` on the graph as `principal`, waiting for room in the queue. `None` when the
-    /// owner has gone.
+    /// owner has gone, or could not store the change.
     pub async fn run<R, F>(&self, principal: String, access: Access, call: F) -> Option<Outcome<R>>
     where
         R: Send + 'static,
@@ -222,14 +222,15 @@ impl Host {
                 if plugin && reply.is_closed() {
                     return false;
                 }
-                let outcome = match graph {
+                let answer = match graph {
                     Some(graph) => {
                         graph.set_principal(&principal);
-                        Outcome::Ran(call(graph))
+                        let outcome = Outcome::Ran(call(graph));
+                        (outcome, graph.settling().filter(|_| access == Access::Write))
                     }
-                    None => Outcome::Declined,
+                    None => (Outcome::Declined, None),
                 };
-                let _ = reply.send(outcome);
+                let _ = reply.send(answer);
                 true
             }),
         };
@@ -238,7 +239,12 @@ impl Host {
             _ = self.signal.cancelled.cancelled() => None,
             result = async {
                 self.jobs.send(job).await.ok()?;
-                answer.await.ok()
+                let (outcome, settling) = answer.await.ok()?;
+                // The Owner Goes On While the Disk Works; the Caller Hears of a Change Once It Is Stored.
+                match settling {
+                    Some(settling) => settling.wait().await.then_some(outcome),
+                    None => Some(outcome),
+                }
             } => result,
         }
     }

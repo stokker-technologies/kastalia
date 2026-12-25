@@ -247,7 +247,10 @@ impl Derived {
                 listed.reverse();
             }
             let listed = Rc::new(listed);
-            cache.listed = Some((filter.clone(), order.clone(), listed.clone()));
+            // A Query Reads the Database, Which May Not Hold the Latest Edit Yet.
+            if filter.statement.is_none() || workspace.is_settled() {
+                cache.listed = Some((filter.clone(), order.clone(), listed.clone()));
+            }
             listed
         })
     }
@@ -264,7 +267,9 @@ impl Derived {
             self.listed(workspace, line, &Order::default()).iter().map(|&position| rows[position].id).collect()
         });
         let layout = Rc::new(workspace.read(|graph| GraphLayout::compute(graph, filter, narrowed.as_ref())));
-        self.with(workspace, |cache| cache.graph_layout = Some((filter.clone(), layout.clone())));
+        if line.statement.is_none() || workspace.is_settled() {
+            self.with(workspace, |cache| cache.graph_layout = Some((filter.clone(), layout.clone())));
+        }
         layout
     }
 
