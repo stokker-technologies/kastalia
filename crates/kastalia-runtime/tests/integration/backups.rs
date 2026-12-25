@@ -227,7 +227,7 @@ fn a_graph_from_before_labels_references_blocks_by_label_after_a_backup() {
             .unwrap();
         let referrer = workspace.allocate();
         let order = workspace.read(|graph| graph.order_at(page, 1, None));
-        let content = format!("see (({target})), ask @riccardo");
+        let content = format!("see (({target})), ask @margaret");
         workspace
             .apply(InsertBlock {
                 block: referrer,
@@ -243,14 +243,14 @@ fn a_graph_from_before_labels_references_blocks_by_label_after_a_backup() {
     rusqlite::Connection::open(&path).unwrap().execute("DELETE FROM meta WHERE key = 'block_refs'", []).unwrap();
 
     let mut workspace = Workspace::open(&path).unwrap();
-    assert_eq!(workspace.read(|graph| graph.node(referrer).unwrap().content.clone()), "see @use-sqlite, ask \\@riccardo");
+    assert_eq!(workspace.read(|graph| graph.node(referrer).unwrap().content.clone()), "see @use-sqlite, ask \\@margaret");
     assert_eq!(workspace.index().labelled("use-sqlite"), Some(target));
     assert_eq!(workspace.index().block_reference_count(target), 1);
     assert!(!workspace.reversals().unwrap().undoable, "no undo takes the conversion back");
     assert_eq!(backup::list(&backup::folder_for(&path)).unwrap().len(), 1, "a backup is taken first");
     assert_eq!(workspace.ensure_label(target).unwrap(), "use-sqlite", "a labelled block keeps its label");
     workspace.rename_label(target, "sqlite").unwrap();
-    assert_eq!(workspace.read(|graph| graph.node(referrer).unwrap().content.clone()), "see @sqlite, ask \\@riccardo");
+    assert_eq!(workspace.read(|graph| graph.node(referrer).unwrap().content.clone()), "see @sqlite, ask \\@margaret");
     workspace.close().unwrap();
 }
 

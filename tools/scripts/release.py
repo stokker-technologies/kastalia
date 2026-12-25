@@ -23,6 +23,7 @@ tools/config/cliff.toml keeps to patch bumps while the project is in early devel
 
 # Standard Library Imports
 import argparse
+import base64
 import json
 import os
 import re
@@ -136,18 +137,14 @@ def prepare() -> None:
     run(["cargo", "update", "--workspace"])
     run(["git-cliff", "--config", CLIFF, "--tag", name, "--output", "CHANGELOG.md"])
     branch = BRANCH + name
-    git("checkout", "-B", branch)
     # Only tracked carriers change; tool caches a runner leaves behind stay out of the review.
     git("add", "--update")
-    if git("diff", "--cached", "--name-only"):
-        git("-c", "user.name=github-actions[bot]", "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com",
-            "commit", "-m", f"chore(release): prepare {name}")
-    else:
-        print(f"{name}: nothing to change; the review is current", flush=True)
     # The checks above can take minutes; a review from a revision dev has since left behind would undo it.
     if not at_dev_tip(base):
         raise Refusal(f"Prepare Release: dev moved while {name} was prepared; the newer revision prepares the review")
-    git("push", "--force", "origin", f"HEAD:refs/heads/{branch}")
+    if not git("diff", "--cached", "--name-only"):
+        raise Refusal(f"Prepare Release: {name} changes no version carrier and no changelog")
+    commit(branch, base, f"chore(release): prepare {name}")
     repository = os.environ["GITHUB_REPOSITORY"]
     owner = repository.split("/")[0]
     existing = api(f"repos/{repository}/pulls?state=open&base=dev&head={owner}:{branch}")
@@ -161,6 +158,42 @@ def prepare() -> None:
             "title": f"chore(release): prepare {name}", "head": branch, "base": "dev", "body": body,
         })
         print(f"{name}: opened release review #{review['number']}", flush=True)
+
+
+def commit(branch: str, base: str, title: str) -> None:
+    """Commit the staged changes on `base` through GitHub, which signs the commit, and point `branch` at it."""
+    repository = os.environ["GITHUB_REPOSITORY"]
+    paths = [path for path in git("diff", "--cached", "--name-only", "-z").split("\0") if path]
+    additions = [{"path": path, "contents": base64.b64encode(Path(path).read_bytes()).decode("ascii")} for path in paths]
+    # The commit is made on a scratch branch: resetting the review's branch to dev first would close the review.
+    scratch = f"{branch}-prepare"
+    set_branch(scratch, base)
+    try:
+        response = api("graphql", method="POST", fields={
+            "query": "mutation($input: CreateCommitOnBranchInput!) "
+                     "{ createCommitOnBranch(input: $input) { commit { oid signature { isValid } } } }",
+            "variables": {"input": {
+                "branch": {"repositoryNameWithOwner": repository, "branchName": scratch},
+                "expectedHeadOid": base,
+                "message": {"headline": title},
+                "fileChanges": {"additions": additions},
+            }},
+        })
+        created = response["data"]["createCommitOnBranch"]["commit"]
+        if not (created["signature"] or {}).get("isValid"):
+            raise Refusal(f"Prepare Release: GitHub did not sign {created['oid'][:7]}")
+        set_branch(branch, created["oid"])
+    finally:
+        api(f"repos/{repository}/git/refs/heads/{scratch}", method="DELETE")
+
+
+def set_branch(branch: str, sha: str) -> None:
+    """Point `branch` at `sha` on the remote, creating the branch when it is missing."""
+    repository = os.environ["GITHUB_REPOSITORY"]
+    if git("ls-remote", "origin", f"refs/heads/{branch}"):
+        api(f"repos/{repository}/git/refs/heads/{branch}", method="PATCH", fields={"sha": sha, "force": True})
+    else:
+        api(f"repos/{repository}/git/refs", method="POST", fields={"ref": f"refs/heads/{branch}", "sha": sha})
 
 
 def tag(sha: str) -> None:
@@ -264,9 +297,9 @@ def remote_tag(name: str) -> str:
 def api(path: str, method: str = "GET", fields: dict | None = None):
     """Call the GitHub REST API through gh."""
     command = ["gh", "api", "-X", method, path]
-    for key, value in (fields or {}).items():
-        command += ["-f", f"{key}={value}"]
-    return json.loads(run(command, capture=True) or "null")
+    if fields is None:
+        return json.loads(run(command, capture=True) or "null")
+    return json.loads(run([*command, "--input", "-"], capture=True, stdin=json.dumps(fields)) or "null")
 
 
 def git(*arguments: str) -> str:
@@ -274,11 +307,11 @@ def git(*arguments: str) -> str:
     return run(["git", *arguments], capture=True).strip()
 
 
-def run(command: list[str], capture: bool = False) -> str:
+def run(command: list[str], capture: bool = False, stdin: str | None = None) -> str:
     """Run a command and stop on failure."""
     if not capture:
         print("+", " ".join(command), flush=True)
-    result = subprocess.run(command, check=False, text=True, capture_output=capture)
+    result = subprocess.run(command, check=False, text=True, capture_output=capture, input=stdin)
     if result.returncode:
         detail = (result.stderr or result.stdout or "").strip() if capture else ""
         if "not permitted to create or approve pull requests" in detail:
