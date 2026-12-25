@@ -642,7 +642,7 @@ each. What the replica only notes for itself, such as receipts, its cursor and k
 | `d2_bar` | The code box's toolbar, in the drawing toolbar's strip: for a diagram Align, Export, the Help guide and Expand, then Done; nothing in it writes into the source |
 | `syntax` | Syntax highlighting: the D2 grammar, fence language names, the highlight theme from the palette, and cached highlights for blocks at rest |
 | `fenced` | Fenced blocks: D2 diagrams and code, their Copy buttons and right-click menus, and the live diagram preview while a D2 block is edited |
-| `drawing` | Drawing blocks: painting strokes as paths, the drawing tools, pointer input, one edit per stroke, Copy, and the full-window whiteboard |
+| `drawing` | Drawing blocks: painting strokes as paths, the drawing tools, pointer input, one edit per stroke, Copy, and the full-window whiteboard. `drawing/sketch` is the open drawing and its tools without the graph or the window, `drawing/text` its text boxes, `drawing/look` how a drawing looks |
 | `reader` | What the PDF viewer and the EPUB reader share: the pane beside the outline, the toolbar and find row, the contents list, highlights and their menu, and the `ReaderView` trait each implements |
 | `pdf_view` | PDF pages in the reader: drawing at the zoom, scrolling, and selecting by glyph |
 | `epub_view` | Books in the reader: laying out a chapter as text blocks, and selecting by character |
