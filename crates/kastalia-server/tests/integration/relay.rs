@@ -20,7 +20,7 @@ use kastalia_engine::sync::Sealer;
 use kastalia_engine::sync::parts::PART;
 use kastalia_protocol::sync::v1::{self as sync_pb, PushRequest, sync_service_client::SyncServiceClient};
 use kastalia_storage::relay::Relay;
-use kastalia_storage::{Log, Store};
+use kastalia_storage::{LinkState as _, Log, Store};
 
 /* === Structs === */
 

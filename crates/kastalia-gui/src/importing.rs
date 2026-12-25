@@ -31,8 +31,8 @@ use kastalia_runtime::workspace::WorkspaceSession;
 
 /* === Constants === */
 
-/// How long pages are added in one go before input and frames get their turn.
-const SLICE: Duration = Duration::from_millis(4);
+/// How long work holds the window in one go before input and frames get their turn.
+pub(crate) const SLICE: Duration = Duration::from_millis(4);
 
 /// How often the status line says how far an import is.
 const TOLD: Duration = Duration::from_millis(250);
@@ -166,8 +166,8 @@ fn closed<E>(_: E) -> String {
     "the window was closed".to_owned()
 }
 
-/// Lets the window answer input and draw before the next slice.
-async fn pause(cx: &AsyncApp) {
+/// Lets the window answer input and draw before the next slice of a longer job.
+pub(crate) async fn pause(cx: &AsyncApp) {
     cx.background_executor().timer(Duration::from_millis(1)).await;
 }
 

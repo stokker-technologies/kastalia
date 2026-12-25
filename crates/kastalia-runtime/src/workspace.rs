@@ -737,14 +737,6 @@ impl Workspace {
         Ok(())
     }
 
-    /// Records the sequence numbers the host gave this replica's pushed operations, as
-    /// `(device, counter, seq)`. Unlike [`Workspace::apply_remote`] it leaves the cursor, because
-    /// operations sequenced before them may not have been pulled yet.
-    pub fn acknowledge(&mut self, link: i64, acks: &[(NodeId, i64, i64)]) -> Result<()> {
-        self.save_pending()?;
-        Ok(self.store.acknowledge(link, acks)?)
-    }
-
     /// The store, for sync state and the access list, which are not graph content. Every change to
     /// the graph goes through [`Workspace::apply`] or [`Workspace::apply_remote`].
     pub fn store_mut(&mut self) -> &mut Store {

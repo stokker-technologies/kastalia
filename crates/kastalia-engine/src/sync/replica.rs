@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 // Third Party Imports
 use kastalia_protocol::sync::v1::{self as pb, sync_service_client::SyncServiceClient};
@@ -42,12 +42,20 @@ use crate::sync::{PRINCIPAL, Role};
 use kastalia_blobs::{BlobStore, Folder};
 use kastalia_domain::NodeId;
 use kastalia_runtime::{Workspace, files_folder};
-use kastalia_storage::{Envelope, Log, sync::blob_hashes};
+use kastalia_storage::{Envelope, LinkState, Log, sync::blob_hashes};
 
 /* === Constants === */
 
 /// The most operations one push carries.
 const BATCH: usize = 500;
+
+/// How long one job may hold the graph's owner while it takes in what the host sent. In the app the
+/// owner is the window, which types and draws between the jobs.
+const SLICE: Duration = Duration::from_millis(4);
+
+/// The fewest operations one of those jobs takes in, however slow the device.
+const SMALLEST: usize = 16;
+
 const RETRY: Duration = Duration::from_secs(5);
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -330,11 +338,11 @@ pub struct FollowState {
 }
 
 impl FollowState {
-    fn connect(&self, store: &mut kastalia_storage::Store, link: i64) -> Result<bool> {
-        if self.graph != store.graph_id() || !store.matches_link(link, &self.account)? {
+    fn connect(&self, state: &mut impl LinkState, link: i64) -> Result<bool> {
+        if !state.matches_link(link, self.graph, &self.account)? {
             return Err(Error::Denied("The account or graph does not match this link.".into()));
         }
-        Ok(store.connected(link, &self.generation, self.head, self.role.as_str(), &self.host_name)?)
+        Ok(state.connected(link, &self.generation, self.head, self.role.as_str(), &self.host_name)?)
     }
 
     /// Makes the graph follow the server at `url`.
@@ -489,7 +497,10 @@ async fn build(
             workspace.apply_remote(Some(link), &ready)?;
             if cursor >= page.head {
                 // A later page may contain the detach or replacement.
-                apply_superseded(&mut workspace, link, missing)?;
+                let (old, _) = superseded(&workspace, missing);
+                if !old.is_empty() {
+                    workspace.apply_remote(Some(link), &old)?;
+                }
                 break;
             }
             if cursor <= after {
@@ -566,14 +577,11 @@ async fn available(options: &Link, files: &Folder, page: Vec<Envelope>) -> Resul
     Ok(page.into_iter().partition(|e| !blob_hashes(&e.op).iter().any(|h| missing.contains(h))))
 }
 
-/// Apply only after the other writes have passed validation and future-clock checks.
-/// Unresolved receipts stay behind a cursor gap and are retried by the stream.
-fn apply_superseded(workspace: &mut Workspace, link: i64, missing: Vec<Envelope>) -> Result<Vec<Envelope>> {
-    let (old, waiting): (Vec<_>, Vec<_>) = missing.into_iter().partition(|e| e.blob_superseded(workspace.store().merge()));
-    if !old.is_empty() {
-        workspace.apply_remote(Some(link), &old)?;
-    }
-    Ok(waiting)
+/// Splits operations whose files are `missing` into those a later write replaced, which apply without
+/// their files, and those still waiting. Ask only after the other writes have passed validation and
+/// future-clock checks. The waiting ones stay behind a cursor gap and are retried by the stream.
+fn superseded(workspace: &Workspace, missing: Vec<Envelope>) -> (Vec<Envelope>, Vec<Envelope>) {
+    missing.into_iter().partition(|e| e.blob_superseded(workspace.store().merge()))
 }
 
 /// The operations of a page of the host's sequenced log. A malformed one, or one without its
@@ -608,31 +616,19 @@ async fn open_sealed(
 }
 
 /// Opens the graph with what the replica holds and keeps what it learned; see [`open_sealed`].
-async fn open_replica(host: &Host, options: &ReplicaOptions, state: &FollowState) -> Result<Arc<Sealer>> {
-    let link = options.link;
-    let (held, pin) = run(host, move |graph| {
-        let store = graph.workspace_mut()?.store();
-        Ok((store.graph_keys()?, store.pin(link)?))
-    })
-    .await?;
-    let (held, pin) = (sealed::keys_from_store(held), pin.and_then(|pin| Pin::from_bytes(&pin)));
+async fn open_replica(log: &mut Log, options: &ReplicaOptions, state: &FollowState) -> Result<Arc<Sealer>> {
+    let held = sealed::keys_from_store(log.graph_keys()?);
+    let pin = log.pin(options.link)?.and_then(|pin| Pin::from_bytes(&pin));
     let opened = open_sealed(&options.server, options.identity.as_deref(), state, pin.as_ref(), &held).await?;
-    let (keys, pin) = (opened.sealer.stored_keys(), opened.pin.to_bytes());
-    run(host, move |graph| {
-        let store = graph.workspace_mut()?.store_mut();
-        store.add_graph_keys(&keys)?;
-        Ok(store.set_pin(link, &pin)?)
-    })
-    .await?;
+    log.add_graph_keys(&opened.sealer.stored_keys())?;
+    log.set_pin(options.link, &opened.pin.to_bytes())?;
     Ok(opened.sealer)
 }
 
-/// Whether the host gave the number of the last operation this replica received to another one. That
+/// Whether the host gave the number of the `last` operation this replica received to another one. That
 /// happens when an older copy of its log came back under the same generation and others wrote to it
 /// since, so its head no longer shows that it went back.
-async fn renumbered(client: &mut Client, host: &Host, options: &Link) -> Result<bool> {
-    let link = options.link;
-    let last = run(host, move |graph| Ok(graph.workspace_mut()?.store().last_receipt(link)?)).await?;
+async fn renumbered(client: &mut Client, last: Option<(NodeId, i64, i64)>, options: &Link) -> Result<bool> {
     let Some((device, counter, seq)) = last else { return Ok(false) };
     let request = pb::PullRequest {
         graph: options.graph.to_string(),
@@ -692,26 +688,28 @@ async fn session(
     let mut client = server_client(&options.server)?;
     let link = options.link;
     let state = hello(&mut client, options.graph).await?;
-    let sealer = open_replica(host, options, &state).await?;
+    // The Replica Keeps Its Own Books Here, So the Graph's Owner Never Waits for the Disk on Its Behalf.
+    let mut log = Log::open_for_replica(&options.database)?;
+    let sealer = open_replica(&mut log, options, &state).await?;
     let mut members = state.members.clone();
     let options = &Link::new(options.clone(), sealer);
     let role = state.role;
     let initial_head = state.head;
     state.host_name.clone_into(host_name);
-    let renumbered = renumbered(&mut client, host, options).await?;
-    let (cursor, device) = run(host, move |graph| {
+    let renumbered = renumbered(&mut client, log.last_receipt(link)?, options).await?;
+    // Receipts an Earlier Session Could Not Store Are Written Before Any Are Forgotten.
+    let device = run(host, |graph| {
         let workspace = graph.workspace_mut()?;
         workspace.save_pending()?;
-        let store = workspace.store_mut();
-        if renumbered {
-            store.forget_receipts(link)?;
-        }
-        state.connect(store, link)?;
-        Ok((store.cursor(link)?, store.device_id()))
+        Ok(workspace.store().device_id())
     })
     .await?;
+    if renumbered {
+        log.forget_receipts(link)?;
+    }
+    state.connect(&mut log, link)?;
+    let cursor = log.cursor(link)?;
     let files = Folder::open(files_folder(&options.database))?;
-    let mut log = Log::open(&options.database)?;
     host.follow(&options.database)?;
     let mut changes = host.subscribe();
     let mut stream =
@@ -724,6 +722,7 @@ async fn session(
     let mut transfers = Transfers {
         device: Some(device),
         stats: stats.clone(),
+        slice: SMALLEST,
         ..Transfers::default()
     };
     stats.send_modify(|stats| {
@@ -771,7 +770,7 @@ async fn session(
                         }
                     }
                 }
-                transfers.receive(host, options, &files, vec![]).await?;
+                transfers.receive(host, options, &files, &mut log, vec![]).await?;
             }
             _ = retry.tick() => {
                 run(host, move |graph| {
@@ -779,31 +778,26 @@ async fn session(
                     Ok(())
                 }).await?;
                 transfers.errors.clear();
-                transfers.receive(host, options, &files, vec![]).await?;
+                transfers.receive(host, options, &files, &mut log, vec![]).await?;
                 send = true;
             }
             _ = check.tick() => {
                 let fresh = hello(&mut client, options.graph).await?;
                 // Someone Joined, Left or Has New Keys, so the Graph May Have Moved to a New Key.
                 if fresh.members != members {
-                    options.replace_sealer(open_replica(host, options, &fresh).await?);
+                    options.replace_sealer(open_replica(&mut log, options, &fresh).await?);
                     fresh.members.clone_into(&mut members);
                 }
                 let head = fresh.head;
                 fresh.host_name.clone_into(host_name);
-                let after = run(host, move |graph| {
-                    let workspace = graph.workspace_mut()?;
-                    workspace.save_pending()?;
-                    let store = workspace.store_mut();
-                    if fresh.connect(store, link)? || fresh.role != role || head < initial_head {
-                        return Err(Error::Sync("The server log or role changed. Reconnecting.".into()));
-                    }
-                    Ok(store.cursor(link)?)
-                }).await?;
+                if fresh.connect(&mut log, link)? || fresh.role != role || head < initial_head {
+                    return Err(Error::Sync("The server log or role changed. Reconnecting.".into()));
+                }
+                let after = log.cursor(link)?;
                 if after < head {
                     let request = pb::PullRequest { graph: graph.clone(), after, limit: BATCH as u32 };
                     let page = timed(client.pull(request)).await.map_err(self::status)?.into_inner();
-                    received = received.max(transfers.receive(host, options, &files, page.ops).await?);
+                    received = received.max(transfers.receive(host, options, &files, &mut log, page.ops).await?);
                     send = true;
                 }
             }
@@ -811,7 +805,7 @@ async fn session(
                 let Some(event) = event else { return Err(Error::Sync("the host ended the stream".into())) };
                 match event.map_err(self::status)?.event {
                     Some(pb::subscribe_response::Event::Operations(page)) => {
-                        received = received.max(transfers.receive(host, options, &files, page.ops).await?);
+                        received = received.max(transfers.receive(host, options, &files, &mut log, page.ops).await?);
                         send = true;
                     }
                     Some(pb::subscribe_response::Event::Presence(event)) => {
@@ -942,6 +936,9 @@ struct Transfers {
     /// What moved since the stats last took it.
     counts: Counts,
 
+    /// How many operations the next job takes in; see [`next_slice`].
+    slice: usize,
+
     /// Where files on their way report how far they are.
     stats: watch::Sender<Stats>,
 }
@@ -972,7 +969,7 @@ impl Transfers {
         });
     }
 
-    async fn receive(&mut self, host: &Host, options: &Link, files: &Folder, ops: Vec<pb::Envelope>) -> Result<i64> {
+    async fn receive(&mut self, host: &Host, options: &Link, files: &Folder, log: &mut Log, ops: Vec<pb::Envelope>) -> Result<i64> {
         let mut last = 0;
         for e in sequenced(&options.sealer(), ops)? {
             let seq = e.server_seq.expect("sequenced operation");
@@ -1012,20 +1009,14 @@ impl Transfers {
         if !ready.is_empty() || !unavailable.is_empty() || withheld.is_some() {
             let theirs = ready.iter().chain(&unavailable).filter(|e| Some(e.device) != self.device).count();
             self.counts.received += theirs as u64;
-            let link = options.link;
-            let waiting = run(host, move |graph| {
-                let workspace = graph.workspace_mut()?;
-                if let Some(seq) = withheld {
-                    workspace.store_mut().wait_for_blobs(link, seq)?;
-                }
-                if !ready.is_empty() {
-                    workspace.apply_remote(Some(link), &ready)?;
-                }
-                apply_superseded(workspace, link, unavailable)
-            })
-            .await?;
-            for e in waiting {
-                self.waiting.insert(e.server_seq.expect("sequenced operation"), e);
+            if let Some(seq) = withheld {
+                log.wait_for_blobs(options.link, seq)?;
+            }
+            self.apply(host, options.link, ready).await?;
+            if !unavailable.is_empty() {
+                let (old, waiting) = run(host, move |graph| Ok(superseded(graph.workspace_mut()?, unavailable))).await?;
+                self.apply(host, options.link, old).await?;
+                self.waiting.extend(waiting.into_iter().map(|e| (e.server_seq.expect("sequenced operation"), e)));
             }
             self.errors.retain(|job, _| match job {
                 Transfer::Download(hash) => self.waiting.values().any(|e| blob_hashes(&e.op).contains(hash)),
@@ -1034,6 +1025,33 @@ impl Transfers {
         }
         Ok(last)
     }
+
+    /// Applies `ops` to the graph in jobs of about [`SLICE`], so whoever owns it goes on in between.
+    /// The cursor moves with each job, so a session that ends halfway goes on from there.
+    async fn apply(&mut self, host: &Host, link: i64, ops: Vec<Envelope>) -> Result<()> {
+        let mut ops = ops.into_iter().peekable();
+        while ops.peek().is_some() {
+            let some: Vec<_> = ops.by_ref().take(self.slice).collect();
+            let took = run(host, move |graph| {
+                let started = Instant::now();
+                graph.workspace_mut()?.apply_remote(Some(link), &some)?;
+                Ok(started.elapsed())
+            })
+            .await?;
+            self.slice = next_slice(self.slice, took);
+        }
+        Ok(())
+    }
+}
+
+/// How many operations the next job takes in after one of `slice` took `took`.
+fn next_slice(slice: usize, took: Duration) -> usize {
+    let next = match took {
+        _ if took > SLICE => slice / 2,
+        _ if took < SLICE / 4 => slice * 2,
+        _ => slice,
+    };
+    next.clamp(SMALLEST, BATCH)
 }
 
 /// Advance by local sequence even when the server accepts only part of a page.
@@ -1166,15 +1184,10 @@ async fn push(client: &mut Client, host: &Host, options: &Link, files: &Folder, 
             continue;
         }
         sent += acks.len() as u64;
-        run(host, move |graph| {
-            let workspace = graph.workspace_mut()?;
-            workspace.acknowledge(link, &acks)?;
-            if !refused.is_empty() {
-                workspace.store_mut().park(link, &refused, kastalia_storage::store::now().saturating_add(RETRY.as_millis() as i64))?;
-            }
-            Ok(())
-        })
-        .await?;
+        log.acknowledge(link, &acks)?;
+        if !refused.is_empty() {
+            log.park(link, &refused, kastalia_storage::store::now().saturating_add(RETRY.as_millis() as i64))?;
+        }
         if page.len() < BATCH || full.is_some() {
             return Ok(sent);
         }
@@ -1212,6 +1225,15 @@ mod tests {
             ..crate::sync::convert::envelope_to_pb(&envelope)
         };
         assert!(sequenced(&sealer, vec![sealed(7), clear]).is_err());
+    }
+
+    #[test]
+    fn slices_shrink_when_slow_and_grow_when_fast() {
+        assert_eq!(next_slice(64, SLICE * 2), 32);
+        assert_eq!(next_slice(64, SLICE / 2), 64);
+        assert_eq!(next_slice(64, SLICE / 8), 128);
+        assert_eq!(next_slice(SMALLEST, SLICE * 9), SMALLEST);
+        assert_eq!(next_slice(BATCH, Duration::ZERO), BATCH);
     }
 
     #[test]

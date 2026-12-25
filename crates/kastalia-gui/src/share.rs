@@ -35,6 +35,7 @@ use kastalia_engine::sync::sharing::{
 };
 use kastalia_engine::sync::{Role, ShareLink, pin_at};
 use kastalia_registry::Auth;
+use kastalia_runtime::LinkState as _;
 
 // Local Imports
 use crate::app::Outliner;

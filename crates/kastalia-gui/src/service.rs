@@ -35,10 +35,11 @@ use gpui_kit::*;
 use crate::agents::{Admit, Agents, FLASH, Identity, PRESENCE};
 use crate::app::{Outliner, Route};
 use crate::components::{h_stack, v_stack};
+use crate::importing::{SLICE, pause};
 use crate::theme::{serif_family, ui};
 use kastalia_engine::export::Exporter;
 use kastalia_engine::sync::Identity as Account;
-use kastalia_engine::{Access, DEFAULT_PRINCIPAL, Graph, Host, Job};
+use kastalia_engine::{Access, DEFAULT_PRINCIPAL, Graph, Host, Job, Jobs};
 use kastalia_server::plans::Plans;
 use kastalia_server::{Attached, Config, Keys, LOCAL_OWNER, OWN_DEVICE, Server};
 
@@ -127,21 +128,11 @@ impl Outliner {
         self.service = None;
         let approved = self.settings.agents.get(&self.graph_name).cloned().unwrap_or_default();
         self.agents = Agents::new(approved);
-        let (host, mut jobs) = Host::channel();
+        let (host, jobs) = Host::channel();
         let host = host.exporting(Exporter::sharing(self.config_dir.as_deref(), self.diagrams.service(), self.snippets.service()));
         let attached = self.attach_service(&host);
         self.start_plugins(&host, window, cx);
-        let task = cx.spawn_in(window, async move |this, cx| {
-            while let Some(job) = jobs.next().await {
-                if settled(&this, cx).await.is_none() {
-                    break;
-                }
-                let ran = this.update_in(cx, |this, window, cx| this.admit(job, window, cx));
-                if ran.is_err() {
-                    break;
-                }
-            }
-        });
+        let task = cx.spawn_in(window, async move |this, cx| pump(&this, jobs, cx, Self::admit).await);
         let saves = self.workspace.saves().map(|mut saves| {
             cx.spawn(async move |this, cx| {
                 while saves.changed().await.is_ok() {
@@ -449,10 +440,33 @@ impl Outliner {
 
 /* === Public Functions === */
 
+/// Runs the calls in a graph's queue on the window's thread, each with `run`. However many wait, the
+/// window answers input and draws once they have held it for a [`SLICE`].
+pub(crate) async fn pump(
+    outliner: &WeakEntity<Outliner>, mut jobs: Jobs, cx: &mut AsyncWindowContext,
+    run: impl Fn(&mut Outliner, Job, &mut Window, &mut Context<Outliner>),
+) {
+    let mut held = Duration::ZERO;
+    while let Some(job) = jobs.next().await {
+        if settled(outliner, cx).await.is_none() {
+            return;
+        }
+        let started = Instant::now();
+        if outliner.update_in(cx, |this, window, cx| run(this, job, window, cx)).is_err() {
+            return;
+        }
+        held += started.elapsed();
+        if held >= SLICE {
+            pause(cx).await;
+            held = Duration::ZERO;
+        }
+    }
+}
+
 /// Waits, without holding up the window, until the open graph's edits are on disk, so a call from
 /// outside finds them there and never waits for them on the window's thread. `None` once the window
 /// is gone.
-pub(crate) async fn settled(outliner: &WeakEntity<Outliner>, cx: &mut AsyncApp) -> Option<()> {
+async fn settled(outliner: &WeakEntity<Outliner>, cx: &mut AsyncApp) -> Option<()> {
     loop {
         // An Edit Made Meanwhile Is Waited for Too.
         let settling = outliner.read_with(cx, |this, _| (!this.workspace.is_settled()).then(|| this.workspace.settling())).ok()?;
@@ -567,4 +581,42 @@ fn owner_keys(path: &Path, server: &str) -> Result<Account, String> {
     let mut file = options.open(path).map_err(|error| format!("{}: {error}", path.display()))?;
     std::io::Write::write_all(&mut file, made.to_text().as_bytes()).map_err(|error| format!("{}: {error}", path.display()))?;
     Ok(made)
+}
+
+/* === Tests === */
+
+#[cfg(test)]
+mod tests {
+    // Named One by One: a Glob Would Bring In `gpui_kit::test` in Place of the Standard `#[test]`.
+    use crate::app::tests::open;
+    use crate::importing::SLICE;
+    use gpui_kit::TestAppContext;
+    use kastalia_engine::Access;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[gpui_kit::test]
+    fn waiting_calls_leave_the_window_its_turn(cx: &mut TestAppContext) {
+        let (_, outliner) = open(cx);
+        let host = outliner.read_with(cx, |this, _| this.service.as_ref().unwrap().host.clone());
+        let ran = Arc::new(AtomicUsize::new(0));
+        for _ in 0..3 {
+            let (host, ran) = (host.clone(), Arc::clone(&ran));
+            let call = async move {
+                let slow = move |_: &mut kastalia_engine::Graph<'_>| {
+                    std::thread::sleep(SLICE);
+                    ran.fetch_add(1, Ordering::Relaxed);
+                };
+                host.run("agent:test".into(), Access::Read, slow).await;
+            };
+            cx.executor().spawn(call).detach();
+        }
+        cx.run_until_parked();
+        assert_eq!(ran.load(Ordering::Relaxed), 1, "the second call waits for the window");
+        for _ in 0..3 {
+            cx.executor().advance_clock(SLICE);
+            cx.run_until_parked();
+        }
+        assert_eq!(ran.load(Ordering::Relaxed), 3);
+    }
 }

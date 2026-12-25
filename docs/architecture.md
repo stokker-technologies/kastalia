@@ -588,7 +588,8 @@ projection rows, clock and receipts in one transaction. Failed writes retain the
 batch for retry before another publication. In the app this transaction runs on a writer thread
 (`kastalia-storage`'s `Writer`): an edit copies out the rows it changed, hands them over and returns,
 so typing and drawing never wait for the disk. Calls from sync, agents and plugins start once earlier
-edits are stored, and are answered once their own are. Quitting and switching graphs wait for the
+edits are stored, and are answered once their own are. The window takes input and draws after every
+4 ms of such calls, however many wait. Quitting and switching graphs wait for the
 writer. The store restores the merge indexes from SQLite.
 On larger graphs, building the search index overlaps loading merge state. A restored
 merge keeps the newest explicit scalar candidate even when masked by a birth or waiting
@@ -614,7 +615,9 @@ the same replica loop as any other server, and serves the server through an iroh
 independent loop for each server a graph is on. `kastalia-runtime`'s `Workspace::apply_remote` applies
 remote operations outside personal undo using versions and structural replay. In the app, the network
 runs on its own Tokio runtime and every graph change arrives as a job on the window's thread, so the
-edit path is unchanged.
+edit path is unchanged. A page of changes comes in as several small jobs, sized to take about 4 ms
+each. What the replica only notes for itself, such as receipts, its cursor and keys (`LinkState` in
+`kastalia-storage`), it writes through a database connection of its own, away from the window.
 
 ## GUI
 

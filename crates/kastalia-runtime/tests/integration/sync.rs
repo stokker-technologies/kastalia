@@ -23,7 +23,7 @@ use kastalia_domain::{
     SetProperty,
 };
 use kastalia_runtime::Workspace;
-use kastalia_storage::{ChangeRecord, Envelope};
+use kastalia_storage::{ChangeRecord, Envelope, LinkState as _};
 
 /* === Structs === */
 
@@ -62,7 +62,7 @@ fn push(replica: &mut Workspace, host: &mut Workspace) {
             Some((envelope.device, envelope.counter, *seq))
         })
         .collect();
-    replica.acknowledge(1, &acks).unwrap();
+    replica.store_mut().acknowledge(1, &acks).unwrap();
 }
 
 /// The host's log after `after`, numbered as a server that received it in that order would.
@@ -975,7 +975,7 @@ fn independent_link_receipts() {
     let first = &ops[0];
     bridge.store_mut().park(b, &[(first.device, first.counter, "denied".into())], i64::MAX).unwrap();
     assert_eq!(bridge.store().unsent(b, 10).unwrap()[0].counter, ops[1].counter);
-    bridge.acknowledge(b, &[(ops[1].device, ops[1].counter, 1)]).unwrap();
+    bridge.store_mut().acknowledge(b, &[(ops[1].device, ops[1].counter, 1)]).unwrap();
     assert_eq!(bridge.store().cursor(b).unwrap(), 0);
     ops[0].server_seq = Some(2);
     ops[0].actor = "peer:Another name".into();

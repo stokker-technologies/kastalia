@@ -23,6 +23,7 @@ pub mod workspace;
 pub use error::{Error, Result};
 pub use harmos_runtime::state::Reversals;
 pub use kastalia_blobs::{BlobStore, Folder, Memory};
+pub use kastalia_storage::LinkState;
 pub use kastalia_storage::backup;
 pub use kastalia_storage::query::{Results as QueryResults, Row as QueryRow};
 pub use workspace::{

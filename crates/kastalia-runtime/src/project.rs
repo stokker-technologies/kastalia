@@ -865,6 +865,7 @@ mod tests {
     use super::*;
     use crate::QueryScope;
     use kastalia_domain::{Query, file_block, query};
+    use kastalia_storage::LinkState as _;
     use std::fs;
 
     /// Another device's version of a project file.

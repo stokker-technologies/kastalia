@@ -20,8 +20,8 @@ use kastalia_protocol::sync::v1::{SubscribeRequest, sync_service_client::SyncSer
 use super::*;
 use kastalia_engine::sync::account::NewKeys;
 use kastalia_engine::sync::sharing::{Pin, Shared};
-use kastalia_storage::Store;
 use kastalia_storage::relay::Relay;
+use kastalia_storage::{LinkState as _, Store};
 
 /* === Implementations === */
 
