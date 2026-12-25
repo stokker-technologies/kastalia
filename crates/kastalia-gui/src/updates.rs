@@ -12,8 +12,9 @@
 // without asking; the toolbar then offers "Restart to Update", and the update also goes in when the
 // app quits, or at the next launch if the app never quit cleanly. Help > Check for Updates… and the
 // Software Update dialog show every step, and installs that cannot replace themselves get the
-// download page instead. Network and disk work runs on a thread of its own that sends each new phase
-// to the UI, so nothing here touches typing or scrolling.
+// download page instead. Every graph is backed up before an update goes in. Network and disk work runs
+// on a thread of its own that sends each new phase to the UI, so nothing here touches typing or
+// scrolling.
 
 /* === Modules === */
 
@@ -104,6 +105,8 @@ pub(crate) enum Phase {
     Ready {
         release: Release,
         staged: Staged,
+        /// Why a graph could not be backed up first; the update then waits for the person.
+        unsafe_because: Option<String>,
     },
     Failed {
         error: String,
@@ -185,10 +188,15 @@ impl Outliner {
         .detach();
     }
 
-    /// Puts a staged update in place as the app quits, so the next launch runs it.
+    /// Puts a staged update in place as the app quits, so the next launch runs it. Without a backup of
+    /// every graph it stays staged, and the next launch tries again.
     fn install_on_quit(&mut self) {
-        let Phase::Ready { release, staged } = self.updates.phase() else { return };
+        let Phase::Ready { release, staged, .. } = self.updates.phase() else { return };
         self.updates.set(Phase::Idle);
+        // Mostly Done When the Update Was Staged; Only Graphs That Changed Since Are Copied Again.
+        if self.workspace.save_pending().is_err() || crate::backups::before_update(&self.graphs_to_back_up()).is_some() {
+            return tracing::warn!(version = %release.version, "not installing the update on quit without a backup of every graph");
+        }
         match self.updates.install.finish(&staged, false, crate::pack::label()) {
             Ok(()) => tracing::info!(version = %release.version, "installing the update on quit"),
             Err(error) => tracing::warn!(%error, "cannot install the update on quit"),
@@ -215,9 +223,10 @@ impl Outliner {
         // An Automatic Check Fetches a New Release Straight Away, Unless It Was Skipped.
         let fetch = !manual && self.settings.updates.automatic() && self.updates.can_install();
         let skip = self.settings.updates.skip.clone();
+        let graphs = self.graphs_to_back_up();
         self.run_update_worker("update-check", None, cx, move |send| match source.check(&current(), &install) {
             Ok(Some(release)) if fetch && release.asset.is_some() && skip.as_deref() != Some(release.version.to_string().as_str()) => {
-                fetch_update(&source, &install, release, true, send);
+                fetch_update(&source, &install, release, &graphs, true, send);
             }
             Ok(Some(release)) => send(Phase::Available(release)),
             Ok(None) => send(Phase::Current),
@@ -244,9 +253,10 @@ impl Outliner {
         });
     }
 
-    /// What a click on the toolbar badge does: restart into a staged update, or open the dialog.
+    /// What a click on the toolbar badge does: restart into a staged update, or open the dialog, which
+    /// also says why a graph could not be backed up for it.
     pub(crate) fn click_update_badge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.updates.phase(), Phase::Ready { .. }) {
+        if matches!(self.updates.phase(), Phase::Ready { unsafe_because: None, .. }) {
             self.restart_into_update(window, cx);
         } else {
             self.open_updates(window, cx);
@@ -362,17 +372,48 @@ impl Outliner {
             total: release.asset.as_ref().and_then(|asset| asset.size),
         });
         let install = self.updates.install.clone();
+        let graphs = self.graphs_to_back_up();
         self.run_update_worker("update-download", Some(release.clone()), cx, move |send| {
-            fetch_update(&source, &install, release, false, send);
+            fetch_update(&source, &install, release, &graphs, false, send);
         });
         cx.notify();
     }
 
+    /// Backs up every graph on a worker and then goes on to [`Self::install_and_quit`], or opens the
+    /// dialog, which says what could not be backed up.
+    fn restart_into_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Phase::Ready { release, staged, .. } = self.updates.phase() else { return };
+        if !self.ready_to_leave(window, cx) {
+            return;
+        }
+        self.updates.set(Phase::Installing(release.clone()));
+        cx.notify();
+        let graphs = self.graphs_to_back_up();
+        let backed_up = cx.background_spawn(async move { crate::backups::before_update(&graphs) });
+        cx.spawn_in(window, async move |this, cx| {
+            let unsafe_because = backed_up.await;
+            this.update_in(cx, |this, window, cx| {
+                let safe = unsafe_because.is_none();
+                this.updates.set(Phase::Ready { release, staged, unsafe_because });
+                cx.notify();
+                match safe {
+                    true => this.install_and_quit(window, cx),
+                    false if window.has_active_dialog(cx) => {}
+                    false => this.open_updates(window, cx),
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Puts the staged release in place and quits; the new version starts once this one has exited
     /// (on Windows, the update helper swaps the files first).
-    fn restart_into_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Phase::Ready { release, staged } = self.updates.phase() else { return };
-        self.commit_text(window, cx);
+    fn install_and_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Phase::Ready { release, staged, .. } = self.updates.phase() else { return };
+        if !self.ready_to_leave(window, cx) {
+            return;
+        }
         match self.updates.install.finish(&staged, true, crate::pack::label()) {
             Ok(()) => {
                 tracing::info!(version = %release.version, "restarting into the update");
@@ -424,6 +465,10 @@ pub(crate) fn install_pending() -> bool {
         }
         let exe = std::env::current_exe();
         return exe.and_then(|exe| std::process::Command::new(exe).args(std::env::args_os().skip(1)).spawn()).is_ok();
+    }
+    // The App Then Starts As It Is and Says in Its Update Dialog What Could Not Be Backed Up.
+    if crate::backups::before_update(&crate::backups::listed(&crate::registry::load(&settings::config_dir()))).is_some() {
+        return false;
     }
     match install.finish(&staged, true, crate::pack::label()) {
         Ok(()) => {
@@ -580,12 +625,13 @@ fn render_dialog(entity: &Entity<Outliner>, cx: &App) -> AnyElement {
     let palette = Palette::get(cx);
     let text = |text: String| div().child(text);
     let muted = |text: String| div().text_size(ui(13.)).text_color(palette.muted).child(text);
-    let action = |id: &'static str, label: &'static str, run: fn(&mut Outliner, &mut Window, &mut Context<Outliner>)| {
+    let button = |id: &'static str, label: &'static str, run: fn(&mut Outliner, &mut Window, &mut Context<Outliner>)| {
         let outliner = entity.downgrade();
-        Button::new(id).label(label).small().primary().on_click(move |_, window, cx| {
+        Button::new(id).label(label).small().on_click(move |_, window, cx| {
             outliner.update(cx, |this, cx| run(this, window, cx)).ok();
         })
     };
+    let action = |id, label, run| button(id, label, run).primary();
     let page = |release: Option<&Release>| {
         let url = release
             .and_then(|release| release.page.clone())
@@ -633,11 +679,26 @@ fn render_dialog(entity: &Entity<Outliner>, cx: &App) -> AnyElement {
                     .child(div().h_full().rounded_full().bg(palette.accent).w(relative(fraction.unwrap_or(0.)))),
             )
         }
-        Phase::Installing(release) => body.child(text(format!("Installing {} {}…", crate::pack::label(), release.version))),
+        Phase::Installing(release) => body
+            .child(text(format!("Installing {} {}…", crate::pack::label(), release.version)))
+            .child(muted("Every graph is backed up first.".into())),
+        Phase::Ready {
+            release, unsafe_because: Some(reason), ..
+        } => body
+            .child(text(format!("{} {} is ready, but was not installed.", crate::pack::label(), release.version)))
+            .child(muted(format!("{reason} Updating goes on once every graph has a backup, or without one if you say so.")))
+            .child(
+                h_stack()
+                    .gap_2()
+                    .child(action("update-restart", "Try Again", |this, window, cx| this.restart_into_update(window, cx)))
+                    .child(
+                        button("update-anyway", "Update Without Backup", |this, window, cx| this.install_and_quit(window, cx)).outline(),
+                    ),
+            ),
         Phase::Ready { release, .. } => body
             .child(text(format!("{} {} is downloaded, verified and ready to install.", crate::pack::label(), release.version)))
             .child(muted(format!(
-                "Restart Now closes {0}, updates it and opens it again. Otherwise the update goes in when you quit {0}.",
+                "Restart Now backs up every graph, updates {0} and opens it again. Otherwise the same happens when you quit {0}.",
                 crate::pack::label()
             )))
             .children(notes(&release, &palette, cx))
@@ -741,8 +802,9 @@ fn updates_dir() -> PathBuf {
 
 /// Downloads `release`, checks its signature and stages it beside the install, sending each phase.
 /// A `quiet` (automatic) fetch that fails goes back to offering the release, so the person can see
-/// it and try from the dialog, where the reason shows.
-fn fetch_update(source: &Source, install: &Install, release: Release, quiet: bool, send: &dyn Fn(Phase)) {
+/// it and try from the dialog, where the reason shows. Once it is staged, `graphs` are backed up here, so
+/// little is left to copy when the update goes in.
+fn fetch_update(source: &Source, install: &Install, release: Release, graphs: &[(String, PathBuf)], quiet: bool, send: &dyn Fn(Phase)) {
     let folder = updates_dir();
     send(Phase::Downloading {
         release: release.clone(),
@@ -757,7 +819,11 @@ fn fetch_update(source: &Source, install: &Install, release: Release, quiet: boo
     send(match staged {
         Ok(staged) => {
             tracing::info!(version = %release.version, "update staged");
-            Phase::Ready { release, staged }
+            Phase::Ready {
+                release,
+                staged,
+                unsafe_because: crate::backups::before_update(graphs),
+            }
         }
         Err(error) if quiet => {
             tracing::warn!(%error, "background update failed");

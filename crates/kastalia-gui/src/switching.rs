@@ -47,7 +47,6 @@ pub(crate) enum Doing {
     Opening,
     Closing,
     Deleting,
-    Restoring,
 }
 
 /* === Traits === */
@@ -70,7 +69,6 @@ impl Busy {
             Doing::Opening => "opened",
             Doing::Closing => "closed",
             Doing::Deleting => "deleted",
-            Doing::Restoring => "restored",
         };
         Some(format!("{name} is being {doing}."))
     }
