@@ -18,3 +18,4 @@ jobs:
       - uses: actions/checkout@v4
       - run: python3 crates/kastalia-runtime/examples/lanes_wal.py
         shell: bash
+# Second run
