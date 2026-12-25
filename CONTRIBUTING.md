@@ -57,6 +57,9 @@ Commit title (`feat:`, `fix:`, `docs:` …), since the release notes are generat
 Before you push, run `mise run check` and `mise run test`. Read
 [docs/architecture.md](docs/architecture.md) before changing crate ownership or the edit model.
 
+Examples, tests and documentation use made-up names (`example`, `lab`, `margaret`), never a real
+company, customer or person.
+
 Code must be written from scratch: do not copy code from GPL projects, including Logseq and Zed's
 GPL editor crates. New dependencies must use a license that `tools/config/deny.toml` allows.
 By contributing you agree that your contribution is licensed under Apache-2.0.

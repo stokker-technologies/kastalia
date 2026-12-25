@@ -24,7 +24,7 @@ fn list(owner: &AccountKey, member: &AccountKey, link: &LinkSecret) -> MemberLis
     MemberList {
         graph: "g1".into(),
         version: 3,
-        owner: "riccardo".into(),
+        owner: "margaret".into(),
         owner_keys: Identity::new(&owner.public(), None),
         owner_name: b"sealed".to_vec(),
         keys: vec![ListedKey::from(&key)],

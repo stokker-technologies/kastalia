@@ -338,24 +338,24 @@ mod tests {
             refs,
             Node::block(
                 page,
-                format!("see {} at #time(1:02, {}), {{{{embed [[Notes]]}}}} and @riccardo", markup::id_ref(target), markup::id_ref(target)),
+                format!("see {} at #time(1:02, {}), {{{{embed [[Notes]]}}}} and @margaret", markup::id_ref(target), markup::id_ref(target)),
             ),
         );
         graph.nodes.insert(stale, Node::block(page, format!("gone {}", markup::id_ref(NodeId(99)))));
         let index = Index::build(&graph);
-        let reserved = |name: &str| matches!(name, "use-sqlite" | "riccardo");
+        let reserved = |name: &str| matches!(name, "use-sqlite" | "margaret");
         assert_eq!(ensure(&graph, &index, target, reserved).unwrap().0, "use-sqlite-2");
         for escape in [true, false] {
             let edit = to_labels(&graph, &index, escape, reserved).unwrap();
             assert_eq!(edit.labels, [set(target, "use-sqlite-2")]);
-            assert!(edit.blocks.iter().any(|edit| edit.content.ends_with("and @riccardo")));
+            assert!(edit.blocks.iter().any(|edit| edit.content.ends_with("and @margaret")));
         }
         let edit = to_labels(&graph, &index, true, |_| false).unwrap();
         assert_eq!(edit.labels, [set(target, "use-sqlite")]);
         let contents: Vec<(NodeId, &str)> = edit.blocks.iter().map(|edit| (edit.block, edit.content.as_str())).collect();
         assert_eq!(
             contents,
-            [(other, "#embed(<use-sqlite>)"), (refs, "see @use-sqlite at #time(1:02, <use-sqlite>), #embed(\"Notes\") and \\@riccardo"),]
+            [(other, "#embed(<use-sqlite>)"), (refs, "see @use-sqlite at #time(1:02, <use-sqlite>), #embed(\"Notes\") and \\@margaret"),]
         );
         crate::Edit::from(edit).commit_to(&mut graph).unwrap();
         assert_eq!(graph.node(target).and_then(label_of), Some("use-sqlite"));
@@ -367,7 +367,7 @@ mod tests {
         let renamed = rename(&graph, &index, target, "sqlite").unwrap();
         assert_eq!(renamed.labels, [set(target, "sqlite")]);
         let rewritten: Vec<&str> = renamed.blocks.iter().map(|edit| edit.content.as_str()).collect();
-        assert_eq!(rewritten, ["#embed(<sqlite>)", "see @sqlite at #time(1:02, <sqlite>), #embed(\"Notes\") and \\@riccardo"]);
+        assert_eq!(rewritten, ["#embed(<sqlite>)", "see @sqlite at #time(1:02, <sqlite>), #embed(\"Notes\") and \\@margaret"]);
         assert!(rename(&graph, &index, target, "bad name").is_none());
 
         let map = labels(&graph);

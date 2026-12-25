@@ -1,4 +1,4 @@
-# Project Policy Owned by the Hub
+# Project Policy
 # Native manifests own package metadata; mise owns executable recipes.
 # Defaults stay implicit. Commented sections do not declare configuration.
 

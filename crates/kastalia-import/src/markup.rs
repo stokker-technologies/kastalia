@@ -401,7 +401,7 @@ mod tests {
         converts("#to-do #area/work #quote", "#to-do #tag(\"area/work\") #tag(\"quote\")");
         converts("<% today %> at <% time %> on <% current page %>, <% weather %>", "#today at #time on #page.title, <% weather %>");
         converts("a#b", "a\\#b");
-        converts("ask @riccardo or me@example.com", "ask \\@riccardo or me@example.com");
+        converts("ask @margaret or me@example.com", "ask \\@margaret or me@example.com");
         converts("#time(1:02) and #time", "#time(1:02) and #tag(\"time\")");
         converts("**bold [[with ** link]]**", "*bold [[with ** link]]*");
     }
