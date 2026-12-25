@@ -205,7 +205,7 @@ pub(crate) fn build(folder: &Path, title: &str, outline: &Outline) -> Result<(Wo
     }
     std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
     let mut workspace = Workspace::open(folder.join("graph.db")).map_err(|error| error.to_string())?;
-    kastalia_import::apply(&mut workspace, "builtin", outline).map_err(|error| error.to_string())?;
+    kastalia_import::apply(&mut workspace, "builtin", outline.clone()).map_err(|error| error.to_string())?;
     let page = workspace.index().find_page(title).ok_or_else(|| "the page was not written".to_owned())?;
     Ok((workspace, page))
 }

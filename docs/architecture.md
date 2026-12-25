@@ -621,6 +621,7 @@ unchanged.
 | `page` | Page, journal and reference rendering |
 | `stream` | The main column as a list of items (a page's head, each block, each referencing page) that lays out and draws only the ones in view, keeps the focused one drawn, and scrolls to a block |
 | `media` | Recording probes, session playback, inline audio controls and the compact player |
+| `importing` | File > Import: reads the folder and stores its files on a worker, and adds a few pages at a time between frames |
 | `panels` | The right sidebar and its panels (Pages, Agent Edits with agent pairing), chosen under View > Panels |
 | `views` | Tags, properties and the headings the views share |
 | `graph_view` | Graph View: the board that pans and zooms, its filters (kept per graph in `settings.toml`) and its menus |

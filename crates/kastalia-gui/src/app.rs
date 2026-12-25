@@ -1834,56 +1834,6 @@ impl Outliner {
         }
     }
 
-    /// Asks for a Logseq DB graph, its folder or `db.sqlite`, imports it and says what came over.
-    pub(crate) fn import_logseq(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_text(window, cx);
-        let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: true,
-            multiple: false,
-            prompt: Some("Import Logseq Graph".into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(mut paths))) = paths.await else { return };
-            let Some(path) = paths.pop() else { return };
-            this.update(cx, |this, cx| {
-                let result = kastalia_import::import_logseq(&mut this.workspace, &path);
-                match result {
-                    Ok(report) => this.inform(report.summary()),
-                    Err(error) => this.status = Some(format!("Import failed: {error}").into()),
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// Asks for a folder of Markdown files, a Logseq file graph or an Obsidian vault, or one Markdown
-    /// file, imports it and says what came over.
-    pub(crate) fn import_markdown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_text(window, cx);
-        let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: true,
-            multiple: false,
-            prompt: Some("Import Markdown".into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(mut paths))) = paths.await else { return };
-            let Some(path) = paths.pop() else { return };
-            this.update(cx, |this, cx| {
-                match kastalia_import::import_markdown(&mut this.workspace, &path) {
-                    Ok(report) => this.inform(report.summary()),
-                    Err(error) => this.status = Some(format!("Import failed: {error}").into()),
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
     pub(crate) fn toggle_favorite(&mut self, page: NodeId, cx: &mut Context<Self>) {
         let favorite = self.derived.favorites(&self.workspace).contains(&page);
         let value = (!favorite).then(|| Property {
