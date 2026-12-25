@@ -43,7 +43,7 @@ use kastalia_runtime::{QueryScope, Workspace};
 pub type Groups = Rc<Vec<(NodeId, Vec<NodeId>)>>;
 
 /// What a tag tags: pages, then blocks grouped by page.
-pub type Tagging = Rc<(Vec<NodeId>, Vec<(NodeId, Vec<NodeId>)>)>;
+pub type Tagging = Rc<(Vec<NodeId>, Groups)>;
 
 /* === Structs === */
 
@@ -138,7 +138,11 @@ impl Derived {
     /// What the tag page `page` tags: pages, then blocks grouped by page.
     pub fn tagging(&self, workspace: &Workspace, page: NodeId) -> Tagging {
         self.with(workspace, |cache| {
-            cache.tagging.entry(page).or_insert_with(|| Rc::new(workspace.read(|graph| workspace.index().tagging(graph, page)))).clone()
+            let find = || {
+                let (pages, blocks) = workspace.read(|graph| workspace.index().tagging(graph, page));
+                Rc::new((pages, Rc::new(blocks)))
+            };
+            cache.tagging.entry(page).or_insert_with(find).clone()
         })
     }
 

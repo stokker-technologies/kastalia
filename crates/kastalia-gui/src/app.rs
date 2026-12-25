@@ -243,8 +243,8 @@ pub struct Outliner {
     pub(crate) find: crate::find::FindBar,
     /// The command palette, opened with Ctrl+Shift+P.
     pub(crate) palette_state: crate::palette::Palette,
-    /// The main column's scroll, which the find bar moves to its current match.
-    pub(crate) main_scroll: ScrollHandle,
+    /// What the main column shows of a page or the journals, and where it is scrolled to.
+    pub(crate) stream: crate::stream::Stream,
     /// The page whose title is being edited, and its field.
     pub(crate) renaming: Option<NodeId>,
     pub(crate) title_input: Entity<InputState>,
@@ -576,7 +576,7 @@ impl Outliner {
             search,
             find,
             palette_state,
-            main_scroll: ScrollHandle::new(),
+            stream: crate::stream::Stream::default(),
             link_preview: None,
             call_docs: None,
             spelling: crate::spelling::SpellState::default(),
@@ -1642,6 +1642,10 @@ impl Outliner {
             self.edit_host = None;
         }
         self.editing = Some(block);
+        // The Keyboard Moves the View Along; a Press Is on a Block Already in Sight.
+        if window.last_input_was_keyboard() {
+            self.stream.reveal(block);
+        }
         self.editing_from.clone_from(&content);
         self.editing_start.clone_from(&content);
         self.present_here();
@@ -2190,7 +2194,7 @@ impl Outliner {
         cx.notify();
     }
 
-    /// Unfolds every folded block above `block`, so it shows on its page, as one undoable edit each.
+    /// Unfolds every folded block above `block`, as one undoable edit each, and scrolls to it.
     pub(crate) fn reveal(&mut self, block: NodeId, cx: &mut Context<Self>) {
         let folded: Vec<NodeId> = self.workspace.read(|graph| {
             let mut out = Vec::new();
@@ -2208,6 +2212,7 @@ impl Outliner {
             let result = self.workspace.apply(SetCollapsed { block: ancestor, collapsed: false });
             self.report(result);
         }
+        self.stream.reveal(block);
         cx.notify();
     }
 
@@ -2280,7 +2285,7 @@ impl Render for Outliner {
             return self.render_lock(cx);
         }
         if self.reader {
-            return self.render_reader(cx);
+            return self.render_reader(window, cx);
         }
         // The Focus Is Settled Once This Frame Is Drawn, so a Pane Closed in an Earlier One No Longer Counts.
         let pane = self.pdf.view.is_some() || self.pdf.epub.is_some();
@@ -2454,7 +2459,7 @@ impl Render for Outliner {
                     .flex_1()
                     .min_h_0()
                     .child(self.render_sidebar(cx))
-                    .child(self.render_main(cx))
+                    .child(self.render_main(window, cx))
                     .children(self.render_pdf_pane(window, cx))
                     .when(self.settings.right_sidebar, |row| row.child(self.render_right(cx))),
             )

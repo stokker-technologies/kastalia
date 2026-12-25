@@ -103,6 +103,7 @@ mod slash;
 mod snippet;
 mod sources;
 mod spelling;
+mod stream;
 mod sync_status;
 mod syntax;
 mod system;

@@ -618,6 +618,7 @@ unchanged.
 | `app` | The `Outliner` view state, actions, key bindings and every command that commits an edit |
 | `sidebar` | Graph switcher, finder, navigation, favorites, recent pages and the create button |
 | `page` | Page, journal and reference rendering |
+| `stream` | The main column as a list of items (a page's head, each block, each referencing page) that lays out and draws only the ones in view, keeps the focused one drawn, and scrolls to a block |
 | `media` | Recording probes, session playback, inline audio controls and the compact player |
 | `panels` | The right sidebar and its panels (Pages, Agent Edits with agent pairing), chosen under View > Panels |
 | `views` | Tags, properties and the headings the views share |

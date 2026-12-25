@@ -85,6 +85,15 @@ pub struct FileDetails {
     pub caption: Entity<InputState>,
 }
 
+/// A row of an outline: a block `depth` levels deep, and for a layout block the blocks it draws side
+/// by side, with their depths.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Row {
+    block: NodeId,
+    depth: usize,
+    inside: Vec<(NodeId, usize)>,
+}
+
 /// Runs a command of the right-click menu of a file in the edited block's text, named by its hash.
 #[derive(Action, Clone, Debug, PartialEq)]
 #[action(namespace = kastalia, no_json)]
@@ -124,6 +133,13 @@ pub(crate) enum FileCommand {
 
 /* === Implementations === */
 
+impl Row {
+    /// Whether the row shows `block`.
+    pub fn holds(&self, block: NodeId) -> bool {
+        self.block == block || self.inside.iter().any(|(id, _)| *id == block)
+    }
+}
+
 impl Holder {
     /// The block whose text holds the file, when one does.
     fn text(self) -> Option<NodeId> {
@@ -162,21 +178,31 @@ impl Attachments {
 impl Outliner {
     /// The rows of an outline, each a block `depth` levels deep, as shown in the embeds `hosts`.
     pub(crate) fn render_rows(&self, rows: Vec<(NodeId, usize)>, hosts: &[NodeId], cx: &mut Context<Self>) -> Vec<AnyElement> {
+        self.rows(&rows).iter().map(|row| self.render_row(row, hosts, cx)).collect()
+    }
+
+    /// The rows drawn for the blocks of an outline, each `depth` levels deep.
+    pub(crate) fn rows(&self, blocks: &[(NodeId, usize)]) -> Vec<Row> {
         let mut out = Vec::new();
         let mut at = 0;
-        while at < rows.len() {
-            let (id, depth) = rows[at];
+        while let Some(&(block, depth)) = blocks.get(at) {
+            let below = &blocks[at + 1..];
             // A Layout Block Takes Its Subtree Along, to Draw Its Children Side by Side.
-            if let Some(layout) = self.layout_of(id) {
-                let end = rows[at + 1..].iter().position(|(_, level)| *level <= depth).map_or(rows.len(), |offset| at + 1 + offset);
-                out.push(self.render_layout(id, depth, layout, &rows[at + 1..end], hosts, cx));
-                at = end;
-                continue;
-            }
-            out.push(self.render_block_in(id, depth, hosts, cx));
-            at += 1;
+            let inside = match self.layout_of(block) {
+                Some(_) => below.iter().take_while(|(_, level)| *level > depth).copied().collect(),
+                None => Vec::new(),
+            };
+            at += 1 + inside.len();
+            out.push(Row { block, depth, inside });
         }
         out
+    }
+
+    pub(crate) fn render_row(&self, row: &Row, hosts: &[NodeId], cx: &mut Context<Self>) -> AnyElement {
+        match self.layout_of(row.block) {
+            Some(layout) => self.render_layout(row.block, row.depth, layout, &row.inside, hosts, cx),
+            None => self.render_block_in(row.block, row.depth, hosts, cx),
+        }
     }
 
     /// The files of `block`'s text or rows that show more than their card, under the text: its images

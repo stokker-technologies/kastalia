@@ -26,8 +26,7 @@ use gpui_kit::*;
 
 // Local Imports
 use crate::app::{JOURNAL_DAYS, Outliner, Route, key};
-use crate::components::h_stack;
-use crate::page::{block_tree, column};
+use crate::components::{h_stack, v_stack};
 use crate::theme::ui;
 use kastalia_domain::markup::plain;
 use kastalia_domain::{CollapseBlocks, Kind, NodeId};
@@ -142,8 +141,8 @@ impl Outliner {
         cx.notify();
     }
 
-    /// A zoomed block: the trail to it, then it and its children as the page's outline.
-    pub(crate) fn render_zoom(&self, block: NodeId, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The trail to a zoomed block: its page and the blocks above it.
+    pub(crate) fn render_trail(&self, block: NodeId, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
         let trail = self.workspace.read(|graph| {
             let mut steps = Vec::new();
@@ -159,11 +158,9 @@ impl Outliner {
             steps.reverse();
             (graph.node(block).is_some()).then_some(steps)
         });
-        let Some(trail) = trail else { return column(cx).child("This block no longer exists.").into_any_element() };
-        let visible = self.workspace.read(|graph| graph.visible(block));
-        column(cx)
-            .pt_10()
-            .child(h_stack().id("zoom-trail").gap_1p5().flex_wrap().pb_4().text_size(ui(13.)).text_color(palette.muted).children(
+        let Some(trail) = trail else { return v_stack().child("This block no longer exists.") };
+        v_stack().pt_10().child(
+            h_stack().id("zoom-trail").gap_1p5().flex_wrap().pb_4().text_size(ui(13.)).text_color(palette.muted).children(
                 trail.into_iter().enumerate().flat_map(|(position, (id, kind, text))| {
                     let route = match kind {
                         Kind::Page => Route::Page(id),
@@ -180,13 +177,8 @@ impl Outliner {
                     let separator = (position > 0).then(|| crate::components::crumb_separator(&palette).into_any_element());
                     separator.into_iter().chain(std::iter::once(step))
                 }),
-            ))
-            .child(block_tree().id(("zoomed", key(block))).child(self.render_block(block, 0, cx)).children(self.render_rows(
-                visible.into_iter().map(|(id, depth)| (id, depth + 1)).collect(),
-                &[],
-                cx,
-            )))
-            .into_any_element()
+            ),
+        )
     }
 }
 

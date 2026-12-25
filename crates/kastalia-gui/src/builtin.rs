@@ -144,13 +144,8 @@ impl Outliner {
     }
 
     /// A built-in page: the page alone, scrolling, with full-screen diagrams and link cards.
-    pub(crate) fn render_reader(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_reader(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let palette = self.palette;
-        let body = match self.route {
-            Route::Block(block) => self.render_zoom(block, cx).into_any_element(),
-            Route::Page(page) => self.render_page(page, cx).into_any_element(),
-            _ => div().into_any_element(),
-        };
         div()
             .relative()
             .flex()
@@ -160,7 +155,7 @@ impl Outliner {
             .bg(palette.ground)
             .text_color(palette.ink)
             .font_family(theme::sans_family())
-            .child(div().id("main").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.main_scroll).child(body))
+            .child(self.render_stream(window, cx))
             .children(self.render_diagram_board(cx))
             .children(self.render_image_board(cx))
             .children(self.render_link_preview(cx))
