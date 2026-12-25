@@ -339,13 +339,17 @@ impl MediaPlayer {
         let mut player = Player::open_at(track.path.clone(), at, self.speed, self.volume);
         let events = player.take_events();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        std::thread::spawn(move || {
+        let forward = move || {
             while let Ok(event) = events.recv() {
                 if tx.send(event).is_err() {
                     break;
                 }
             }
-        });
+        };
+        // GPUI's Test Scheduler Refuses Wakes From Other Threads, So Tests Hand Events In Themselves.
+        if !cfg!(test) {
+            std::thread::spawn(forward);
+        }
         // Dropping the Task on Replacement Discards Events From the Old Stream.
         self.events = Some(cx.spawn(async move |this, cx| {
             while let Some(event) = rx.recv().await {
