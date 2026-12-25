@@ -29,7 +29,6 @@ use gpui_kit::*;
 
 // Local Imports
 use crate::app::{Outliner, Route, key};
-use crate::clipboard::{self, Copy};
 use crate::components::{Card, Tab, ToolButton, h_stack, label, v_stack};
 use crate::page::agent_badge;
 use crate::settings::Panel;
@@ -393,10 +392,8 @@ fn snippet(id: &'static str, title: &str, content: String, palette: &Palette, cx
         .gap_1()
         .child(h_stack().child(div().flex_1().child(label(title, palette))).child(ToolButton::new(id, "copy").on_click(cx.listener(
             move |this, _, _, cx| {
-                match clipboard::copy(Copy::Text(copied.clone()), cx) {
-                    Ok(()) => this.inform("Copied. Paste it into your agent's settings.".to_owned()),
-                    Err(error) => this.status = Some(error.into()),
-                }
+                cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+                this.inform("Copied. Paste it into your agent's settings.");
                 cx.notify();
             },
         ))))

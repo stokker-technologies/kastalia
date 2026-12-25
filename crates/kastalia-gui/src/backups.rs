@@ -206,14 +206,15 @@ impl Outliner {
                 match opened {
                     Ok((name, missing)) => {
                         this.save_registry();
-                        this.switch_graph(&name, window, cx);
-                        // A Graph That Could Not Be Opened Has Said Why.
-                        if this.graph_name == name {
-                            this.inform(format!(
-                                "Restored the backup as the graph {name}.{}",
-                                missing_text(missing, "not in the backup, so the graph does not have")
-                            ));
-                        }
+                        let missing = missing_text(missing, "not in the backup, so the graph does not have");
+                        let told = format!("Restored the backup as the graph {name}.{missing}");
+                        this.switch_then(&name, window, cx, move |this, opened, _, cx| {
+                            // A Graph That Could Not Be Opened Has Said Why.
+                            if opened {
+                                this.inform(told);
+                                cx.notify();
+                            }
+                        });
                     }
                     Err(error) => this.status = Some(format!("Cannot restore {stem}: {error}").into()),
                 }

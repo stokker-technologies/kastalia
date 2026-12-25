@@ -530,7 +530,7 @@ impl Outliner {
     /// recent pages, its approved agents and whether it opens on start. A closed graph's own folder
     /// is renamed too. Whether it was renamed; a failure shows in the dialog.
     pub(crate) fn rename_graph(&mut self, name: &str, to: &str, cx: &mut Context<Self>) -> bool {
-        if self.refuse_deleting(name, cx) {
+        if self.refuse_busy(name, cx) {
             return false;
         }
         let open = name.eq_ignore_ascii_case(&self.graph_name);
@@ -598,19 +598,24 @@ impl Outliner {
         others().find(|graph| self.registry.is_default(&graph.name)).or_else(|| others().next()).map(|graph| graph.name.clone())
     }
 
-    /// Opens another graph when `name` is the open one, so it can be removed. Whether `name` is no
-    /// longer open: false when there is no other graph or the open one cannot be left yet.
-    fn leave_graph(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// Opens another graph when `name` is the open one, then calls `then` to remove `name`. It is not
+    /// called when there is no other graph or the open one cannot be left yet.
+    fn leave_graph(
+        &mut self, name: &str, window: &mut Window, cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         if !name.eq_ignore_ascii_case(&self.graph_name) {
-            return true;
+            return then(self, window, cx);
         }
         let Some(fallback) = self.fallback_graph(name) else {
             self.status = Some("Add another graph before removing the only one.".into());
-            cx.notify();
-            return false;
+            return cx.notify();
         };
-        self.switch_graph(&fallback, window, cx);
-        !name.eq_ignore_ascii_case(&self.graph_name)
+        self.switch_then(&fallback, window, cx, move |this, opened, window, cx| {
+            if opened {
+                then(this, window, cx);
+            }
+        });
     }
 
     /// Asks how to remove a graph. A local graph comes off the list with its files kept, or is
@@ -629,15 +634,13 @@ impl Outliner {
         let (name, confirm_name, run_name) = (name.to_owned(), name.to_owned(), name.to_owned());
         crate::dialog::Form::new("Remove Graph", move |window, cx| {
             run.update(cx, |this, cx| {
-                if !this.leave_graph(&run_name, window, cx) {
-                    return;
-                }
-                match (this.removal, synced) {
-                    (Removal::Keep, false) => this.forget_graph(&run_name, cx),
-                    (Removal::Destroy, false) => this.delete_graph(&run_name, format!("Deleted {run_name}; its data is in the trash."), cx),
-                    (Removal::Keep, true) => this.leave_server_graph(&run_name, cx),
-                    (Removal::Destroy, true) => this.delete_server_graph(&run_name, window, cx),
-                }
+                let (name, removal) = (run_name.clone(), this.removal);
+                this.leave_graph(&run_name, window, cx, move |this, window, cx| match (removal, synced) {
+                    (Removal::Keep, false) => this.forget_graph(&name, cx),
+                    (Removal::Destroy, false) => this.delete_graph(&name, format!("Deleted {name}; its data is in the trash."), cx),
+                    (Removal::Keep, true) => this.leave_server_graph(&name, cx),
+                    (Removal::Destroy, true) => this.delete_server_graph(&name, window, cx),
+                });
             })
             .ok();
         })

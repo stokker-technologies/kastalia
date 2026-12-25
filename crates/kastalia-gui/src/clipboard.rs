@@ -20,9 +20,9 @@
 // Standard Library Imports
 
 // Third Party Imports
-use gpui_kit::{App, ClipboardItem};
+use gpui_kit::{App, AppContext as _, Task};
 #[cfg(not(windows))]
-use gpui_kit::{Image, ImageFormat};
+use gpui_kit::{ClipboardItem, Image, ImageFormat};
 
 // Local Imports
 
@@ -36,42 +36,31 @@ use gpui_kit::{Image, ImageFormat};
 
 /* === Enums === */
 
-/// Something to put on the clipboard.
-pub enum Copy {
-    Text(String),
-    /// An image's encoded bytes, in a format named by its media type or extension.
-    Image {
-        bytes: Vec<u8>,
-        kind: String,
-    },
-}
-
 /* === Traits === */
 
 /* === Implementations === */
 
 /* === Public Functions === */
 
-/// Puts `item` on the clipboard, replacing what was there. Images are re-encoded as PNG.
-pub fn copy(item: Copy, cx: &mut App) -> Result<(), String> {
-    match item {
-        Copy::Text(text) => {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
+/// Puts the image `read` returns on the clipboard: its encoded bytes, in a format named by its media
+/// type or extension. It is read and encoded as PNG on a worker.
+pub fn copy_image(read: impl FnOnce() -> Result<(Vec<u8>, String), String> + Send + 'static, cx: &App) -> Task<Result<(), String>> {
+    let encode = move || {
+        let (bytes, kind) = read()?;
+        png(bytes, &kind)
+    };
+    #[cfg(windows)]
+    {
+        cx.background_spawn(async move { windows::write(&encode()?) })
+    }
+    #[cfg(not(windows))]
+    {
+        let encoded = cx.background_spawn(async move { encode() });
+        cx.spawn(async move |cx| {
+            let png = encoded.await?;
+            cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(ImageFormat::Png, png))));
             Ok(())
-        }
-        Copy::Image { bytes, kind } => {
-            let png = png(&bytes, &kind)?;
-            #[cfg(windows)]
-            {
-                let _ = cx;
-                windows::write(&png)
-            }
-            #[cfg(not(windows))]
-            {
-                cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(ImageFormat::Png, png)));
-                Ok(())
-            }
-        }
+        })
     }
 }
 
@@ -123,12 +112,12 @@ fn format_of(kind: &str) -> Option<image::ImageFormat> {
     }
 }
 
-fn png(bytes: &[u8], kind: &str) -> Result<Vec<u8>, String> {
+fn png(bytes: Vec<u8>, kind: &str) -> Result<Vec<u8>, String> {
     let format = format_of(kind).ok_or_else(|| format!("Cannot copy a {kind} file as an image."))?;
     if format == image::ImageFormat::Png {
-        return Ok(bytes.to_vec());
+        return Ok(bytes);
     }
-    let decoded = image::load_from_memory_with_format(bytes, format).map_err(|error| format!("Cannot read the image: {error}"))?;
+    let decoded = image::load_from_memory_with_format(&bytes, format).map_err(|error| format!("Cannot read the image: {error}"))?;
     let mut png = Vec::new();
     decoded
         .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
@@ -223,10 +212,10 @@ mod tests {
     fn images_become_png_and_other_files_are_refused() {
         let mut jpeg = Vec::new();
         image::RgbImage::new(3, 2).write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg).unwrap();
-        let png = png(&jpeg, "image/jpeg").unwrap();
+        let png = png(jpeg, "image/jpeg").unwrap();
         assert_eq!(image::guess_format(&png).unwrap(), image::ImageFormat::Png);
         assert!(is_image("photo.JPG") && !is_image("application/pdf"));
-        assert!(super::png(b"%PDF", "application/pdf").is_err());
+        assert!(super::png(b"%PDF".to_vec(), "application/pdf").is_err());
     }
 
     #[::core::prelude::v1::test]

@@ -28,7 +28,7 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Context, Entity, IntoElement, SharedString, WeakEntity, Window, div, px};
+use gpui_kit::{AnyElement, App, ClipboardItem, Context, Entity, IntoElement, SharedString, WeakEntity, Window, div, px};
 use kastalia_crypto::link::LinkSecret;
 use kastalia_engine::sync::sharing::{
     self, Change, MACHINE_DAYS, MOST_MACHINE_DAYS, NewLink, NewMachine, OpenLink, Person, Pin, Pins, Shared,
@@ -299,7 +299,7 @@ impl Outliner {
         };
         self.ask_sharing(Some(change), window, cx, move |this, _, cx| {
             let link = link.to_string();
-            crate::clipboard::copy(crate::clipboard::Copy::Text(link.clone()), cx).ok();
+            cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
             this.share.last_link = Some(link);
             // Either One Carries What Opens the Graph, So Whoever Holds It Can Read It.
             this.inform(match is_machine {
@@ -637,7 +637,7 @@ impl Outliner {
                         .child(icon("link", palette.muted, 14.))
                         .child(div().flex_1().min_w_0().truncate().text_size(ui(12.)).text_color(palette.muted).child(link.clone()))
                         .child(Button::new("share-copy").label("Copy").small().ghost().on_click(cx.listener(move |this, _, _, cx| {
-                            crate::clipboard::copy(crate::clipboard::Copy::Text(link.clone()), cx).ok();
+                            cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
                             this.inform(if this.share.machine { "Token copied." } else { "Share link copied." });
                         }))),
                 )

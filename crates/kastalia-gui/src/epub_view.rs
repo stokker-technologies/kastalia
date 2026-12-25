@@ -39,6 +39,7 @@ use crate::theme::{Palette, mono_family, sans_family, serif_family, ui};
 use kastalia_domain::highlight::{self, Anchor, Color, Format};
 use kastalia_domain::{File, NodeId};
 use kastalia_epub::{Block, BlockKind, Book, Chapter, Info, NavItem, Style};
+use kastalia_runtime::BlobStore;
 
 /* === Constants === */
 
@@ -187,7 +188,7 @@ enum Menu {
 impl EpubView {
     /// A reader for `file`, the file of the file block `block`; the book opens in the background.
     pub fn new(
-        outliner: WeakEntity<Outliner>, block: NodeId, file: File, bytes: Option<Vec<u8>>, window: &mut Window, cx: &mut Context<Self>,
+        outliner: WeakEntity<Outliner>, block: NodeId, file: File, blobs: Arc<dyn BlobStore>, window: &mut Window, cx: &mut Context<Self>,
     ) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in book"));
         let mut subscriptions = vec![cx.subscribe_in(&input, window, |this: &mut Self, _, event: &InputEvent, window, cx| match event {
@@ -239,10 +240,7 @@ impl EpubView {
             fine: None,
             _subscriptions: subscriptions,
         };
-        match bytes {
-            Some(bytes) => view.load(bytes, cx),
-            None => view.problem = Some("The book's file is missing from this device. Sync the graph or open it again.".into()),
-        }
+        view.load(blobs, cx);
         view
     }
 
@@ -290,8 +288,13 @@ impl EpubView {
         self.book.as_ref().map(Book::info)
     }
 
-    fn load(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
-        let opening = cx.background_spawn(async move { Book::open(bytes) });
+    fn load(&mut self, blobs: Arc<dyn BlobStore>, cx: &mut Context<Self>) {
+        let hash = self.file.hash.clone();
+        let opening = cx.background_spawn(async move {
+            let missing = |_| "The book's file is missing from this device. Sync the graph or open it again.".to_owned();
+            let bytes = blobs.get(&hash).map_err(missing)?;
+            Book::open(bytes).map_err(|error| problem(&error))
+        });
         cx.spawn(async move |this, cx| {
             let opened = opening.await;
             this.update(cx, |this, cx| {
@@ -309,7 +312,7 @@ impl EpubView {
                         };
                         this.open_chapter(first, cx);
                     }
-                    Err(error) => this.problem = Some(problem(&error)),
+                    Err(error) => this.problem = Some(error),
                 }
                 cx.notify();
             })
@@ -1109,11 +1112,11 @@ impl Outliner {
         }
         self.close_pdf(cx);
         self.close_epub(cx);
-        let bytes = self.workspace.file_bytes(&file).ok();
+        let blobs = self.workspace.blob_store();
         let place = self.pdf.epub_places.get(&file.hash).copied();
         let outliner = cx.entity().downgrade();
         let view = cx.new(|cx| {
-            let mut view = EpubView::new(outliner, block, file, bytes, window, cx);
+            let mut view = EpubView::new(outliner, block, file, blobs, window, cx);
             if let Some((chapter, offset)) = place {
                 view.go_to(chapter, offset, cx);
             }

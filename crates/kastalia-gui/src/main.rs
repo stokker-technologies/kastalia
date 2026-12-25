@@ -106,6 +106,7 @@ mod snippet;
 mod sources;
 mod spelling;
 mod stream;
+mod switching;
 mod sync_status;
 mod syntax;
 mod system;
