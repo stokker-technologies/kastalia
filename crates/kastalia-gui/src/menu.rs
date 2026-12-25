@@ -43,6 +43,7 @@ gpui_kit::actions!(
         AddServer,
         ImportLogseq,
         ImportMarkdown,
+        BackUpGraph,
         RestoreBackup,
         ShowBackups,
         ExportPdf,
@@ -120,10 +121,11 @@ impl Menus {
                 MenuItem::action("Graph as Markdown…", ExportGraphMarkdown),
                 MenuItem::action("Public Pages as Website…", ExportWebsite),
             ])),
-            MenuItem::submenu(
-                Menu::new("Backups")
-                    .items([MenuItem::action("Restore From Backup…", RestoreBackup), MenuItem::action("Show Backups Folder", ShowBackups)]),
-            ),
+            MenuItem::submenu(Menu::new("Backups").items([
+                MenuItem::action("Back Up Graph…", BackUpGraph),
+                MenuItem::action("Restore From Backup…", RestoreBackup),
+                MenuItem::action("Show Backups Folder", ShowBackups),
+            ])),
             MenuItem::action("Unused Files…", crate::unused::ShowUnusedFiles),
             MenuItem::separator(),
             MenuItem::action("Quit", Quit),

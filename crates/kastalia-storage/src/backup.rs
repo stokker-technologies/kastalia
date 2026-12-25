@@ -8,7 +8,8 @@
  */
 
 // Rolling backups of a graph database: consistent snapshots taken beside the graph while it is open,
-// each checked before it counts, thinned to recent and daily ones, and restored as a new graph.
+// each checked before it counts, thinned to recent and daily ones, and restored as a new graph. One
+// is also taken of every graph before an update of the app, and those are thinned on their own.
 
 /* === Modules === */
 
@@ -17,7 +18,7 @@
 /* === Imports === */
 
 // Standard Library Imports
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -28,7 +29,8 @@ use time::macros::format_description;
 
 // Local Imports
 use crate::error::{Error, Result};
-use crate::schema::APPLICATION_ID;
+use crate::schema::{self, APPLICATION_ID};
+use kastalia_domain::markup;
 
 /* === Constants === */
 
@@ -38,11 +40,17 @@ pub const KEEP_RECENT: usize = 24;
 /// How many days keep their newest backup beyond the recent ones.
 pub const KEEP_DAILY: usize = 14;
 
+/// How many of the newest backups taken before an update are always kept, beside the others.
+pub const KEEP_UPDATES: usize = 3;
+
 /// How long after a backup the next one is due while the graph changes.
 pub const INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 /// Every backup is `graph-<UTC time>.db`, such as `graph-20261218T153000Z.db`.
 const PREFIX: &str = "graph-";
+
+/// One taken before an update is `before-update-<UTC time>.db`.
+const UPDATE_PREFIX: &str = "before-update-";
 const SUFFIX: &str = ".db";
 
 /* === Macros === */
@@ -57,6 +65,8 @@ pub struct Backup {
     pub path: PathBuf,
     /// When it was taken, in Unix seconds (UTC).
     pub taken_at: i64,
+    /// Whether it was taken before an update of the app.
+    pub before_update: bool,
 }
 
 /* === Enums === */
@@ -77,11 +87,34 @@ pub fn folder_for(database: &Path) -> PathBuf {
     }
 }
 
+/// The database whose backups `backup` lies among, the reverse of [`folder_for`], when there is one.
+pub fn database_of(backup: &Path) -> Option<PathBuf> {
+    let folder = backup.parent()?;
+    let database = match folder.file_name()?.to_str()? {
+        "backups" => folder.with_file_name("graph.db"),
+        name => folder.with_file_name(format!("{}.db", name.strip_suffix(".backups")?)),
+    };
+    database.is_file().then_some(database)
+}
+
 /// Takes a consistent snapshot of `database` into `folder` and checks it before it counts. The
 /// snapshot reads through its own read-only connection, so it can run beside the writer, off the UI
 /// thread, and sees only whole committed transactions.
 pub fn take(database: &Path, folder: &Path) -> Result<Backup> {
-    take_at(database, folder, OffsetDateTime::now_utc())
+    take_at(database, folder, PREFIX, OffsetDateTime::now_utc())
+}
+
+/// Takes a backup before the app is updated, unless the last one taken for an update already holds
+/// everything in the graph. So it can run once an update is downloaded and again right before it goes
+/// in, and the second run costs only the graphs that changed meanwhile.
+pub fn take_before_update(database: &Path, folder: &Path) -> Result<Option<Backup>> {
+    if let Some(last) = list(folder)?.into_iter().find(|backup| backup.before_update)
+        && let (Ok(last), Ok(now)) = (state(&last.path), state(database))
+        && last == now
+    {
+        return Ok(None);
+    }
+    take_at(database, folder, UPDATE_PREFIX, OffsetDateTime::now_utc()).map(Some)
 }
 
 /// Takes a backup when the newest one in `folder` is at least [`INTERVAL`] old, or there is none.
@@ -91,7 +124,7 @@ pub fn take_if_due(database: &Path, folder: &Path) -> Result<Option<Backup>> {
     if !due {
         return Ok(None);
     }
-    take_at(database, folder, now).map(Some)
+    take_at(database, folder, PREFIX, now).map(Some)
 }
 
 /// The backups in `folder`, newest first. Files not named like a backup are ignored.
@@ -105,8 +138,12 @@ pub fn list(folder: &Path) -> Result<Vec<Backup>> {
     for entry in entries {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        if let Some(taken_at) = parse(&name) {
-            backups.push(Backup { path: entry.path(), taken_at });
+        if let Some((taken_at, before_update)) = parse(&name) {
+            backups.push(Backup {
+                path: entry.path(),
+                taken_at,
+                before_update,
+            });
         }
     }
     backups.sort_by(|a, b| b.taken_at.cmp(&a.taken_at).then_with(|| b.path.cmp(&a.path)));
@@ -114,11 +151,16 @@ pub fn list(folder: &Path) -> Result<Vec<Backup>> {
 }
 
 /// Deletes the backups beyond the newest `recent` and the newest of each of the last `daily` days
-/// that have one. Returns how many went.
+/// that have one, and those taken before an update beyond the newest [`KEEP_UPDATES`]. Returns how
+/// many went.
 pub fn prune(folder: &Path, recent: usize, daily: usize) -> Result<usize> {
-    let backups = list(folder)?;
+    let (updates, backups): (Vec<_>, Vec<_>) = list(folder)?.into_iter().partition(|backup| backup.before_update);
     let mut days = BTreeSet::new();
     let mut removed = 0;
+    for backup in updates.iter().skip(KEEP_UPDATES) {
+        std::fs::remove_file(&backup.path)?;
+        removed += 1;
+    }
     for (index, backup) in backups.iter().enumerate() {
         let day = backup.taken_at.div_euclid(24 * 60 * 60);
         let keep_daily = days.len() < daily && !days.contains(&day);
@@ -132,10 +174,32 @@ pub fn prune(folder: &Path, recent: usize, daily: usize) -> Result<usize> {
     Ok(removed)
 }
 
+/// The hashes of the files the graph in `database` holds, each with whether a live page or block does;
+/// the others belong to deleted ones, which can still be restored.
+pub fn files(database: &Path) -> Result<BTreeMap<String, bool>> {
+    let connection = read_only(database)?;
+    let mut files = BTreeMap::new();
+    let mut add = |hash: &str, live: bool| *files.entry(hash.to_owned()).or_default() |= live;
+    let mut rows =
+        connection.prepare("SELECT f.hash, n.deleted_at IS NULL FROM files f JOIN nodes n ON n.id = f.node WHERE f.deleted_at IS NULL")?;
+    let mut rows = rows.query([])?;
+    while let Some(row) = rows.next()? {
+        add(&row.get::<_, String>(0)?, row.get(1)?);
+    }
+    let mut texts = connection
+        .prepare("SELECT b.content, n.deleted_at IS NULL FROM blocks b JOIN nodes n ON n.id = b.id WHERE instr(b.content, 'blob:') > 0")?;
+    let mut texts = texts.query([])?;
+    while let Some(row) = texts.next()? {
+        let live = row.get(1)?;
+        markup::blob_refs(&row.get::<_, String>(0)?).for_each(|hash| add(hash, live));
+    }
+    Ok(files)
+}
+
 /// Checks that `path` is a whole Kastalia graph database: SQLite's quick check passes and the file
 /// carries the graph's application id.
 pub fn verify(path: &Path) -> Result<()> {
-    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    let connection = read_only(path)?;
     let fail = |reason: String| Error::Backup { path: path.display().to_string(), reason };
     let check: String = connection.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
     if check != "ok" {
@@ -148,9 +212,11 @@ pub fn verify(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Copies `backup` to `target`, a new database file, as a graph of its own: it is checked first and
-/// forgets that graph's sync state. Being a new file, it gets a device id of its own when it first
-/// opens, so its edits never share operation ids with the graph it was taken from. The original graph and the backup stay as they are.
+/// Copies `backup` to `target`, a new database file, as a graph of its own: it is checked first, refused
+/// when a newer build wrote it, and forgets that graph's sync state, the keys to it on servers
+/// included. Being a new file, it gets a device id of its own when it first opens, so its edits never
+/// share operation ids with the graph it was taken from. The original graph and the backup stay as they
+/// are.
 pub fn restore_copy(backup: &Path, target: &Path) -> Result<()> {
     verify(backup)?;
     if target.exists() {
@@ -162,10 +228,13 @@ pub fn restore_copy(backup: &Path, target: &Path) -> Result<()> {
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let source = Connection::open_with_flags(backup, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    let source = read_only(backup)?;
+    schema::classify(&source)?;
     source.execute("VACUUM INTO ?1", [target.to_string_lossy()])?;
     drop(source);
     let mut copy = Connection::open(target)?;
+    // The Copy May Be Handed On, So What It Forgets Is Overwritten Too.
+    copy.pragma_update(None, "secure_delete", true)?;
     let transaction = copy.transaction()?;
     transaction.execute("DELETE FROM sync_state", [])?;
     if transaction.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? >= 7 {
@@ -181,7 +250,23 @@ pub fn restore_copy(backup: &Path, target: &Path) -> Result<()> {
 
 /* === Private Functions === */
 
-fn take_at(database: &Path, folder: &Path, now: OffsetDateTime) -> Result<Backup> {
+/// Reads a database beside whoever writes it, waiting out a short lock.
+fn read_only(path: &Path) -> Result<Connection> {
+    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    connection.busy_timeout(Duration::from_secs(5))?;
+    Ok(connection)
+}
+
+/// What tells two copies of a graph apart: its schema version and the last operation it logged, a
+/// number that never goes back. Every change to pages, blocks, properties and files is logged.
+fn state(database: &Path) -> Result<(i64, i64)> {
+    let connection = read_only(database)?;
+    let version = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let logged = connection.query_row("SELECT coalesce(max(seq), 0) FROM sqlite_sequence WHERE name = 'changes'", [], |row| row.get(0))?;
+    Ok((version, logged))
+}
+
+fn take_at(database: &Path, folder: &Path, prefix: &str, now: OffsetDateTime) -> Result<Backup> {
     std::fs::create_dir_all(folder)?;
     let stamp =
         now.to_offset(time::UtcOffset::UTC).format(format_description!("[year][month][day]T[hour][minute][second]Z")).map_err(|error| {
@@ -190,17 +275,16 @@ fn take_at(database: &Path, folder: &Path, now: OffsetDateTime) -> Result<Backup
                 reason: error.to_string(),
             }
         })?;
-    let mut path = folder.join(format!("{PREFIX}{stamp}{SUFFIX}"));
+    let mut path = folder.join(format!("{prefix}{stamp}{SUFFIX}"));
     let mut copy = 1;
     while path.exists() {
         copy += 1;
-        path = folder.join(format!("{PREFIX}{stamp}-{copy}{SUFFIX}"));
+        path = folder.join(format!("{prefix}{stamp}-{copy}{SUFFIX}"));
     }
     // A Snapshot Is Written Under a Name No Listing Matches, Checked, Then Renamed Into Place.
     let partial = path.with_extension("db.partial");
     let _ = std::fs::remove_file(&partial);
-    let source = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
-    source.busy_timeout(Duration::from_secs(5))?;
+    let source = read_only(database)?;
     let written = source.execute("VACUUM INTO ?1", [partial.to_string_lossy()]).map_err(Error::from).and_then(|_| verify(&partial));
     drop(source);
     if let Err(error) = written {
@@ -208,19 +292,28 @@ fn take_at(database: &Path, folder: &Path, now: OffsetDateTime) -> Result<Backup
         return Err(error);
     }
     std::fs::rename(&partial, &path)?;
-    Ok(Backup { path, taken_at: now.unix_timestamp() })
+    Ok(Backup {
+        path,
+        taken_at: now.unix_timestamp(),
+        before_update: prefix == UPDATE_PREFIX,
+    })
 }
 
-/// The time a backup's file name records, or `None` for any other file.
-fn parse(name: &str) -> Option<i64> {
-    let stamp = name.strip_prefix(PREFIX)?.strip_suffix(SUFFIX)?;
+/// The time a backup's file name records and whether it was taken before an update, or `None` for any
+/// other file.
+fn parse(name: &str) -> Option<(i64, bool)> {
+    let (stamp, before_update) = match name.strip_prefix(UPDATE_PREFIX) {
+        Some(stamp) => (stamp, true),
+        None => (name.strip_prefix(PREFIX)?, false),
+    };
+    let stamp = stamp.strip_suffix(SUFFIX)?;
     let stamp = stamp.split_once('-').map_or(stamp, |(stamp, copy)| match copy.parse::<u32>() {
         Ok(_) => stamp,
         Err(_) => "",
     });
     let format = format_description!("[year][month][day]T[hour][minute][second]Z");
     let parsed = time::PrimitiveDateTime::parse(stamp, format).ok()?;
-    Some(parsed.assume_utc().unix_timestamp())
+    Some((parsed.assume_utc().unix_timestamp(), before_update))
 }
 
 /* === Tests === */
@@ -231,8 +324,9 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn names_carry_their_time_and_copies() {
-        assert_eq!(parse("graph-20261218T153000Z.db"), Some(1_797_607_800));
-        assert_eq!(parse("graph-20261218T153000Z-2.db"), Some(1_797_607_800));
+        assert_eq!(parse("graph-20261218T153000Z.db"), Some((1_797_607_800, false)));
+        assert_eq!(parse("graph-20261218T153000Z-2.db"), Some((1_797_607_800, false)));
+        assert_eq!(parse("before-update-20261218T153000Z.db"), Some((1_797_607_800, true)));
         assert_eq!(parse("graph-20261218T153000Z.db.partial"), None);
         assert_eq!(parse("graph.v3-backup.db.bak"), None);
         assert_eq!(parse("graph-20261218T153000Z-x.db"), None);

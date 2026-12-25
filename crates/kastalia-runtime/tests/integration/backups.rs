@@ -7,7 +7,8 @@
  * ***
  */
 
-// Rolling backups snapshot an open graph, thin themselves out, and restore as a graph of their own.
+// Rolling backups snapshot an open graph, thin themselves out, and restore as a graph of their own; a
+// whole graph saves to one file and back.
 
 /* === Modules === */
 
@@ -21,8 +22,9 @@
 
 // Local Imports
 use kastalia_domain::{EditBlock, InsertBlock};
-use kastalia_runtime::Workspace;
+use kastalia_runtime::{Workspace, archive};
 use kastalia_storage::backup;
+use std::path::{Path, PathBuf};
 
 /* === Constants === */
 
@@ -41,6 +43,19 @@ use kastalia_storage::backup;
 /* === Public Functions === */
 
 /* === Private Functions === */
+
+/// A graph at `<directory>/work/graph.db` with a block that holds the files `one` and `two`.
+fn graph_with_files(directory: &Path) -> (PathBuf, Workspace, [String; 2]) {
+    let path = directory.join("work").join("graph.db");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut workspace = Workspace::open(&path).unwrap();
+    let page = workspace.page("Papers").unwrap();
+    let block = workspace.read(|graph| graph.node(page).unwrap().children[0]);
+    let files = [("one.pdf".to_owned(), b"first".to_vec()), ("two.pdf".to_owned(), b"second".to_vec())];
+    workspace.place_files(block, None, &files).unwrap();
+    let hashes = files.map(|(_, bytes)| kastalia_blobs::hash(&bytes));
+    (path, workspace, hashes)
+}
 
 /* === Tests === */
 
@@ -236,4 +251,131 @@ fn a_graph_from_before_labels_references_blocks_by_label_after_a_backup() {
     workspace.rename_label(target, "sqlite").unwrap();
     assert_eq!(workspace.read(|graph| graph.node(referrer).unwrap().content.clone()), "see @sqlite, ask \\@riccardo");
     workspace.close().unwrap();
+}
+
+#[test]
+fn a_graph_saves_to_one_file_with_its_attachments_and_restores_anywhere() {
+    let directory = tempfile::tempdir().unwrap();
+    let (path, workspace, [one, two]) = graph_with_files(directory.path());
+    let target = directory.path().join("Work.kastalia-backup");
+    std::fs::write(&target, b"an older backup").unwrap();
+    let mut seen = Vec::new();
+    let missing = archive::save(&path, workspace.blobs(), &target, |done, total| seen.push((done, total))).unwrap();
+    assert_eq!(missing, 0);
+    assert!(seen.is_sorted() && seen.last().is_some_and(|(done, total)| done == total), "{seen:?}");
+    let left = std::fs::read_dir(directory.path()).unwrap().count();
+    assert_eq!(left, 2, "nothing half-written stays beside the backup");
+    assert_eq!(std::fs::read_dir(backup::folder_for(&path)).unwrap().count(), 0, "nor beside the graph");
+
+    // The Graph and Its Files Can Be Gone, as on Another Computer.
+    let pages = workspace.read(|graph| graph.nodes.clone());
+    workspace.close().unwrap();
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    let library = directory.path().join("library");
+    let restored = archive::restore(&target, &library, |_, _| {}).unwrap();
+    assert_eq!(restored.missing, 0);
+    let database = library.join("Work").join("graph.db");
+    std::fs::create_dir(database.parent().unwrap()).unwrap();
+    restored.place(&database).unwrap();
+    assert_eq!(std::fs::read_dir(&library).unwrap().count(), 1, "the folder it was read into is gone");
+    let workspace = Workspace::open(&database).unwrap();
+    assert_eq!(workspace.read(|graph| graph.nodes.clone()), pages);
+    assert_eq!(workspace.blobs().get(&one).unwrap(), b"first");
+    assert_eq!(workspace.blobs().get(&two).unwrap(), b"second");
+    workspace.close().unwrap();
+
+    // Dropped Before It Has a Place, a Restore Leaves Nothing, and Never Writes Over a Graph.
+    drop(archive::restore(&target, &library, |_, _| {}).unwrap());
+    assert!(archive::restore(&target, &library, |_, _| {}).unwrap().place(&database).is_err());
+    assert_eq!(std::fs::read_dir(&library).unwrap().count(), 1);
+}
+
+#[test]
+fn a_saved_graph_carries_no_keys_to_its_servers() {
+    let directory = tempfile::tempdir().unwrap();
+    let (path, workspace, _) = graph_with_files(directory.path());
+    let secret = "a-secret-that-opens-the-graph-on-a-server";
+    rusqlite::Connection::open(&path).unwrap().execute("INSERT INTO sync_state (key, value) VALUES ('graph_key:1', ?1)", [secret]).unwrap();
+    let target = directory.path().join("Work.kastalia-backup");
+    archive::save(&path, workspace.blobs(), &target, |_, _| {}).unwrap();
+    let restored = directory.path().join("restored").join("graph.db");
+    std::fs::create_dir(restored.parent().unwrap()).unwrap();
+    archive::restore(&target, directory.path(), |_, _| {}).unwrap().place(&restored).unwrap();
+    let bytes = std::fs::read(&restored).unwrap();
+    assert!(!bytes.windows(secret.len()).any(|window| window == secret.as_bytes()));
+}
+
+#[test]
+fn a_damaged_or_missing_file_costs_only_itself() {
+    let directory = tempfile::tempdir().unwrap();
+    let (path, workspace, hashes) = graph_with_files(directory.path());
+    let target = directory.path().join("Work.kastalia-backup");
+    for (damaged, whole) in [(0, 1), (1, 0)] {
+        let held = workspace.blobs().local_path(&hashes[damaged]).unwrap();
+        let bytes = std::fs::read(&held).unwrap();
+        std::fs::write(&held, b"damaged").unwrap();
+        assert_eq!(archive::save(&path, workspace.blobs(), &target, |_, _| {}).unwrap(), 1);
+        let restored = archive::restore(&target, directory.path(), |_, _| {}).unwrap();
+        assert_eq!(restored.missing, 1);
+        let place = directory.path().join(format!("restored-{damaged}")).join("graph.db");
+        std::fs::create_dir(place.parent().unwrap()).unwrap();
+        restored.place(&place).unwrap();
+        let graph = Workspace::open(&place).unwrap();
+        assert!(graph.blobs().get(&hashes[whole]).is_ok() && graph.blobs().get(&hashes[damaged]).is_err());
+        std::fs::write(&held, bytes).unwrap();
+    }
+    std::fs::remove_file(workspace.blobs().local_path(&hashes[0]).unwrap()).unwrap();
+    assert_eq!(archive::save(&path, workspace.blobs(), &target, |_, _| {}).unwrap(), 1);
+
+    let other = directory.path().join("photo.jpg");
+    std::fs::write(&other, b"not a backup at all").unwrap();
+    let refused = archive::restore(&other, directory.path(), |_, _| {}).unwrap_err().to_string();
+    assert!(refused.contains("not a Kastalia backup"), "{refused}");
+}
+
+#[test]
+fn a_rolling_backup_restores_with_the_files_its_graph_still_has() {
+    let directory = tempfile::tempdir().unwrap();
+    let (path, workspace, [one, two]) = graph_with_files(directory.path());
+    let taken = backup::take(&path, &backup::folder_for(&path)).unwrap();
+    assert_eq!(backup::database_of(&taken.path), Some(path));
+    // One Waits in the Trash, Where a Restore Still Finds It.
+    workspace.blobs().remove(&one).unwrap();
+    let restored = archive::restore(&taken.path, directory.path(), |_, _| {}).unwrap();
+    assert_eq!(restored.missing, 0);
+    let place = directory.path().join("restored").join("graph.db");
+    std::fs::create_dir(place.parent().unwrap()).unwrap();
+    restored.place(&place).unwrap();
+    let graph = Workspace::open(&place).unwrap();
+    assert_eq!(graph.blobs().get(&one).unwrap(), b"first");
+    assert_eq!(graph.blobs().get(&two).unwrap(), b"second");
+
+    // Moved Away From Its Graph, the Backup Still Restores the Text.
+    let alone = directory.path().join("alone.db");
+    std::fs::copy(&taken.path, &alone).unwrap();
+    assert_eq!(archive::restore(&alone, directory.path(), |_, _| {}).unwrap().missing, 2);
+}
+
+#[test]
+fn an_update_backs_a_graph_up_again_only_when_it_changed() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.db");
+    let folder = backup::folder_for(&path);
+    let mut workspace = Workspace::open(&path).unwrap();
+    let page = workspace.page("Rust").unwrap();
+    let block = workspace.read(|graph| graph.node(page).unwrap().children[0]);
+    backup::take(&path, &folder).unwrap();
+    let first = backup::take_before_update(&path, &folder).unwrap().expect("an hourly backup is not the one before the update");
+    assert!(first.before_update);
+    assert_eq!(backup::take_before_update(&path, &folder).unwrap(), None);
+    for content in ["one", "two", "three", "four"] {
+        workspace.apply(EditBlock { block, content: content.into() }).unwrap();
+        assert!(backup::take_before_update(&path, &folder).unwrap().is_some());
+    }
+    workspace.close().unwrap();
+    assert_eq!(backup::take_before_update(&path, &folder).unwrap(), None, "closing it changes nothing");
+    backup::prune(&folder, 1, 0).unwrap();
+    let left = backup::list(&folder).unwrap();
+    assert_eq!(left.iter().filter(|backup| backup.before_update).count(), backup::KEEP_UPDATES);
+    assert_eq!(left.len(), backup::KEEP_UPDATES + 1, "they do not take the place of the hourly ones");
 }

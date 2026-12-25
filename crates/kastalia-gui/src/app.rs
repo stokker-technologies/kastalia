@@ -37,7 +37,7 @@ use crate::diagram::{Diagrams, Shown};
 use crate::export::Format;
 use crate::math::Math;
 use crate::menu::{
-    About, AddServer, CheckForUpdates, ConnectToServer, DecreaseTextSize, ExportGraphMarkdown, ExportMarkdown, ExportPdf, ExportPdfA,
+    About, AddServer, BackUpGraph, CheckForUpdates, ConnectToServer, DecreaseTextSize, ExportGraphMarkdown, ExportMarkdown, ExportPdf, ExportPdfA,
     ExportWebsite, FocusSearch, GoBack, GoForward, GoGraph, GoJournals, GoPages, GoProperties, GoTags, GoTasks, ImportLogseq,
     ImportMarkdown, IncreaseTextSize, ManageGraphs, Menus, NewGraph, NextTheme, OpenGraph, OpenSettings, PublishGraph, Quit, RenameGraph,
     ResetTextSize, RestoreBackup, ShowAgentEdits, ShowBackups, ShowOutline, ShowPagesPanel, ShowShortcuts, ThemeDark, ThemeLight,
@@ -212,9 +212,7 @@ pub struct Outliner {
     autosave: Option<Task<()>>,
     /// Set once leaving was refused because edits could not be saved, so a second try goes ahead.
     unsaved_warned: bool,
-    /// The loop that backs up the open graph, and the graph and revision it last checked.
-    pub(crate) backups: Option<Task<()>>,
-    pub(crate) backed_up: Option<(PathBuf, u64)>,
+    pub(crate) backups: crate::backups::Backups,
     pub(crate) editor: Entity<TextareaState>,
 
     /// The field a drawing's text boxes are typed in.
@@ -558,8 +556,7 @@ impl Outliner {
             autosave: None,
             unsaved_warned: false,
             adding: Vec::new(),
-            backups: None,
-            backed_up: None,
+            backups: crate::backups::Backups::default(),
             editor,
             text_box,
             format_bar,
@@ -1486,7 +1483,7 @@ impl Outliner {
     /// first attempt is refused with a warning; a second one goes ahead and drops them.
     pub(crate) fn ready_to_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.stop_typing(window, cx);
-        if !self.leave_adding() {
+        if !self.leave_adding() || !self.leave_backup() {
             cx.notify();
             return false;
         }
@@ -2332,6 +2329,7 @@ impl Render for Outliner {
             .on_action(cx.listener(Self::on_attach))
             .on_action(cx.listener(|this, _: &ImportLogseq, window, cx| this.import_logseq(window, cx)))
             .on_action(cx.listener(|this, _: &ImportMarkdown, window, cx| this.import_markdown(window, cx)))
+            .on_action(cx.listener(|this, _: &BackUpGraph, window, cx| this.save_backup(window, cx)))
             .on_action(cx.listener(|this, _: &RestoreBackup, window, cx| this.restore_backup(window, cx)))
             .on_action(cx.listener(|this, _: &ShowBackups, _, cx| this.show_backups(cx)))
             .on_action(cx.listener(|this, _: &ExportPdf, window, cx| this.open_export(None, Format::Pdf, window, cx)))

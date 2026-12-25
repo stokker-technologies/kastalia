@@ -7487,6 +7487,7 @@ dependencies = [
  "time",
  "tokio",
  "trash",
+ "zip",
 ]
 
 [[package]]

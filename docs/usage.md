@@ -53,6 +53,17 @@ open its page; `Shift`-click opens it in the right sidebar. Type a title in the 
 finder and press `Enter` to open or create that page. Add a page property as `key: value`
 under its title, and star a page to pin it to Favorites.
 
+## Backups
+
+File > Backups > Back Up Graph saves the open graph with all its attached files as one
+`.kastalia-backup` file, wherever you choose, such as another disk. Restore From Backup opens one as a
+new graph and leaves the others alone. The file is not encrypted, so keep it somewhere private.
+
+Kastalia also backs up the open graph every hour while it changes, and every graph
+[before an update](updates.md#backups-before-an-update). Those stay in each graph's `backups` folder
+(Show Backups Folder) and hold the text but not the attached files, which a restore takes from the graph
+while it is still there.
+
 ## Websites
 
 File > Export > Public Pages as Website writes a folder of HTML files with an index, search and links
