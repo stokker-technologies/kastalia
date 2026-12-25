@@ -37,8 +37,8 @@ use crate::diagram::{Diagrams, Shown};
 use crate::export::Format;
 use crate::math::Math;
 use crate::menu::{
-    About, AddServer, BackUpGraph, CheckForUpdates, ConnectToServer, DecreaseTextSize, ExportGraphMarkdown, ExportMarkdown, ExportPdf, ExportPdfA,
-    ExportWebsite, FocusSearch, GoBack, GoForward, GoGraph, GoJournals, GoPages, GoProperties, GoTags, GoTasks, ImportLogseq,
+    About, AddServer, BackUpGraph, CheckForUpdates, ConnectToServer, DecreaseTextSize, ExportGraphMarkdown, ExportMarkdown, ExportPdf,
+    ExportPdfA, ExportWebsite, FocusSearch, GoBack, GoForward, GoGraph, GoJournals, GoPages, GoProperties, GoTags, GoTasks, ImportLogseq,
     ImportMarkdown, IncreaseTextSize, ManageGraphs, Menus, NewGraph, NextTheme, OpenGraph, OpenSettings, PublishGraph, Quit, RenameGraph,
     ResetTextSize, RestoreBackup, ShowAgentEdits, ShowBackups, ShowOutline, ShowPagesPanel, ShowShortcuts, ThemeDark, ThemeLight,
     ThemeSystem, ToggleFullScreen, ToggleRightSidebar, ToggleWideMode,
