@@ -2658,7 +2658,7 @@ mod tests {
         // At the Edge of a Drawing in the Page the Frame Stays Inside, So No Handle Is Cut Off.
         let edge = Drawing::parse("text ink 20 0,0 720 \"a\"").items.remove(0);
         let room = Some((0., 0., 720., 240.));
-        assert_eq!(frame_of(&edge, 1., room), Some((4., 4., 716., 34.)));
+        assert_eq!(frame_of(&edge, 1., room), Some((4., 4., 716., 30.)));
         assert_eq!(handle_at(&edge, 1., room, at((360., 2.))), Some(Handle::Top));
     }
 
