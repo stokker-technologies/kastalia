@@ -875,7 +875,7 @@ impl<'w> Graph<'w> {
 
     /// Attaches the file at `path` to a page or block, under its file name.
     pub fn attach_path(&mut self, node: NodeId, path: impl AsRef<Path>) -> Result<File> {
-        let file = kastalia_runtime::store_path(self.blobs(), path.as_ref(), |_| true)?;
+        let file = kastalia_runtime::store_path(self.blobs(), path.as_ref())?;
         self.attach_stored(node, file)
     }
 

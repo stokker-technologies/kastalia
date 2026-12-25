@@ -197,6 +197,7 @@ impl Outliner {
         self.follow_typst_folders(cx);
         self.serve(window, cx);
         self.connect_peers(window, cx);
+        self.settle_files(cx);
         self.right.clear();
         self.derived = Derived::default();
         self.graph_board.refit();

@@ -641,6 +641,9 @@ impl Outliner {
             _subscriptions: subscriptions,
         };
         this.apply_theme(window, cx);
+        if !is_reader {
+            this.settle_files(cx);
+        }
         this
     }
 
@@ -1362,7 +1365,10 @@ impl Outliner {
                     Ok(Opening::Done) => this.status = None,
                     Ok(Opening::NoApp) => return this.download_file(&file, cx),
                     Ok(Opening::Failed) => this.status = Some(format!("The system could not open {}.", file.name).into()),
-                    Err(error) => this.status = Some(format!("Cannot open {}: {error}", file.name).into()),
+                    Err(error) => {
+                        this.status = Some(format!("Cannot open {}: {error}", file.name).into());
+                        this.settle(vec![file.hash.clone()], cx);
+                    }
                 }
                 cx.notify();
             })
@@ -1408,14 +1414,17 @@ impl Outliner {
     pub(crate) fn download_file(&mut self, file: &File, cx: &mut Context<Self>) {
         let (blobs, file) = (self.workspace.blob_store(), file.clone());
         self.wait_for(&file, "Saving", cx);
-        let name = file.name.clone();
+        let (name, hash) = (file.name.clone(), file.hash.clone());
         let saving = cx.background_spawn(async move { kastalia_runtime::export_file(blobs.as_ref(), &file, &system::downloads()) });
         cx.spawn(async move |this, cx| {
             let saved = saving.await;
             this.update(cx, |this, cx| {
                 match saved {
                     Ok(path) => this.inform(format!("Saved to {}.", path.display())),
-                    Err(error) => this.status = Some(format!("Cannot download {name}: {error}").into()),
+                    Err(error) => {
+                        this.status = Some(format!("Cannot download {name}: {error}").into());
+                        this.settle(vec![hash], cx);
+                    }
                 }
                 cx.notify();
             })

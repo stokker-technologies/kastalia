@@ -153,7 +153,7 @@ async fn run(
         this.update(cx, |this, _| this.importing(session, |workspace| Ok(import.next_file(workspace)))).map_err(closed)??
     {
         let (blobs, source) = (blobs.clone(), path.clone());
-        let stored = cx.background_spawn(async move { kastalia_runtime::store_path(blobs.as_ref(), &source, |_| true) }).await;
+        let stored = cx.background_spawn(async move { kastalia_runtime::store_path(blobs.as_ref(), &source) }).await;
         this.update(cx, |this, _| this.importing(session, |workspace| import.attach(workspace, block, &path, stored)))
             .map_err(closed)??;
     }

@@ -63,7 +63,7 @@ const DATABASES: [&str; 2] = ["relay.db", "graph.db"];
 const FILE_FOLDERS: [&str; 2] = ["sealed", "files"];
 
 /// Files in a graph's `files` folder that are not attachments.
-const SKIPPED: [&str; 2] = [".trash", "kastalia-blobs.format"];
+const SKIPPED: [&str; 4] = [".trash", ".damaged", ".unconfirmed", "kastalia-blobs.format"];
 
 /* === Structs === */
 

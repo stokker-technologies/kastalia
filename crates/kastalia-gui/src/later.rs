@@ -114,6 +114,11 @@ impl<K: Clone + Eq + Hash + Send + 'static, V: Clone + Send + 'static> Later<K, 
         answers.extract_if(|_, (used, _)| *used < last).filter_map(|(_, (_, answer))| answer).collect()
     }
 
+    /// Drops the answers for the keys `of` picks.
+    pub fn forget(&self, of: impl Fn(&K) -> bool) {
+        self.answers.borrow_mut().retain(|key, _| !of(key));
+    }
+
     /// Drops every answer, handing them back; what is still shown is asked for again.
     pub fn clear(&self) -> Vec<V> {
         self.generation.set(self.generation.get() + 1);
@@ -148,6 +153,9 @@ mod tests {
         assert_eq!(later.wanted.borrow().len(), 1);
         later.settle(|key| key * 2);
         assert_eq!(later.get(&2), Some(4));
+        later.forget(|key| *key == 2);
+        assert_eq!(later.get(&2), None);
+        later.settle(|key| key * 2);
         assert_eq!(later.clear(), [4]);
         assert_eq!(later.get(&2), None);
         assert_eq!(later.wanted.borrow().len(), 1);

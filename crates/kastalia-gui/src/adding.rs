@@ -9,7 +9,9 @@
 
 // Adding files to a block without holding up the window: a worker copies them into the graph's file
 // store while the person goes on writing, and only the edit that names them runs on the UI thread. A
-// file goes in where the caret was when it was dropped, wherever that place has moved to since.
+// file goes in where the caret was when it was dropped, wherever that place has moved to since. It shows
+// once it is copied, and the disk confirms it afterwards. One that a power cut damaged before that is taken
+// out of the store when the graph opens next, and its card turns red.
 
 /* === Imports === */
 
@@ -119,7 +121,7 @@ impl Outliner {
             let mut before = 0;
             let mut files = Vec::with_capacity(paths.len());
             for path in &paths {
-                let copied = kastalia_runtime::store_path(blobs, path, |read| {
+                let copied = kastalia_runtime::store_path_unconfirmed(blobs, path, |read| {
                     copying.done.store(before + read, Ordering::Relaxed);
                     !copying.stopped()
                 });
@@ -153,6 +155,7 @@ impl Outliner {
                 at: editor.cursor(),
             }
         });
+        let label = label.into();
         let id = self.adding.iter().map(|adding| adding.id + 1).max().unwrap_or_default();
         let copying = Arc::new(Copying::default());
         let redraw = cx.spawn(async move |this, cx| {
@@ -171,7 +174,7 @@ impl Outliner {
         self.adding.push(Adding {
             id,
             block,
-            label: label.into(),
+            label: label.clone(),
             total,
             copying: Arc::clone(&copying),
             shown: false,
@@ -179,9 +182,11 @@ impl Outliner {
             _redraw: redraw,
         });
         let (session, blobs) = (self.workspace.session(), self.workspace.blob_store());
+        let unconfirmed = Arc::clone(&blobs);
         let stored = cx.background_spawn(async move { store(blobs.as_ref(), &copying) });
         cx.spawn_in(window, async move |this, cx| {
             let stored = stored.await;
+            let hashes: Vec<String> = stored.iter().flatten().map(|file| file.hash.clone()).collect();
             this.update_in(cx, |this, window, cx| {
                 let Some(at) = this.adding.iter().position(|adding| adding.id == id) else { return };
                 let Adding { label, copying, .. } = this.adding.remove(at);
@@ -205,6 +210,15 @@ impl Outliner {
                 }
             })
             .ok();
+            // The Edit Comes First, So It Never Waits for the Disk to Take in a Large File.
+            let confirmed = cx.background_spawn(async move { hashes.iter().try_for_each(|hash| unconfirmed.confirm(hash)) }).await;
+            if let Err(error) = confirmed {
+                this.update(cx, |this, cx| {
+                    this.status = Some(format!("Cannot save {label} to the disk: {error}").into());
+                    cx.notify();
+                })
+                .ok();
+            }
         })
         .detach();
         cx.notify();
@@ -236,6 +250,39 @@ impl Outliner {
             self.edit(block, Caret::At(caret), window, cx);
         }
         true
+    }
+
+    /// Reads the files through that the disk had not confirmed when the app last ended. One a power cut
+    /// damaged leaves the store, so its card turns red.
+    pub(crate) fn settle_files(&self, cx: &mut Context<Self>) {
+        match self.workspace.blobs().unconfirmed() {
+            Ok(hashes) if hashes.is_empty() => {}
+            Ok(hashes) => self.settle(hashes, cx),
+            Err(error) => tracing::warn!(%error, "cannot tell which files the disk has not confirmed"),
+        }
+    }
+
+    /// Reads the files stored under `hashes` through on a worker, and shows those that are damaged as such.
+    pub(crate) fn settle(&self, hashes: Vec<String>, cx: &mut Context<Self>) {
+        let blobs = self.workspace.blob_store();
+        let settled = cx.background_spawn(async move {
+            let whole = |hash: &String| {
+                blobs.settle(hash).unwrap_or_else(|error| {
+                    tracing::warn!(%error, "cannot check a file");
+                    true
+                })
+            };
+            hashes.into_iter().filter(|hash| !whole(hash)).collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let damaged = settled.await;
+            this.update(cx, |this, cx| {
+                damaged.iter().for_each(|hash| this.forget_contents(hash, cx));
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Stops the files being added. The first attempt to leave while some are is refused with a warning;
@@ -309,7 +356,7 @@ mod tests {
     use crate::app::{Caret, Outliner};
     use gpui_kit::{AppContext as _, Entity, TestAppContext};
     use kastalia_domain::{EditBlock, File, NodeId, file_block};
-    use kastalia_runtime::BlobStore;
+    use kastalia_runtime::{BlobStore, Workspace};
     use std::path::PathBuf;
 
     /// Lets the worker of a test go on or fail.
@@ -409,6 +456,42 @@ mod tests {
         outliner.read_with(cx, |this, _| {
             assert_eq!(this.status.as_deref(), Some("film.mp4 was not added, because its block was deleted."));
             assert!(this.adding.is_empty());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_damaged_file_shows_red_until_it_is_added_again(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("plan.txt");
+        std::fs::write(&path, b"abc").unwrap();
+        let (window, outliner) = open(cx);
+        outliner.update(cx, |this, _| this.workspace = Workspace::open(folder.path().join("notes.db")).unwrap());
+        let block = first_block(&outliner, cx);
+        let add = |cx: &mut TestAppContext| {
+            act(window, cx, |window, cx| {
+                outliner.update(cx, |this, cx| this.add_paths(block, vec![path.clone()], "Added 1 file.".into(), window, cx));
+            });
+            cx.run_until_parked();
+            outliner.read_with(cx, |this, _| this.workspace.read(|graph| file_block::files(graph.node(block).unwrap()).remove(0)))
+        };
+        let file = add(cx);
+        outliner.update(cx, |this, _| {
+            let blobs = this.workspace.blobs();
+            assert!(blobs.unconfirmed().unwrap().is_empty(), "the disk confirmed it");
+            assert!(!this.file_missing(&file));
+            // As If the Power Went Before the Disk Had It.
+            blobs.remove(&file.hash).unwrap();
+            blobs.purge(std::time::Duration::ZERO).unwrap();
+            blobs.put_unconfirmed(&mut b"abc".as_slice()).unwrap();
+            std::fs::write(blobs.local_path(&file.hash).unwrap(), b"").unwrap();
+        });
+        outliner.update(cx, |this, cx| this.settle_files(cx));
+        cx.run_until_parked();
+        outliner.read_with(cx, |this, _| assert!(this.file_missing(&file)));
+        add(cx);
+        outliner.read_with(cx, |this, _| {
+            assert!(!this.file_missing(&file));
+            assert_eq!(this.workspace.blobs().get(&file.hash).unwrap(), b"abc");
         });
     }
 

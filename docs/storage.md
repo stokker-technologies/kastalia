@@ -195,6 +195,13 @@ A blob is the file `<folder>/<first two hash characters>/<hash>`, holding the ex
 extension. Blobs are written to a temporary file and renamed into place, so a blob is always whole,
 and they are never changed. A reader can verify a blob by hashing it.
 
+A file the app adds is renamed into place before the disk confirms its bytes, so it shows as soon as
+it is copied. Until then an empty file named by its hash stands in `.unconfirmed`, made before the
+rename. When a graph opens, the app reads every blob still named there through: a whole one is
+confirmed, and one a power cut damaged moves to `.damaged`, laid out like the store, which is purged
+with the trash. Its file shows as a red card until the same bytes are added again. Blobs that arrive
+in any other way, such as through sync, are confirmed before the rename.
+
 Detaching a file or replacing a drawing leaves its bytes available for undo. On opening
 a graph, the app keeps bytes referenced by live nodes, hidden nodes and deferred operations.
 A graph linked to any server or hosting peers also keeps the bytes named in its retained

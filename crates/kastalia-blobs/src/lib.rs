@@ -77,6 +77,30 @@ pub trait BlobStore: StorageLayout {
         Ok((self.put(&bytes)?, bytes.len() as u64))
     }
 
+    /// Like [`BlobStore::put_from`], without waiting for the disk to confirm the bytes, which takes longer
+    /// than copying them. Until [`BlobStore::confirm`] did, a power cut can damage the blob, so the store
+    /// lists it as [`BlobStore::unconfirmed`]. A store that always waits has nothing to list.
+    fn put_unconfirmed(&self, reader: &mut dyn Read) -> Result<(String, u64)> {
+        self.put_from(reader, None)
+    }
+
+    /// Waits until the disk holds the blob stored under `hash`.
+    fn confirm(&self, hash: &str) -> Result<()> {
+        check(hash)
+    }
+
+    /// The hashes stored with [`BlobStore::put_unconfirmed`] and not confirmed since. Those an earlier run
+    /// left are for [`BlobStore::settle`] to check.
+    fn unconfirmed(&self) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
+    /// Reads the blob stored under `hash` through and returns whether it is there and whole, which the disk
+    /// then confirms. A damaged one is taken out, so it is missing until its bytes are stored again.
+    fn settle(&self, hash: &str) -> Result<bool> {
+        self.has(hash)
+    }
+
     /// Writes the bytes stored under `hash` to `writer`, a piece at a time, and returns how many there
     /// are. A damaged blob fails once all of it is written, so the caller drops what it wrote.
     fn copy_to(&self, hash: &str, writer: &mut dyn Write) -> Result<u64> {

@@ -875,7 +875,10 @@ impl Outliner {
                     problems.push(Problem::formulas(&messages));
                 }
                 for segment in segments {
-                    if let Segment::File { file, .. } = segment {
+                    // The Red Card of a Missing File Says Enough.
+                    if let Segment::File { file, .. } = segment
+                        && !self.file_missing(&file.file)
+                    {
                         problems.extend(self.file_problem(Some(&file.file), cx));
                     }
                 }

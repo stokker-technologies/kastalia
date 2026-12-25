@@ -307,7 +307,7 @@ pub fn apply(workspace: &mut Workspace, origin: &str, outline: Outline) -> Resul
     let mut import = Import::new(workspace.store().graph_id(), origin, outline);
     while import.add_page(workspace)? {}
     while let Some((block, path)) = import.next_file(workspace) {
-        let stored = kastalia_runtime::store_path(blobs.as_ref(), &path, |_| true);
+        let stored = kastalia_runtime::store_path(blobs.as_ref(), &path);
         import.attach(workspace, block, &path, stored)?;
     }
     import.finish(workspace)

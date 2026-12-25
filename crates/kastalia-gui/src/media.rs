@@ -172,6 +172,11 @@ impl MediaPlayer {
         }
     }
 
+    /// Forgets what was read from the recording stored under `hash`.
+    pub(crate) fn forget(&mut self, hash: &str) {
+        self.probes.remove(hash);
+    }
+
     fn duration(&self, file: &File) -> Option<Duration> {
         self.probes.get(&file.hash)?.as_ref()?.as_ref().ok().copied().flatten()
     }
