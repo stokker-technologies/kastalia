@@ -1,0 +1,20 @@
+# Temporary: times saves on Windows and macOS disks. Lives only on this branch and is not merged.
+name: Lanes WAL Timing
+on:
+  push:
+    branches: [claude/project-thread-tieism]
+    paths: [.github/workflows/lanes-wal.yml]
+permissions:
+  contents: read
+jobs:
+  time:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 crates/kastalia-runtime/examples/lanes_wal.py
+        shell: bash
