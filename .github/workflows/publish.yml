@@ -46,7 +46,8 @@ jobs:
       env:
         GH_TOKEN: ${{ github.token }}
       run: |-
-        if gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft | not) | .tag_name' | grep -qxF "$TAG"; then
+        published=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft | not) | .tag_name')
+        if grep -qxF "$TAG" <<< "$published"; then
           echo "::error::$TAG is already published; a published release never changes"
           exit 1
         fi
@@ -305,4 +306,5 @@ jobs:
         gh api "repos/$GITHUB_REPOSITORY/releases/$id" --jq '.assets[] | "\(.name) \(.digest)"' | sort > target/drafted.txt
         diff target/staged.txt target/drafted.txt \
           || { echo "::error::Finalize Release: the draft's assets differ from the staged files; verify $TAG manually"; exit 1; }
-        gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false -f make_latest=true --jq '.draft' | grep -qx false
+        draft=$(gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false -f make_latest=true --jq '.draft')
+        test "$draft" = false
