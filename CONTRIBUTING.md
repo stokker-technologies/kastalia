@@ -78,6 +78,8 @@ Pull requests write) so that CI validates it like any other pull request. Withou
 token, which needs Actions allowed to create pull requests (Settings > Actions > General >
 Workflow permissions), and GitHub then holds the review's CI until a maintainer approves it. Publish stages the GitHub
 release as a draft and publishes it once its assets match what the run built, as dokime does.
+That step uses the organization's GitHub App (variable `STKR_BOT_CLIENT_ID`, secret
+`STKR_BOT_PRIVATE_KEY`, Contents write), so the app shows as the publisher.
 
 Each release also gets a **What's New** page: `assets/whats-new/pages/<version>.md`, written as a
 Kastalia outline with drawings, diagrams and small pictures or GIFs, which the app shows on the first
