@@ -67,7 +67,10 @@ jobs:
     # The Python SDK Runs Against the kastalia-cli the Test Build Just Linked, So It Costs Seconds Here Instead of a Build of Its Own.
     - name: Install uv
       if: runner.os == 'Linux'
-      run: python3 -m pip install --user uv==0.14.0
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        version: 0.14.0
+        enable-cache: false
     - name: Check the Python SDK
       if: runner.os == 'Linux'
       run: mise run sdk:python:check
