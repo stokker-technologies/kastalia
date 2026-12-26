@@ -1,0 +1,149 @@
+# Kastalia default keybindings. This file is rewritten on every start, so put your own in
+# user.toml beside it: a binding there replaces the same keys here, and "" turns one off.
+#
+# Each table is a context: Global works everywhere, Outliner in the window, Editor while a block is
+# being edited, DrawingText while a text box of a drawing is edited or selected, Selection while blocks are selected, VimNormal in Vim mode while no block is being
+# edited (View > Vim Mode; both ToggleVimMode and ToggleWideMode can be bound in Global),
+# Search while the search palette is open,
+# Palette while the command palette is open, Find while the find bar has focus and Title while a
+# page title is being renamed. Keys are written like "secondary-z": secondary is Ctrl on Windows
+# and Linux and Cmd on macOS. Values are command names. Restart Kastalia after editing.
+
+[Global]
+"secondary-q" = "Quit"
+"secondary-," = "OpenSettings"
+"secondary-k" = "FocusSearch"
+"secondary-shift-p" = "OpenCommandPalette"
+"secondary-f" = "Find"
+"alt-," = "ZoomOut"
+"secondary-alt-f" = "FindAndReplace"
+"f3" = "FindNext"
+"shift-f3" = "FindPrevious"
+"secondary-g" = "FindNext"
+"secondary-shift-g" = "FindPrevious"
+"secondary-p" = "FocusSearch"
+"secondary-=" = "IncreaseTextSize"
+"secondary-+" = "IncreaseTextSize"
+"secondary--" = "DecreaseTextSize"
+"secondary-0" = "ResetTextSize"
+"secondary-alt-w" = "ToggleWideMode"
+"f11" = "ToggleFullScreen"
+"ctrl-cmd-f" = "ToggleFullScreen"
+"ctrl-alt-b" = "ToggleRightSidebar"
+"alt-1" = "GoJournals"
+"alt-2" = "GoPages"
+"alt-3" = "GoTags"
+"alt-4" = "GoProperties"
+"alt-5" = "GoGraph"
+"alt-6" = "GoTasks"
+"alt-left" = "GoBack"
+"alt-right" = "GoForward"
+"secondary-[" = "GoBack"
+"secondary-]" = "GoForward"
+"secondary-/" = "ShowShortcuts"
+
+[Outliner]
+"escape" = "StopEditing"
+"secondary-a" = "SelectAllBlocks"
+"secondary-z" = "UndoEdit"
+"secondary-shift-z" = "RedoEdit"
+"secondary-y" = "RedoEdit"
+
+[Selection]
+"alt-." = "ZoomIn"
+"secondary-up" = "CollapseBlock"
+"secondary-down" = "ExpandBlock"
+"up" = "PreviousBlock"
+"down" = "NextBlock"
+"shift-up" = "SelectUp"
+"shift-down" = "SelectDown"
+"enter" = "EditSelection"
+"backspace" = "DeleteSelection"
+"delete" = "DeleteSelection"
+"secondary-c" = "CopySelection"
+"secondary-x" = "CutSelection"
+"tab" = "IndentBlock"
+"shift-tab" = "OutdentBlock"
+"alt-shift-up" = "MoveBlockUp"
+"alt-shift-down" = "MoveBlockDown"
+
+[VimNormal]
+"j" = "VimDown"
+"k" = "VimUp"
+"shift-j" = "SelectDown"
+"shift-k" = "SelectUp"
+"g g" = "VimFirst"
+"shift-g" = "VimLast"
+"i" = "VimInsert"
+"shift-i" = "VimInsert"
+"a" = "VimAppend"
+"shift-a" = "VimAppend"
+"o" = "VimOpenBelow"
+"shift-o" = "VimOpenAbove"
+"d d" = "DeleteSelection"
+"y y" = "CopySelection"
+"p" = "VimPasteBelow"
+"u" = "UndoEdit"
+"ctrl-r" = "RedoEdit"
+"> >" = "IndentBlock"
+"< <" = "OutdentBlock"
+"z c" = "CollapseBlock"
+"z o" = "ExpandBlock"
+"t w" = "ToggleWideMode"
+"/" = "Find"
+":" = "OpenCommandPalette"
+
+[Editor]
+"alt-." = "ZoomIn"
+"secondary-up" = "CollapseBlock"
+"secondary-down" = "ExpandBlock"
+"tab" = "IndentBlock"
+"shift-tab" = "OutdentBlock"
+"alt-shift-up" = "MoveBlockUp"
+"alt-shift-down" = "MoveBlockDown"
+"up" = "PreviousBlock"
+"down" = "NextBlock"
+"backspace" = "BackspaceBlock"
+"secondary-a" = "SelectAllBlocks"
+"escape" = "StopEditing"
+"secondary-z" = "UndoEdit"
+"secondary-shift-z" = "RedoEdit"
+"secondary-y" = "RedoEdit"
+"secondary-shift-a" = "AttachToBlock"
+"secondary-shift-t" = "InsertTimestamp"
+"secondary-enter" = "CycleTask"
+"shift-up" = "SelectUp"
+"shift-down" = "SelectDown"
+"secondary-v" = "PasteOutline"
+"secondary-b" = "ToggleBold"
+"secondary-i" = "ToggleItalic"
+"secondary-u" = "ToggleUnderline"
+"secondary-shift-s" = "ToggleStrikethrough"
+"secondary-shift-h" = "ToggleHighlight"
+"secondary-shift-k" = "InsertLink"
+
+[DrawingText]
+"secondary-b" = "ToggleBold"
+"secondary-i" = "ToggleItalic"
+"secondary-u" = "ToggleUnderline"
+"secondary-shift-s" = "ToggleStrikethrough"
+
+[Search]
+"up" = "SearchUp"
+"down" = "SearchDown"
+"escape" = "CloseSearch"
+
+[Palette]
+"up" = "PaletteUp"
+"down" = "PaletteDown"
+"escape" = "ClosePalette"
+
+[Find]
+"escape" = "CloseFind"
+"alt-c" = "ToggleMatchCase"
+"alt-w" = "ToggleWholeWord"
+"alt-r" = "ToggleRegex"
+"secondary-alt-enter" = "ReplaceAll"
+
+[Title]
+"escape" = "CancelRename"

@@ -1,0 +1,139 @@
+name: Release
+run-name: ${{ github.event_name == 'workflow_dispatch' && 'Release / Dispatch' || 'Release / Decision' }}
+# Like dokime and harmos: each green dev validation refreshes the release review (a release/v<version>
+# pull request into dev); once that review is merged and dev validates the merge, this tags it,
+# fast-forwards main and publishes the installers. Nobody pushes a tag by hand.
+'on':
+  workflow_run:
+    workflows:
+    - CI
+    types:
+    - completed
+    branches:
+    - dev
+  workflow_dispatch: {}
+permissions:
+  contents: read
+env:
+  MISE_LOCKED: '1'
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: always
+  CARGO_HOME: ${{ github.workspace }}/.cache/cargo
+  PRODUCT: Kastalia
+  # The Validated Revision: the CI Run's Head for a Completion, dev's Head for a Dispatch.
+  HEAD_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+jobs:
+  mode:
+    name: Release / Mode
+    if: >-
+      github.ref == 'refs/heads/dev' && (github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      mode: ${{ steps.mode.outputs.mode }}
+      sha: ${{ steps.mode.outputs.sha }}
+      version: ${{ steps.mode.outputs.version }}
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ env.HEAD_SHA }}
+        fetch-depth: 0
+        persist-credentials: false
+    - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+      with:
+        install: true
+        install_args: python git-cliff
+    - id: mode
+      run: mise run release:mode
+      env:
+        GH_TOKEN: ${{ github.token }}
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+  prepare:
+    name: Release / Prepare
+    needs: [mode]
+    if: needs.mode.outputs.mode == 'prepare'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # Each Green dev Validation Refreshes the Standing Release Review; Only the Newest Refresh Matters.
+    concurrency:
+      group: release-prepare
+      cancel-in-progress: true
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ needs.mode.outputs.sha }}
+        fetch-depth: 0
+        # A Release Token Lets the Review's Own Validation Run; the Job Token Still Opens It.
+        token: ${{ secrets.RELEASE_TOKEN || github.token }}
+    - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+      with:
+        install: true
+        install_args: python rust git-cliff
+    - run: mise run release:prepare
+      env:
+        GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+    permissions:
+      contents: write
+      pull-requests: write
+  tag:
+    name: Release / Tag
+    needs: [mode]
+    if: needs.mode.outputs.mode == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: release-tag
+      cancel-in-progress: false
+    outputs:
+      tag: v${{ needs.mode.outputs.version }}
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ needs.mode.outputs.sha }}
+        fetch-depth: 0
+        token: ${{ secrets.RELEASE_TOKEN || github.token }}
+    - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+      with:
+        install: true
+        install_args: python
+    - run: mise run release:tag -- --sha ${{ needs.mode.outputs.sha }}
+    permissions:
+      contents: write
+  publish:
+    name: Release / Publish
+    needs: [tag]
+    uses: ./.github/workflows/publish.yml
+    with:
+      tag: ${{ needs.tag.outputs.tag }}
+    secrets: inherit
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+  # PyPI Trusts This Workflow and Environment by Name, So No Token Is Stored. The Job Waits for the
+  # Variable, Because the First Upload Fails Until PyPI Knows Them (docs/sdk.md).
+  python:
+    name: Release / Python Package
+    needs: [publish]
+    if: vars.PYPI_PUBLISH == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: pypi
+    steps:
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: installers-*
+        path: target/package
+        merge-multiple: true
+    - run: mkdir -p target/wheels && mv target/package/*.whl target/wheels/
+    - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+      with:
+        packages-dir: target/wheels
+    permissions:
+      contents: read
+      id-token: write

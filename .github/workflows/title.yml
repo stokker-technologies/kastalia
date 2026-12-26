@@ -1,0 +1,45 @@
+name: Title
+run-name: Title / Validation
+'on':
+  pull_request:
+    types:
+    - opened
+    - edited
+    - reopened
+    - synchronize
+permissions:
+  pull-requests: read
+concurrency:
+  group: title-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  title:
+    # The Squash Commit Takes This Title, and git-cliff Plans Versions and Release Notes From It.
+    name: Check / Title
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+    - name: Require a Conventional Commit Title
+      env:
+        TITLE: ${{ github.event.pull_request.title }}
+      run: |
+        pattern='^(build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(\([a-z0-9._/-]+\))?!?: [^ ].*$'
+        if [[ ! "$TITLE" =~ $pattern ]]; then
+          echo "::error::Use a Conventional Commit title such as 'fix(plots): keep the cursor in place'"
+          exit 1
+        fi
+    - name: Require One Author and No Co-Author Lines
+      # GitHub Copies Foreign Authors and Co-Author Lines Into the Squash Commit, Which Lists Them as Contributors.
+      env:
+        GH_TOKEN: ${{ github.token }}
+        NUMBER: ${{ github.event.pull_request.number }}
+        AUTHOR: ${{ github.event.pull_request.user.login }}
+      run: |
+        commits=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$NUMBER/commits?per_page=100" \
+          --jq '.[] | [.sha[:7], .author.login // "unknown", any(.commit.message | split("\n")[]; ascii_downcase | startswith("co-authored-by:"))] | @tsv')
+        failed=
+        while IFS=$'\t' read -r sha login shared; do
+          if [ "$login" != "$AUTHOR" ]; then echo "::error::$sha was written by $login; this pull request belongs to $AUTHOR"; failed=1; fi
+          if [ "$shared" = true ]; then echo "::error::$sha has a Co-authored-by line; reword the commit without it"; failed=1; fi
+        done <<< "$commits"
+        test -z "$failed"

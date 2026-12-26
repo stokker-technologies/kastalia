@@ -1,0 +1,338 @@
+# ***
+#
+# kastalia
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# ***
+
+
+"""Drives a release the way dokime and harmos do: a release review, then a tag from CI.
+
+mode     Decide what a green dev validation (or a manual run) should do: open or refresh the
+         release review, tag a merged review, or nothing.
+prepare  Move every version carrier to the next version, write CHANGELOG.md, and open or refresh
+         the release/v<version> pull request into dev.
+tag      Tag the merged release review, fast-forward main to it and delete the review branch.
+
+The next version is the current one until it is tagged, then git-cliff's bumped version, which
+tools/config/cliff.toml keeps to patch bumps while the project is in early development.
+"""
+
+# === Imports === #
+
+# Standard Library Imports
+import argparse
+import base64
+import json
+import os
+import re
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+# Third Party Imports
+
+# Local Imports
+
+# Type Checking Imports
+
+
+# === Public Exports === #
+
+# === Constants === #
+
+BRANCH = "release/"
+CLIFF = "tools/config/cliff.toml"
+VALIDATION = "ci.yml"
+# Files that carry the version besides Cargo.toml, each with the pattern its version line follows.
+CARRIERS = {
+    "sdk/python/pyproject.toml": r'(?m)^(version = ")[^"]+(")',
+    "sdk/python/uv.lock": r'(name = "kastalia"\nversion = ")[^"]+(")',
+}
+
+
+# === Types === #
+
+# === Classes === #
+
+class Refusal(Exception):
+    """A release step that must not proceed, with the reason to show."""
+
+
+# === Public Functions === #
+
+def main() -> int:
+    """Run one release step."""
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("step", choices=["mode", "prepare", "tag"])
+    parser.add_argument("--sha", help="The revision to tag; the merged release review")
+    args = parser.parse_args()
+    try:
+        if args.step == "mode":
+            outputs = mode()
+            print(json.dumps(outputs))
+            write_outputs(outputs)
+        elif args.step == "prepare":
+            prepare()
+        else:
+            tag(args.sha or git("rev-parse", "HEAD"))
+    except Refusal as refusal:
+        # An annotation shows only its first line, so print the full refusal as well.
+        print(refusal, file=sys.stderr, flush=True)
+        print(f"::error::{str(refusal).replace(chr(10), ' | ')}", flush=True)
+        return 1
+    return 0
+
+
+def mode() -> dict[str, str]:
+    """Choose the release step for the validated dev revision checked out."""
+    head = git("rev-parse", "HEAD")
+    version = workspace_version()
+    name = f"v{version}"
+    skip = {"mode": "skip", "sha": "", "version": version}
+    if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch" and not validated(head):
+        print(f"{head[:7]} has no green dev validation yet; run again once CI passes", flush=True)
+        return skip
+    # A review prepared from an older revision would undo whatever dev gained since, such as a merged
+    # release review, so only the newest dev revision may prepare one. Tagging stays open to any run.
+    stale = not at_dev_tip(head)
+    tagged = remote_tag(name)
+    if tagged:
+        # A tag whose run stopped before main fast-forwarded resumes there, and then publishes.
+        git("fetch", "--quiet", "origin", "+refs/heads/main:refs/remotes/origin/main")
+        if not ancestor(tagged, "origin/main"):
+            print(f"{name} is tagged but main has not reached it; resuming the release", flush=True)
+            return {"mode": "tag", "sha": tagged, "version": version}
+        # Released: refresh the review of the next version when commits since warrant one.
+        if bumped_version() == version:
+            print(f"{name} is released and nothing since warrants a new version", flush=True)
+            return skip
+    else:
+        review = merged_review(name, head)
+        if review is not None:
+            return {"mode": "tag", "sha": review["merge_commit_sha"], "version": version}
+    if stale:
+        print(f"{head[:7]} is no longer the tip of dev; the newest revision prepares the review", flush=True)
+        return skip
+    return {"mode": "prepare", "sha": head, "version": version}
+
+
+def prepare() -> None:
+    """Bump the version carriers, write the changelog and open or refresh the release review."""
+    # Installing the toolchain can rewrite mise.lock and leave caches on a runner; neither is a release change.
+    git("checkout", "--", "mise.lock")
+    dirty = git("status", "--porcelain", "--untracked-files=no")
+    if dirty:
+        raise Refusal(f"Prepare Release: the checkout has uncommitted changes:\n{dirty}")
+    base = git("rev-parse", "HEAD")
+    current = workspace_version()
+    released = bool(remote_tag(f"v{current}"))
+    planned = bumped_version() if released else current
+    if released and planned == current:
+        raise Refusal(f"Prepare Release: v{current} is released and nothing since warrants a new version")
+    name = f"v{planned}"
+    set_version(current, planned)
+    run(["cargo", "update", "--workspace"])
+    run(["git-cliff", "--config", CLIFF, "--tag", name, "--output", "CHANGELOG.md"])
+    branch = BRANCH + name
+    # Only tracked carriers change; tool caches a runner leaves behind stay out of the review.
+    git("add", "--update")
+    # The checks above can take minutes; a review from a revision dev has since left behind would undo it.
+    if not at_dev_tip(base):
+        raise Refusal(f"Prepare Release: dev moved while {name} was prepared; the newer revision prepares the review")
+    if not git("diff", "--cached", "--name-only"):
+        raise Refusal(f"Prepare Release: {name} changes no version carrier and no changelog")
+    commit(branch, base, f"chore(release): prepare {name}")
+    repository = os.environ["GITHUB_REPOSITORY"]
+    owner = repository.split("/")[0]
+    existing = api(f"repos/{repository}/pulls?state=open&base=dev&head={owner}:{branch}")
+    body = release_body(name)
+    if existing:
+        number = existing[0]["number"]
+        api(f"repos/{repository}/pulls/{number}", method="PATCH", fields={"body": body})
+        print(f"{name}: refreshed release review #{number}", flush=True)
+    else:
+        review = api(f"repos/{repository}/pulls", method="POST", fields={
+            "title": f"chore(release): prepare {name}", "head": branch, "base": "dev", "body": body,
+        })
+        print(f"{name}: opened release review #{review['number']}", flush=True)
+
+
+def commit(branch: str, base: str, title: str) -> None:
+    """Commit the staged changes on `base` through GitHub, which signs the commit, and point `branch` at it."""
+    repository = os.environ["GITHUB_REPOSITORY"]
+    paths = [path for path in git("diff", "--cached", "--name-only", "-z").split("\0") if path]
+    additions = [{"path": path, "contents": base64.b64encode(Path(path).read_bytes()).decode("ascii")} for path in paths]
+    # The commit is made on a scratch branch: resetting the review's branch to dev first would close the review.
+    scratch = f"{branch}-prepare"
+    set_branch(scratch, base)
+    try:
+        response = api("graphql", method="POST", fields={
+            "query": "mutation($input: CreateCommitOnBranchInput!) "
+                     "{ createCommitOnBranch(input: $input) { commit { oid signature { isValid } } } }",
+            "variables": {"input": {
+                "branch": {"repositoryNameWithOwner": repository, "branchName": scratch},
+                "expectedHeadOid": base,
+                "message": {"headline": title},
+                "fileChanges": {"additions": additions},
+            }},
+        })
+        created = response["data"]["createCommitOnBranch"]["commit"]
+        if not (created["signature"] or {}).get("isValid"):
+            raise Refusal(f"Prepare Release: GitHub did not sign {created['oid'][:7]}")
+        set_branch(branch, created["oid"])
+    finally:
+        api(f"repos/{repository}/git/refs/heads/{scratch}", method="DELETE")
+
+
+def set_branch(branch: str, sha: str) -> None:
+    """Point `branch` at `sha` on the remote, creating the branch when it is missing."""
+    repository = os.environ["GITHUB_REPOSITORY"]
+    if git("ls-remote", "origin", f"refs/heads/{branch}"):
+        api(f"repos/{repository}/git/refs/heads/{branch}", method="PATCH", fields={"sha": sha, "force": True})
+    else:
+        api(f"repos/{repository}/git/refs", method="POST", fields={"ref": f"refs/heads/{branch}", "sha": sha})
+
+
+def tag(sha: str) -> None:
+    """Tag the merged release review at `sha`, fast-forward main and delete the review branch."""
+    git("fetch", "--quiet", "--tags", "origin", "+refs/heads/main:refs/remotes/origin/main")
+    version = tomllib.loads(git("show", f"{sha}:Cargo.toml"))["workspace"]["package"]["version"]
+    name = f"v{version}"
+    existing = remote_tag(name)
+    if existing and existing != sha:
+        raise Refusal(f"Tag Release: {name} already names {existing[:7]}; a release tag never moves")
+    if not ancestor("origin/main", sha):
+        raise Refusal(f"Tag Release: main is not an ancestor of {name}; main only fast-forwards to release tags")
+    if not existing:
+        git("-c", "user.name=github-actions[bot]", "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com",
+            "tag", "-a", name, "-m", f"{os.environ.get('PRODUCT', 'Release')} {name}", sha)
+        git("push", "origin", f"refs/tags/{name}")
+    git("push", "origin", f"{sha}:refs/heads/main")
+    print(f"{name}: tagged at {sha[:7]}; main fast-forwarded", flush=True)
+    branch = BRANCH + name
+    if subprocess.run(["git", "push", "origin", "--delete", branch], check=False).returncode == 0:
+        print(f"{branch}: deleted", flush=True)
+
+
+def workspace_version() -> str:
+    """The workspace version in the checked-out Cargo.toml."""
+    return tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
+
+
+def bumped_version() -> str:
+    """git-cliff's next version from the Conventional Commits since the last tag."""
+    return run(["git-cliff", "--config", CLIFF, "--bumped-version"], capture=True).strip().removeprefix("v")
+
+
+def set_version(current: str, planned: str) -> None:
+    """Move the workspace version and the other carriers."""
+    if current == planned:
+        return
+    carriers = {"Cargo.toml": r'(?m)^(version = ")' + re.escape(current) + '(")', **CARRIERS}
+    for carrier, pattern in carriers.items():
+        file = Path(carrier)
+        file.write_text(substitute(file, file.read_text(encoding="utf-8"), pattern, planned), encoding="utf-8")
+
+
+def substitute(path: Path, text: str, pattern: str, version: str) -> str:
+    """Put `version` into the one version line `pattern` finds, refusing when it finds none."""
+    text, count = re.subn(pattern, rf"\g<1>{version}\g<2>", text, count=1)
+    if not count:
+        raise Refusal(f"Prepare Release: {path} has no version line where {pattern!r} expects one")
+    return text
+
+
+def merged_review(name: str, head: str) -> dict | None:
+    """The merged release/<name> pull request into dev whose merge commit `head` contains."""
+    repository = os.environ["GITHUB_REPOSITORY"]
+    owner = repository.split("/")[0]
+    reviews = api(f"repos/{repository}/pulls?state=closed&base=dev&head={owner}:{BRANCH}{name}&per_page=100")
+    merged = [review for review in reviews if review.get("merged_at") and review.get("merge_commit_sha")]
+    for review in sorted(merged, key=lambda review: review["merged_at"], reverse=True):
+        target = review["merge_commit_sha"]
+        if not ancestor(target, head):
+            continue
+        version = tomllib.loads(git("show", f"{target}:Cargo.toml"))["workspace"]["package"]["version"]
+        if f"v{version}" == name:
+            return review
+    return None
+
+
+def at_dev_tip(sha: str) -> bool:
+    """Whether `sha` is still the tip of dev on the remote."""
+    return git("ls-remote", "origin", "refs/heads/dev").split()[:1] == [sha]
+
+
+def ancestor(older: str, newer: str) -> bool:
+    """Whether `older` is an ancestor of (or the same revision as) `newer`."""
+    return subprocess.run(["git", "merge-base", "--is-ancestor", older, newer], check=False).returncode == 0
+
+
+def validated(sha: str) -> bool:
+    """Whether dev's validation succeeded on `sha`."""
+    repository = os.environ["GITHUB_REPOSITORY"]
+    runs = api(f"repos/{repository}/actions/workflows/{VALIDATION}/runs?branch=dev&event=push&head_sha={sha}")["workflow_runs"]
+    return any(run.get("conclusion") == "success" for run in runs)
+
+
+def release_body(name: str) -> str:
+    """The release review's description: what merging it does, then the notes."""
+    notes = run(["git-cliff", "--config", CLIFF, "--unreleased", "--tag", name, "--strip", "header"], capture=True)
+    return (
+        f"Merging this pull request releases **{name}**. Once dev's validation passes on the merge, "
+        f"Release tags it, fast-forwards main and publishes the installers.\n\n{notes}"
+    )
+
+
+def remote_tag(name: str) -> str:
+    """The revision a remote tag names, or an empty string."""
+    listed = git("ls-remote", "--tags", "origin", f"refs/tags/{name}^{{}}", f"refs/tags/{name}")
+    lines = dict(reversed(line.split("\t")) for line in listed.splitlines() if "\t" in line)
+    return lines.get(f"refs/tags/{name}^{{}}") or lines.get(f"refs/tags/{name}", "")
+
+
+def api(path: str, method: str = "GET", fields: dict | None = None):
+    """Call the GitHub REST API through gh."""
+    command = ["gh", "api", "-X", method, path]
+    if fields is None:
+        return json.loads(run(command, capture=True) or "null")
+    return json.loads(run([*command, "--input", "-"], capture=True, stdin=json.dumps(fields)) or "null")
+
+
+def git(*arguments: str) -> str:
+    """Run git and return its trimmed output."""
+    return run(["git", *arguments], capture=True).strip()
+
+
+def run(command: list[str], capture: bool = False, stdin: str | None = None) -> str:
+    """Run a command and stop on failure."""
+    if not capture:
+        print("+", " ".join(command), flush=True)
+    result = subprocess.run(command, check=False, text=True, capture_output=capture, input=stdin)
+    if result.returncode:
+        detail = (result.stderr or result.stdout or "").strip() if capture else ""
+        if "not permitted to create or approve pull requests" in detail:
+            raise Refusal("Prepare Release: GitHub Actions may not open pull requests here; allow it under "
+                          "Settings > Actions > General, or add a RELEASE_TOKEN secret")
+        raise Refusal(f"{command[0]} {command[1]} failed ({result.returncode}): {detail}")
+    return result.stdout if capture else ""
+
+
+def write_outputs(outputs: dict[str, str]) -> None:
+    """Hand the outputs to the next GitHub Actions jobs."""
+    path = os.environ.get("GITHUB_OUTPUT")
+    if path:
+        with open(path, "a", encoding="utf-8") as output:
+            output.write("".join(f"{key}={value}\n" for key, value in outputs.items()))
+
+
+# === Private Functions === #
+
+
+# === Entry Point === #
+
+if __name__ == "__main__":
+    sys.exit(main())

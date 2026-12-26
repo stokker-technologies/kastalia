@@ -1,0 +1,34 @@
+# ***
+#
+# Kastalia
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# ***
+
+# Runs kastalia-server on port 8080 with its data in a named volume:
+#
+#     docker compose -f crates/kastalia-server/compose.yaml up -d
+#     docker compose -f crates/kastalia-server/compose.yaml logs server   # shows the setup code
+#
+# Put it behind HTTPS (a reverse proxy or your platform's edge) before using it over the internet.
+
+services:
+  server:
+    image: ghcr.io/stokker-technologies/kastalia-server:latest
+    # To Build From This Checkout Instead, Run `docker compose ... up --build`.
+    build:
+      context: ../..
+      dockerfile: crates/kastalia-server/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      KASTALIA_SERVER_LABEL: "Kastalia"
+      # KASTALIA_OWNER_CODE: "pick-a-long-random-code"   # signs in as the owner, once; change it to get back in
+      # KASTALIA_ADMINS: "<account id>,<account id>"     # more accounts that operate the server
+    volumes:
+      - kastalia-data:/data
+
+volumes:
+  kastalia-data:

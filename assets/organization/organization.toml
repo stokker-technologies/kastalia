@@ -1,0 +1,89 @@
+# The Kastalia Organization Pack: the app's display identity, artwork, colour themes, fonts and
+# defaults. An organization that ships Kastalia to its people replaces this folder with its own.
+#
+# Installers put this folder beside the app as `organization/`, and the app reads it at every start,
+# so editing it changes the installed app for everyone who runs it. `mise run package --organization
+# <folder>` builds installers that carry another pack. Paths are relative to this file and may not
+# leave the pack.
+#
+#   organization.toml   this manifest
+#   themes/             colour themes, one TOML or JSON file each; every one is offered in the theme menu
+#   logos/              logos, named `<treatment>-on-<surface>`; the PNGs are exports of the SVGs
+#   icons/              the operating system's app icon; `icon.png` (1024 px) is the master installers bake in
+#   fonts/              optional font files (TTF or OTF) the themes' families name
+#
+# Anything missing or broken falls back to the pack built into the app, and the status bar says so.
+# Personal themes go in the `themes` folder of the settings folder instead; they are added after
+# these, and one with the same name as a theme here replaces it. The executable's identity (its
+# identifier, data folders, link scheme and update signing key) is compiled in, not set here.
+
+[app]
+# The app's name, as the sidebar, menus, About dialog and installers show it.
+label = "Kastalia"
+# The window title; `{app}` is replaced with `label`.
+title_template = "{app}"
+
+# Who provides this build. The About dialog shows it and installers name it as the publisher.
+[app.organization]
+name = "Stokker Technologies"
+# unit = "..."      # optional, such as a department
+# website = "https://example.com"   # optional, linked from the About dialog
+
+# Artwork by role. `application` is the 1024 px PNG master of the app icon.
+[app.artwork]
+application = "icons/icon.png"
+
+# Logos by treatment and by the surface they sit on, not by ink tone. `transparent` has no
+# background of its own; `contained` sits on its own plate. SVG, PNG, JPEG, WebP, GIF and BMP work.
+[app.logos.transparent]
+on_light = "logos/transparent-on-light.svg"
+on_dark = "logos/transparent-on-dark.svg"
+
+[app.logos.contained]
+on_light = "logos/contained-on-light.svg"
+on_dark = "logos/contained-on-dark.svg"
+
+# The themes the System choice follows, light and dark. They are also what `base` names in theme files.
+[theme]
+light = "themes/light.toml"
+dark = "themes/dark.toml"
+
+# Font families for interface and block text (`sans`), headings and names (`serif`) and code
+# (`mono`). Roboto, Roboto Slab and Roboto Mono are built in; list further faces under `files`
+# and name their families here.
+[theme.fonts]
+sans = "Roboto"
+serif = "Roboto Slab"
+mono = "Roboto Mono"
+# files = ["fonts/inter.ttf", "fonts/inter-italic.ttf"]
+
+# Corner radii of controls, in pixels: `base` for buttons and inputs, `lg` for cards and dialogs.
+[theme.corner_radii]
+base = 2
+lg = 2
+
+# Where this build's updates come from and how they start. These are defaults: a person's own
+# setting wins, and only an organization policy can forbid updates or lock the choice. `mode`
+# `automatic` checks and stages releases in the background, `manual` checks only when asked. `feed`
+# names the release feed when it is not the project's own, or `"none"` for a build without one;
+# `KASTALIA_UPDATE_FEED` and Settings win over it.
+[updates]
+mode = "automatic"
+# feed = "https://updates.example.com/kastalia/latest.json"
+
+# Servers Add Server suggests, such as the organization's own sync server. A preset only fills in
+# the address; people still sign in with a code or another device's approval. `default = true`
+# opens Add Server with that address filled in. `hosted = true` also offers it on the first screen,
+# for a service anyone can log in to.
+# [[servers]]
+# name = "Example Sync"
+# url = "sync.example.com"
+# description = "Your team's graphs, synced and backed up."
+# default = true
+# hosted = false
+
+# Installer artwork, Windows setup only: BMP images for the page header (150 x 57 px) and the
+# Welcome and Finish pages (164 x 314 px).
+# [installer]
+# header_image = "installer/header.bmp"
+# sidebar_image = "installer/sidebar.bmp"

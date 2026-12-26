@@ -1,0 +1,104 @@
+# ***
+#
+# Kastalia
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# ***
+
+# === Package === #
+
+[package]
+name = "kastalia-voice"
+description = "Speech synthesis, translation and device caches for Kastalia."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# === Package Targets === #
+
+# === Features === #
+
+# === Dependencies === #
+
+[dependencies]
+# Local
+kastalia-worker = { workspace = true }
+
+# Git
+
+# Error Handling
+thiserror = { workspace = true, default-features = true }
+
+# Logging
+tracing = { workspace = true }
+
+# Utilities
+base64 = { workspace = true }
+lru = { workspace = true }
+sha2 = { workspace = true }
+unicode-normalization = { workspace = true }
+
+# Serialization
+prost = { workspace = true }
+serde = { workspace = true }
+
+# Configuration
+serde_json = { workspace = true }
+
+# Filesystem
+tempfile = { workspace = true, default-features = true }
+
+# Parsing
+
+# Audio
+candle-core = { workspace = true }
+candle-nn = { workspace = true }
+candle-transformers = { workspace = true }
+rustfft = { workspace = true }
+tokenizers = { workspace = true }
+
+# Concurrency
+
+# Async
+
+# Networking
+reqwest = { workspace = true, features = ["json"] }
+
+# Storage
+
+# UI
+
+# Testing
+
+# === Build Dependencies === #
+
+# === Dev Dependencies === #
+
+# === Target Dependencies === #
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Audio
+candle-transformers = { workspace = true, features = ["accelerate"] }
+
+# === Test Targets === #
+
+# === Bench Targets === #
+
+# === Example Targets === #
+
+# === Workspace Lints === #
+
+# === Lints === #
+
+[lints]
+workspace = true
+
+# === Profiles === #
+
+# === Patches === #
+
+# === Other === #

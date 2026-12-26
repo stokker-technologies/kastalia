@@ -1,0 +1,144 @@
+# ***
+#
+# Kastalia
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# ***
+
+# === Package === #
+
+[package]
+name = "kastalia"
+description = "Rust client for the Kastalia graph service: read and edit graphs open in the app or served by kastalia serve."
+readme = "README.md"
+keywords = ["outliner", "notes", "graph", "sdk"]
+categories = ["api-bindings"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# === Package Targets === #
+
+# === Features === #
+
+# === Dependencies === #
+
+[dependencies]
+# Local
+kastalia-protocol = { workspace = true }
+
+# Git
+
+# Error Handling
+thiserror = { workspace = true, default-features = true }
+
+# Logging
+
+# Utilities
+
+# Serialization
+
+# Configuration
+
+# Filesystem
+
+# Parsing
+
+# Concurrency
+
+# Async
+tokio = { workspace = true }
+
+# Networking
+tonic = { workspace = true, features = ["channel", "codegen"] }
+
+# Storage
+
+# UI
+
+# Testing
+
+# === Build Dependencies === #
+
+# === Dev Dependencies === #
+
+[dev-dependencies]
+# Local
+kastalia-engine = { workspace = true, features = ["export"] }
+kastalia-server = { workspace = true }
+
+# Git
+
+# Error Handling
+
+# Logging
+
+# Utilities
+
+# Serialization
+
+# Configuration
+
+# Filesystem
+tempfile = { workspace = true, default-features = true }
+
+# Parsing
+
+# Concurrency
+
+# Async
+tokio = { workspace = true, features = ["macros"] }
+
+# Networking
+
+# Storage
+
+# UI
+
+# Testing
+criterion = { workspace = true, features = ["async_tokio"] }
+
+# === Target Dependencies === #
+
+# === Test Targets === #
+
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"
+
+
+# === Bench Targets === #
+
+[[bench]]
+name = "client"
+path = "benches/client/main.rs"
+harness = false
+
+
+# === Example Targets === #
+
+[[example]]
+name = "tour"
+path = "examples/tour.rs"
+
+[[example]]
+name = "watch"
+path = "examples/watch.rs"
+
+
+# === Workspace Lints === #
+
+# === Lints === #
+
+[lints]
+workspace = true
+
+# === Profiles === #
+
+# === Patches === #
+
+# === Other === #

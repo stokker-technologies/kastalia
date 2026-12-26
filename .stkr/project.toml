@@ -1,0 +1,17 @@
+# Project Policy
+# Native manifests own package metadata; mise owns executable recipes.
+# Defaults stay implicit. Commented sections do not declare configuration.
+
+# === === Languages === === #
+
+[languages.rust]
+generated = [
+    "crates/kastalia-protocol/src/model/v1.rs",
+    "crates/kastalia-protocol/src/plugin/v1.rs",
+    "crates/kastalia-protocol/src/plugin/sdk.rs",
+]
+
+# === === Agents === === #
+
+[agents]
+providers = ["claude"]

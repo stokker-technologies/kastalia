@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: Apache-2.0
+
+syntax = "proto3";
+
+package kastalia.host.v1;
+
+import "kastalia/graph/v1/graph.proto";
+import "kastalia/plugin/v1/plugin.proto";
+
+// Harmos dispatches host dependencies by the host.v1 package segment.
+service HostService {
+  // Posts JSON to the granted endpoint.
+  rpc HttpPostJson(kastalia.plugin.v1.HttpPostJsonRequest) returns (kastalia.plugin.v1.HttpPostJsonResponse);
+  // Reads a file attached to a specific block.
+  rpc ReadAttachment(kastalia.plugin.v1.ReadAttachmentRequest) returns (kastalia.plugin.v1.ReadAttachmentResponse);
+  // Evaluates anki-note metadata in the host.
+  rpc EvaluateAnkiNotes(kastalia.plugin.v1.EvaluateAnkiNotesRequest) returns (kastalia.plugin.v1.EvaluateAnkiNotesResponse);
+  // Reads the caller's entries across devices.
+  rpc GetOwnProperties(kastalia.plugin.v1.GetOwnPropertiesRequest) returns (kastalia.plugin.v1.GetOwnPropertiesResponse);
+  // Commits a single guarded edit for this device.
+  rpc SetOwnProperties(kastalia.plugin.v1.SetOwnPropertiesRequest) returns (kastalia.plugin.v1.SetOwnPropertiesResponse);
+  // Reads the caller's validated settings.
+  rpc GetSettings(kastalia.plugin.v1.GetSettingsRequest) returns (kastalia.plugin.v1.GetSettingsResponse);
+  // Sets or clears a contributed badge.
+  rpc SetBadge(kastalia.plugin.v1.SetBadgeRequest) returns (kastalia.plugin.v1.SetBadgeResponse);
+  // Shows a plain text notice.
+  rpc ShowMessage(kastalia.plugin.v1.ShowMessageRequest) returns (kastalia.plugin.v1.ShowMessageResponse);
+}
+
+// Harmos requires a host executor. Reuse the graph service's unary contracts.
+service GraphService {
+  // See kastalia.graph.v1.GraphService.GetBlock.
+  rpc GetBlock(kastalia.graph.v1.GetBlockRequest) returns (kastalia.graph.v1.GetBlockResponse);
+  // See kastalia.graph.v1.GraphService.GetTree.
+  rpc GetTree(kastalia.graph.v1.GetTreeRequest) returns (kastalia.graph.v1.GetTreeResponse);
+  // See kastalia.graph.v1.GraphService.GetPage.
+  rpc GetPage(kastalia.graph.v1.GetPageRequest) returns (kastalia.graph.v1.GetPageResponse);
+  // See kastalia.graph.v1.GraphService.ListChildren.
+  rpc ListChildren(kastalia.graph.v1.ListChildrenRequest) returns (kastalia.graph.v1.ListChildrenResponse);
+  // See kastalia.graph.v1.GraphService.Search.
+  rpc Search(kastalia.graph.v1.SearchRequest) returns (kastalia.graph.v1.SearchResponse);
+  // See kastalia.graph.v1.GraphService.QueryBlocks.
+  rpc QueryBlocks(kastalia.graph.v1.QueryBlocksRequest) returns (kastalia.graph.v1.QueryBlocksResponse);
+  // See kastalia.graph.v1.GraphService.SetContent.
+  rpc SetContent(kastalia.graph.v1.SetContentRequest) returns (kastalia.graph.v1.SetContentResponse);
+}

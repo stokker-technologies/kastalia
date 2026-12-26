@@ -1,0 +1,62 @@
+# ***
+#
+# Kastalia
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# ***
+
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "kastalia"
+version = "0.1.11"
+description = "Read and edit Kastalia graphs from Python through the graph service of the app or kastalia serve."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+keywords = ["outliner", "notes", "graph", "sdk", "grpc"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Operating System :: OS Independent",
+  "Typing :: Typed",
+]
+dependencies = ["grpcio>=1.86.0,<2", "protobuf>=7.35.1,<8"]
+
+[project.urls]
+Source = "https://github.com/stokker-technologies/kastalia"
+Documentation = "https://github.com/stokker-technologies/kastalia/blob/dev/docs/sdk.md"
+
+[dependency-groups]
+test = ["pytest==9.1.1"]
+generate = ["grpcio-tools==1.86.0"]
+dev = ["ruff==0.17.0"]
+
+# Adds the `kastalia` Program to the Wheels a Release Builds.
+[tool.hatch.build.hooks.custom]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/kastalia"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/tools", "/tests", "/examples", "/hatch_build.py", "/pyproject.toml", "/README.md"]
+
+[tool.pytest.ini_options]
+addopts = ["--strict-config", "--strict-markers"]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+# protoc Owns the Committed Generated Modules.
+extend-exclude = ["*_pb2.py", "*_pb2.pyi", "*_pb2_grpc.py"]
+
+[tool.ruff.lint]
+# Every SDK Function Has an Explicit Typed Signature.
+select = ["E4", "E7", "E9", "F", "I", "ANN"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["ANN"]
+"examples/*" = ["ANN"]

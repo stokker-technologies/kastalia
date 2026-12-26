@@ -1,0 +1,122 @@
+# ***
+#
+# Kastalia
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# ***
+
+# === Package === #
+
+[package]
+name = "kastalia-media"
+description = "Audio decoding and output for recordings in a Kastalia graph."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# === Package Targets === #
+
+# === Features === #
+
+# === Dependencies === #
+
+[dependencies]
+# Local
+
+# Git
+
+# Error Handling
+thiserror = { workspace = true, default-features = true }
+
+# Logging
+
+# Utilities
+
+# Serialization
+
+# Configuration
+
+# Filesystem
+
+# Parsing
+
+# Audio
+cpal = { workspace = true }
+rubato = { workspace = true }
+symphonia = { workspace = true }
+symphonia-adapter-libopus = { workspace = true }
+
+# Concurrency
+rtrb = { workspace = true }
+
+# Async
+
+# Networking
+
+# Storage
+
+# UI
+
+# Testing
+
+# === Build Dependencies === #
+
+[build-dependencies]
+cc = { workspace = true }
+
+# === Dev Dependencies === #
+
+[dev-dependencies]
+# Filesystem
+tempfile = { workspace = true, default-features = true }
+
+# === Target Dependencies === #
+
+[target.'cfg(windows)'.dependencies]
+libloading = { workspace = true }
+windows = { workspace = true, features = [
+    "std",
+    "Win32_Foundation",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = { workspace = true }
+objc2 = { workspace = true }
+objc2-audio-toolbox = { workspace = true, features = ["AudioFile", "ExtendedAudioFile", "objc2-core-audio", "objc2-core-audio-types", "objc2-core-foundation"] }
+objc2-av-foundation = { workspace = true, features = ["AVCaptureDevice", "AVMediaFormat", "block2"] }
+objc2-core-audio-types = { workspace = true, features = ["CoreAudioBaseTypes"] }
+objc2-core-foundation = { workspace = true, features = ["CFString", "CFURL"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libloading = { workspace = true }
+
+# === Test Targets === #
+
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"
+
+# === Bench Targets === #
+
+# === Example Targets === #
+
+# === Workspace Lints === #
+
+# === Lints === #
+
+[lints]
+workspace = true
+
+# === Profiles === #
+
+# === Patches === #
+
+# === Other === #

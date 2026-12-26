@@ -1,0 +1,332 @@
+# ***
+#
+# Kastalia
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# ***
+
+# === Workspace === #
+
+[workspace]
+resolver = "3"
+members = ["crates/*", "plugins/anki", "sdk/rust", "sdk/plugin-rust"]
+default-members = ["crates/kastalia-gui"]
+
+# === Workspace Package === #
+
+[workspace.package]
+version = "0.1.11"
+edition = "2024"
+# The Toolchain Pinned in rust-toolchain.toml.
+rust-version = "1.101"
+license = "Apache-2.0"
+repository = "https://github.com/stokker-technologies/kastalia"
+publish = false
+
+# === Workspace Dependencies === #
+
+[workspace.dependencies]
+# Local
+kastalia-bibliography = { path = "crates/kastalia-bibliography" }
+kastalia-blobs = { path = "crates/kastalia-blobs" }
+kastalia-cli = { path = "crates/kastalia-cli" }
+kastalia-crypto = { path = "crates/kastalia-crypto" }
+kastalia-diagram = { path = "crates/kastalia-diagram" }
+kastalia-domain = { path = "crates/kastalia-domain" }
+kastalia-engine = { path = "crates/kastalia-engine" }
+kastalia-epub = { path = "crates/kastalia-epub" }
+kastalia-export = { path = "crates/kastalia-export" }
+kastalia-import = { path = "crates/kastalia-import" }
+kastalia-ink = { path = "crates/kastalia-ink" }
+kastalia-media = { path = "crates/kastalia-media" }
+kastalia-math = { path = "crates/kastalia-math" }
+kastalia-mcp = { path = "crates/kastalia-mcp" }
+kastalia-pdf = { path = "crates/kastalia-pdf" }
+kastalia-plugin = { path = "sdk/plugin-rust" }
+kastalia-plugins = { path = "crates/kastalia-plugins" }
+kastalia-protocol = { path = "crates/kastalia-protocol" }
+kastalia-registry = { path = "crates/kastalia-registry" }
+kastalia-runtime = { path = "crates/kastalia-runtime" }
+kastalia-server = { path = "crates/kastalia-server" }
+kastalia-spell = { path = "crates/kastalia-spell" }
+kastalia-storage = { path = "crates/kastalia-storage" }
+kastalia-transport = { path = "crates/kastalia-transport" }
+kastalia-typst = { path = "crates/kastalia-typst" }
+kastalia-update = { path = "crates/kastalia-update" }
+kastalia-update-helper = { path = "crates/kastalia-update-helper" }
+kastalia-voice = { path = "crates/kastalia-voice" }
+kastalia-worker = { path = "crates/kastalia-worker" }
+kastalia = { path = "sdk/rust" }
+
+# Git
+
+# Harmos
+# One Exact Release: the Guest SDK Shares the Host's Managed State and Storage Formats.
+harmos = { version = "=0.1.43", default-features = false }
+harmos-operations = { version = "=0.1.43", default-features = false }
+harmos-packaging = { version = "=0.1.43", default-features = false }
+harmos-protocol = { version = "=0.1.43", default-features = false }
+harmos-runtime = { version = "=0.1.43", default-features = false }
+harmos-storage = { version = "=0.1.43", default-features = false }
+
+# PDF Reader
+hayro = "0.10"
+hayro-interpret = "0.10"
+hayro-syntax = "0.10"
+kurbo = "0.13"
+pdf-writer = "0.15"
+roxmltree = "0.21"
+unicode-bidi = "0.3"
+
+# Cryptography
+# End-to-End Encryption: XChaCha20-Poly1305 Payloads, X-Wing (X25519 and ML-KEM-768) Key Wrapping, Ed25519 Signatures, With ML-DSA-65 From
+# aws-lc-rs for Accounts, CPace on curve25519-dalek for Device Codes, and Argon2id for the App PIN.
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc"] }
+bip39 = { version = "3.0", default-features = false, features = ["alloc"] }
+robius-authentication = { version = "0.3.1" }
+chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc"] }
+curve25519-dalek = { version = "5.1.0", default-features = false, features = ["alloc", "precomputed-tables", "zeroize"] }
+ed25519-dalek = { version = "3.0.0", default-features = false, features = ["fast", "zeroize"] }
+getrandom = { version = "0.4.4", default-features = false }
+hkdf = { version = "0.13.0", default-features = false }
+subtle = { version = "2.6.1", default-features = false }
+x-wing = { version = "0.1.1", default-features = false, features = ["zeroize"] }
+zeroize = { version = "1.9.2", default-features = false, features = ["derive", "std"] }
+
+# Error Handling
+thiserror = { version = "2.0.21", default-features = false }
+
+# Logging
+tracing = { version = "0.1.44", default-features = false }
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "registry", "std"] }
+
+# Utilities
+rpassword = { version = "7.5.5", default-features = false }
+clap = { version = "4.6.10", default-features = false, features = ["derive", "error-context", "help", "std", "suggestions", "usage"] }
+base64 = { version = "0.22.1", default-features = false, features = ["std"] }
+lru = { version = "0.19.2", default-features = false }
+# Update Signatures Are Minisign, as cargo-packager's Signer Writes Them; minisign Signs Only in Tests.
+minisign = { version = "0.11.0", default-features = false }
+minisign-verify = { version = "0.3.2", default-features = false }
+semver = { version = "1.0.28", default-features = false, features = ["std"] }
+sha2 = { version = "0.11.3", default-features = false }
+time = { version = "0.3.55", default-features = false, features = ["formatting", "local-offset", "macros", "parsing", "std"] }
+unicode-normalization = { version = "0.1.26", default-features = false }
+uuid = { version = "1.28.0", default-features = false, features = ["std", "v5", "v7"] }
+
+# Serialization
+postcard = { version = "1.2.0", default-features = false, features = ["use-std"] }
+prost-reflect = { version = "0.16.5", default-features = false }
+prost = { version = "0.14.6", default-features = false, features = ["std", "derive"] }
+serde = { version = "1.0.229", default-features = false, features = ["derive", "std"] }
+schemars = { version = "1.2.3", default-features = false, features = ["derive", "std"] }
+
+# Configuration
+serde_json = { version = "1.0", default-features = false, features = ["std"] }
+toml = { version = "1.1.2", default-features = false, features = ["parse", "serde", "display"] }
+
+# Filesystem
+notify = { version = "8.2.1", default-features = false }
+tempfile = { version = "3.27.0", default-features = false }
+trash = { version = "5.4.1" }
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+tar = { version = "0.4.46", default-features = false }
+zip = { version = "9.10.0", default-features = false, features = ["deflate-flate2"] }
+windows-registry = { version = "0.101.0" }
+windows-sys = { version = "0.61.2", default-features = false }
+
+# Parsing
+# Find and Replace's Regular Expressions.
+regex = { version = "1.13.2", default-features = false, features = ["std", "unicode"] }
+# D2 Diagrams, a Pure-Rust Port of D2 (MPL-2.0), Pinned Because Its Go-Shaped APIs Change Before 1.0.
+d2-rs-core = { version = "=0.1.14", default-features = false }
+d2-rs-language = { version = "=0.1.14", default-features = false }
+d2-rs-text = { version = "=0.1.14", default-features = false }
+d2-rs-wasm = { version = "=0.1.14", default-features = false }
+
+# Spell Checking Reads Hunspell Dictionaries in Pure Rust (MPL-2.0).
+spellbook = { version = "0.4.2", default-features = true }
+
+# Typst Lays Out and Rasterizes Math Formulas.
+hayagriva = { version = "0.10.1" }
+typst-syntax = { version = "0.15.1" }
+yaml-rust2 = { version = "0.13.2", default-features = false }
+typst = { version = "0.15.1" }
+typst-layout = { version = "0.15.1" }
+typst-pdf = { version = "0.15.1" }
+typst-render = { version = "0.15.1" }
+typst-svg = { version = "0.15.1" }
+
+prost-build = { version = "0.14.4", default-features = false }
+protoc-bin-vendored = { version = "3.3.0", default-features = false }
+
+# Audio
+# Symphonia Decodes the Open Formats (MPL-2.0). Its AAC and MP4 Features Stay Off: Those Codecs Come Only From the Operating System.
+symphonia = { version = "0.6.1", default-features = false, features = ["flac", "mp3", "ogg", "pcm", "vorbis", "wav"] }
+# Opus Through libopus (BSD-3-Clause), Compiled In.
+symphonia-adapter-libopus = { version = "0.3.0" }
+cpal = { version = "0.18.2", default-features = false }
+rubato = { version = "5.1.1", default-features = false }
+candle-core = { version = "0.11.1", default-features = false }
+candle-nn = { version = "0.11.1", default-features = false }
+candle-transformers = { version = "0.11.1", default-features = false }
+rustfft = { version = "6.4.1" }
+# Match Candle's pure-Rust regex backend, without Oniguruma or C++ suffix arrays.
+tokenizers = { version = "0.23.2", default-features = false, features = ["fancy-regex"] }
+
+# Concurrency
+rtrb = { version = "0.3.6" }
+
+# Platform
+# Task Reminders: Desktop Notifications Through D-Bus, Notification Center or Windows Toasts.
+notify-rust = { version = "4.19.0" }
+# GStreamer on Linux and Media Foundation on Windows Are Loaded When the System Has Them, Never Linked.
+libloading = { version = "0.8.9" }
+windows = { version = "0.62.2", default-features = false }
+block2 = { version = "0.6.2", default-features = false, features = ["std"] }
+objc2 = { version = "0.6.5", default-features = false, features = ["std"] }
+objc2-audio-toolbox = { version = "0.3.2", default-features = false, features = ["std"] }
+objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std"] }
+objc2-core-audio-types = { version = "0.3.2", default-features = false, features = ["std"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std"] }
+
+# Async
+tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread", "sync"] }
+
+# Networking
+# Prebuilt Assembly, as rustls Already Asks For, so a Crate Built Alone on Windows Needs No NASM.
+aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
+# Blocking HTTPS for the Update Feed; 0.12 Because d2-rs Already Brings It Into the App. Mozilla's Roots Plus the System's.
+reqwest = { version = "0.12.28", default-features = false, features = ["blocking", "rustls-tls", "rustls-tls-native-roots"] }
+tonic = { version = "=0.14.11", default-features = false }
+tonic-web = { version = "=0.14.11", default-features = false }
+tonic-prost = { version = "0.14.11", default-features = false }
+tonic-prost-build = { version = "=0.14.11", default-features = false }
+tokio-stream = { version = "=0.1.19", default-features = false }
+tokio-util = { version = "0.7.20", default-features = false }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
+hyper-util = { version = "0.1.22", default-features = false, features = ["tokio"] }
+# AWS-LC, Which Harmos Already Builds, Because Ring Has No Post-Quantum Key Exchange.
+hyper-rustls = { version = "0.27.10", default-features = false, features = ["aws-lc-rs", "http1", "tls12", "native-tokio", "webpki-tokio"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+http = { version = "1.6.0", default-features = false, features = ["std"] }
+# Peer Connections for Hosting From the Desktop: QUIC Dialled by Public Key, With Hole Punching and Relays.
+iroh = { version = "1.7.0", default-features = false, features = ["tls-aws-lc-rs", "portmapper", "fast-apple-datapath"] }
+tower = { version = "0.5.3", default-features = false, features = ["util"] }
+# Model Context Protocol; chrono Stays Off (RUSTSEC-2026-0543), So Default Features Are Listed.
+rmcp = { version = "=3.13.0", default-features = false, features = ["base64", "macros", "server"] }
+
+# Storage
+keyring = { version = "4.2.0" }
+object_store = { version = "0.14.2", default-features = false }
+rusqlite = { version = "0.41.1", default-features = false, features = ["bundled", "cache"] }
+
+# UI
+resvg = { version = "0.49.0", default-features = false, features = ["raster-images", "text"] }
+# Code Highlighting Uses gpui-kit's Tree-sitter Highlighter With These Grammars (All MIT), Plus D2's.
+gpui-kit = { version = "=1.0.0", features = [
+    "tree-sitter-bash",
+    "tree-sitter-c",
+    "tree-sitter-cpp",
+    "tree-sitter-css",
+    "tree-sitter-go",
+    "tree-sitter-html",
+    "tree-sitter-java",
+    "tree-sitter-javascript",
+    "tree-sitter-markdown",
+    "tree-sitter-python",
+    "tree-sitter-rust",
+    "tree-sitter-sql",
+    "tree-sitter-toml",
+    "tree-sitter-typescript",
+    "tree-sitter-yaml",
+] }
+# Embeds gpui-kit's Icons in Debug Builds Too, Which Otherwise Read Them From the Building Machine's Cargo Registry.
+rust-embed = { version = "8.14.0", default-features = false, features = ["debug-embed"] }
+tree-sitter = { version = "0.27.2", default-features = false }
+tree-sitter-d2 = { version = "=0.7.2", default-features = false }
+tiny-skia = { version = "0.12.0", default-features = false, features = ["std", "simd", "png-format"] }
+image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
+# The Text of Drawings: the Shaper and Font Finder Typst Uses, and the Line Breaks of gpui-kit's Text Fields.
+fontdb = { version = "0.23.0" }
+rustybuzz = { version = "0.20.1" }
+unicode-linebreak = { version = "0.1.5" }
+unicode-segmentation = { version = "1.14.0" }
+
+# Build
+# Compiles the Vendored Time Stretcher.
+cc = { version = "1.2.0", default-features = false }
+# Embeds the App Icon and Version Information in the Windows Executable.
+winresource = { version = "0.1.34", default-features = false }
+
+# Testing
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+
+# === Workspace Lints === #
+
+[workspace.lints.rust]
+unsafe_code = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+todo = "deny"
+unimplemented = "deny"
+
+# === Lints === #
+
+# === Profiles === #
+
+[profile.dev]
+debug = "line-tables-only"
+
+# Dependencies Build Unoptimized: a Cold Build Takes a Third of the Time, at the Cost of a Slower Debug App.
+[profile.dev.package."*"]
+debug = false
+
+# Every attached file is hashed, and sealed or opened, whole.
+[profile.dev.package.chacha20]
+opt-level = 3
+
+[profile.dev.package.chacha20poly1305]
+opt-level = 3
+
+[profile.dev.package.kastalia-blobs]
+opt-level = 3
+
+[profile.dev.package.kastalia-crypto]
+opt-level = 3
+
+[profile.dev.package.poly1305]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3
+
+# Keep CPU inference usable within the worker timeout in debug builds.
+[profile.dev.package.candle-core]
+opt-level = 3
+
+[profile.dev.package.candle-nn]
+opt-level = 3
+
+[profile.dev.package.candle-transformers]
+opt-level = 3
+
+[profile.dev.package.gemm-common]
+opt-level = 3
+
+# Unoptimized, it does not compile for Linux on arm64: its half-precision instructions stay outside the
+# functions that turn them on.
+[profile.dev.package.gemm-f16]
+opt-level = 3
+
+[profile.dev.package.gemm-f32]
+opt-level = 3
+
+[profile.dev.package.rustfft]
+opt-level = 3
+
+# === Patches === #
+
+# === Other === #

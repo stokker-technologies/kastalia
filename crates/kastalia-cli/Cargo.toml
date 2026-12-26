@@ -1,0 +1,86 @@
+# ***
+#
+# Kastalia
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# ***
+
+# === Package === #
+
+[package]
+name = "kastalia-cli"
+description = "The `kastalia` command line: opens, serves, imports and lists graphs, and serves them to AI agents."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# === Package Targets === #
+
+# The Command Line Without the App. Windows Installs It as `bin\kastalia.exe`, Because the App's Own Executable Has No Console There.
+[[bin]]
+name = "kastalia-cli"
+path = "src/main.rs"
+
+# The Programs From Before `kastalia mcp` and `kastalia serve`, Which Agents' Settings May Still Name.
+[[bin]]
+name = "kastalia-mcp"
+path = "src/bin/mcp.rs"
+
+[[bin]]
+name = "kastalia-serve"
+path = "src/bin/serve.rs"
+
+# === Dependencies === #
+
+[dependencies]
+# Local
+kastalia = { workspace = true }
+kastalia-crypto = { workspace = true }
+kastalia-domain = { workspace = true }
+kastalia-engine = { workspace = true, features = ["export"] }
+kastalia-import = { workspace = true }
+kastalia-mcp = { workspace = true }
+kastalia-registry = { workspace = true }
+kastalia-runtime = { workspace = true }
+kastalia-server = { workspace = true }
+kastalia-typst = { workspace = true }
+kastalia-worker = { workspace = true }
+
+# Logging
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+# Utilities
+clap = { workspace = true }
+rpassword = { workspace = true }
+
+# Filesystem
+tempfile = { workspace = true, default-features = true }
+
+# Async
+tokio = { workspace = true, features = ["net", "signal"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-registry = { workspace = true }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
+# === Dev Dependencies === #
+
+[dev-dependencies]
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+# === Test Targets === #
+
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"
+
+# === Lints === #
+
+[lints]
+workspace = true

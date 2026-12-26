@@ -1,0 +1,17 @@
+Kastalia Third-Party Notices
+============================
+
+Kastalia includes the Rust crates listed below. Each section names a license
+and the crates that use it, followed by the license text.
+{{#each licenses}}
+
+--------------------------------------------------------------------------------
+{{name}} ({{id}})
+
+Used by:
+{{#each used_by}}
+  {{crate.name}} {{crate.version}}
+{{/each}}
+
+{{{text}}}
+{{/each}}

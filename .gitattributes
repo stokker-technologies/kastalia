@@ -1,0 +1,4 @@
+# Kastalia source is LF in the repository and in every working tree.
+* text=auto eol=lf
+# Golden storage fixtures are compared byte for byte.
+crates/kastalia-storage/tests/fixtures/** -text

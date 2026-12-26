@@ -1,0 +1,226 @@
+# === Settings === #
+
+[settings]
+lockfile = true
+
+# === Tools === #
+
+[tools]
+# Languages and Runtimes
+go = "1.27.5"
+python = "3.15.3"
+rust = { version = "1.101.0", components = "clippy,rustfmt", profile = "minimal" }
+
+# Rust Toolchain
+"aqua:nextest-rs/nextest/cargo-nextest" = "0.9.154"
+"aqua:taiki-e/cargo-llvm-cov" = "0.9.4"
+"github:bnjbvr/cargo-machete" = "0.10.1"
+"aqua:watchexec/watchexec" = "2.9.1"
+
+# Native Builds
+# libopus, the Opus Decoder, Builds With CMake.
+cmake = "4.5.2"
+
+# Formatting and Linting
+"aqua:bufbuild/buf" = "1.76.0"
+"aqua:koalaman/shellcheck" = "0.12.0"
+"go:github.com/rhysd/actionlint/cmd/actionlint" = "v1.7.13-0.20260417151945-fd33e9f582a0"
+taplo = "0.10.0"
+
+# Release and Signing
+"aqua:EmbarkStudios/cargo-deny" = "0.22.3"
+"cargo:cargo-generate-rpm" = { version = "0.21.1", os = ["linux"] }
+"cargo:cargo-packager" = "0.11.8"
+"github:CycloneDX/cyclonedx-rust-cargo" = "cargo-cyclonedx-0.5.10"
+"github:EmbarkStudios/cargo-about" = "0.9.3"
+git-cliff = "2.14.2"
+
+# === Environment === #
+
+[env]
+
+# === Variables === #
+
+[vars]
+
+# === Entry Points === #
+
+[tasks.format]
+description = "Format Rust and Protocol Buffers"
+usage = 'flag "--check"'
+run = [
+  "cargo fmt --all{% if usage.check %} --check{% endif %}",
+  "buf format {% if usage.check %}--diff --exit-code{% else %}--write{% endif %}",
+]
+
+[tasks.lint]
+description = "Lint Rust, Protocol Buffers and Workflows"
+run = [
+  "cargo clippy --locked --workspace --all-targets -- -D warnings",
+  "buf lint",
+  "actionlint",
+]
+
+[tasks.check]
+description = "Check Formatting, Lint, Generated Bindings, Unused Dependencies and Dependency Licenses"
+run = [
+  { task = "format --check" },
+  { task = "lint" },
+  { task = "generate --check" },
+  { task = "breaking" },
+  "cargo-machete --skip-target-dir",
+  "cargo deny --config tools/config/deny.toml check licenses bans sources",
+]
+
+[tasks.breaking]
+description = "Check Protocol Buffers for Wire and JSON Breaking Changes Against a Released Branch"
+usage = 'flag "--against <branch>" default="main" help="Branch of the Public Repository to Compare With"'
+run = "buf breaking --against https://github.com/stokker-technologies/kastalia.git#branch={{usage.against}}"
+
+[tasks.audit]
+description = "Check Dependencies Against the RustSec Advisory Database"
+run = "cargo deny --config tools/config/deny.toml check advisories"
+
+[tasks.build]
+description = "Build the Desktop Application"
+run = "cargo build --locked -p kastalia-gui"
+
+[tasks.package]
+description = "Build the Release Application and Its Installers for This Platform"
+usage = """
+flag "--target <triple>" help="Rust Target Triple; universal-apple-darwin by Default on macOS"
+flag "--formats <list>" help="Comma-Separated Installer Formats; the Platform's Set by Default"
+flag "--build-only" help="Stop After the Build, for Example to Sign the Binary"
+flag "--skip-build" help="Package the Binary an Earlier --build-only Run Left"
+flag "--organization <folder>" help="Organization Pack to Brand the Installers With; assets/organization by Default"
+"""
+run = "python tools/scripts/package.py{% if usage.target %} --target {{usage.target}}{% endif %}{% if usage.formats %} --formats {{usage.formats}}{% endif %}{% if usage.build_only %} --build-only{% endif %}{% if usage.skip_build %} --skip-build{% endif %}{% if usage.organization %} --organization {{usage.organization}}{% endif %}"
+
+[tasks."plugin:anki"]
+description = "Build and Package the Anki Bridge Guest"
+run = "python tools/scripts/package_anki.py"
+
+[tasks.bench]
+description = "Measure the Benchmarks Against the Dev Baseline"
+usage = """
+flag "--select <filter>" help="Only Benchmarks Matching the Filter"
+flag "--quick" help="Take Fewer Samples"
+flag "--refresh-baseline" help="Save the Run as the Baseline When Nothing Regressed"
+flag "--against <revision>" help="Measure This Revision on This Machine First and Compare Against It"
+"""
+run = "python tools/scripts/bench.py{% if usage.select %} --select {{usage.select}}{% endif %}{% if usage.quick %} --quick{% endif %}{% if usage.refresh_baseline %} --refresh-baseline{% endif %}{% if usage.against %} --against {{usage.against}}{% endif %}"
+
+[tasks.generate]
+description = "Generate Checked-In Protocol Bindings"
+usage = 'flag "--check" help="Fail When the Bindings Drift From the Proto Files"'
+run = "cargo run --locked -q -p kastalia-protocol --example generate{% if usage.check %} -- --check{% endif %}"
+
+[tasks.icons]
+description = "Regenerate the App Icons From the Organization Pack's Icon"
+run = "uv run --script tools/scripts/icons.py"
+
+[tasks.test]
+description = "Test Every Crate"
+run = "cargo nextest run --locked --workspace"
+
+[tasks.serve]
+description = "Serve a Graph to the SDKs Without the App"
+usage = """
+arg "<graph>" help="Graph Folder or Database"
+flag "--create" help="Create the Graph When Missing"
+"""
+run = "cargo run --locked -q -p kastalia-cli --bin kastalia-cli -- serve {{usage.graph}}{% if usage.create %} --create{% endif %}"
+
+[tasks.mcp]
+description = "Serve a Graph to AI Agents Over MCP on Stdio"
+usage = 'arg "<graph>" help="Graph Folder or Database"'
+run = "cargo run --locked -q -p kastalia-cli --bin kastalia-cli -- mcp {{usage.graph}}"
+
+[tasks."sdk:python:test"]
+description = "Test the Python SDK Against `kastalia serve`"
+dir = "sdk/python"
+run = [
+  # The Workspace Test Build Links kastalia-cli With the Same Features as `mise run test`, So After It This Builds Nothing.
+  "cargo nextest run --locked --workspace --no-run --cargo-quiet",
+  "uv run --locked --group test pytest -q",
+]
+
+[tasks."sdk:python:check"]
+description = "Check the Python SDK's Formatting, Lint and Generated Stubs"
+dir = "sdk/python"
+run = [
+  "uv run --locked --group dev ruff format --check",
+  "uv run --locked --group dev ruff check",
+  "uv run --locked --group generate python tools/generate.py --check",
+]
+
+[tasks."sdk:python:generate"]
+hide = true
+description = "Generate the Python SDK's Checked-In Protobuf and gRPC Modules"
+dir = "sdk/python"
+run = "uv run --locked --group generate python tools/generate.py"
+
+# === Internal Steps === #
+
+[tasks."check:conventions"]
+hide = true
+description = "Check Company Project Policy, Skeletons and Conventions"
+run = "stkr project check"
+
+[tasks.changelog]
+hide = true
+description = "Write CHANGELOG.md From the Conventional Commits"
+usage = 'flag "--bump" help="Include Unreleased Commits Under the Next Version"'
+run = "git-cliff --config tools/config/cliff.toml{% if usage.bump %} --bump{% endif %} --output CHANGELOG.md"
+
+[tasks."release:notes"]
+hide = true
+description = "Print the Latest Release's Notes"
+usage = """
+flag "--output <path>" help="Write the Notes to a File"
+flag "--since <tag>" help="Cover Every Release After This Tag"
+"""
+run = "git-cliff --config tools/config/cliff.toml {% if usage.since %}{{usage.since}}..{% else %}--latest{% endif %} --strip header{% if usage.output %} --output {{usage.output}}{% endif %}"
+
+[tasks."release:mode"]
+hide = true
+description = "Decide the Release Step for the Validated dev Revision"
+run = "python tools/scripts/release.py mode"
+
+[tasks."release:prepare"]
+hide = true
+description = "Bump the Version, Write the Changelog and Open the Release Review"
+run = "python tools/scripts/release.py prepare"
+
+[tasks."release:tag"]
+hide = true
+description = "Tag the Merged Release Review and Fast-Forward main"
+usage = 'flag "--sha <revision>" help="The Merged Release Review to Tag"'
+run = "python tools/scripts/release.py tag{% if usage.sha %} --sha {{usage.sha}}{% endif %}"
+
+[tasks.run]
+description = "Run the Desktop Application"
+run = "cargo run --locked -p kastalia-gui --"
+
+[tasks.dev]
+description = "Run the Desktop Application on the Showcase Graph and Rebuild and Restart It When Sources Change"
+usage = 'flag "--reset" help="Rebuild the Showcase Graph From assets/showcase First"'
+run = "python tools/scripts/showcase.py dev{% if usage.reset %} --reset{% endif %}"
+
+[tasks.screenshots]
+description = "Photograph the Showcase Graph in Light and Dark for the README"
+usage = """
+flag "--only <scenes>" help="Comma-Separated Scenes, Such as journals,project"
+flag "--themes <themes>" default="light,dark" help="Comma-Separated Themes: light, dark"
+"""
+run = "uv run --script tools/scripts/showcase.py screenshots --themes {{usage.themes}}{% if usage.only %} --only {{usage.only}}{% endif %}"
+
+[tasks.housekeeping]
+hide = true
+description = "Clean Owned Build Outputs and State"
+run = "stkr project housekeeping"
+
+[tasks."housekeeping:outdated"]
+hide = true
+description = "Report Available Dependency and Tool Updates Without Changing Anything"
+run = "mise outdated"

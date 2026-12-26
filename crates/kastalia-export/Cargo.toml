@@ -1,0 +1,141 @@
+# ***
+#
+# Kastalia
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# ***
+
+# === Package === #
+
+[package]
+name = "kastalia-export"
+description = "Exports Kastalia pages to PDF and PDF/A through Typst."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# === Package Targets === #
+
+# === Features === #
+
+
+# === Dependencies === #
+
+[dependencies]
+# Local
+kastalia-bibliography = { workspace = true }
+kastalia-blobs = { workspace = true }
+kastalia-domain = { workspace = true }
+kastalia-ink = { workspace = true }
+kastalia-math = { workspace = true }
+kastalia-typst = { workspace = true }
+kastalia-worker = { workspace = true }
+
+# Git
+
+# Error Handling
+thiserror = { workspace = true, default-features = true }
+
+# Logging
+tracing = { workspace = true }
+
+# Utilities
+time = { workspace = true }
+
+# Serialization
+postcard = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+# Configuration
+
+# Filesystem
+
+# Parsing
+typst = { workspace = true }
+typst-layout = { workspace = true }
+typst-pdf = { workspace = true }
+
+# Media
+image = { workspace = true }
+
+# Concurrency
+
+# Async
+
+# Networking
+
+# Storage
+
+# UI
+
+# Testing
+
+# === Build Dependencies === #
+
+# === Dev Dependencies === #
+
+[dev-dependencies]
+# Local
+kastalia-blobs = { workspace = true }
+kastalia-domain = { workspace = true, features = ["fixtures"] }
+
+# Git
+
+# Error Handling
+
+# Logging
+
+# Utilities
+
+# Serialization
+
+# Configuration
+
+# Filesystem
+
+# Parsing
+
+# Concurrency
+
+# Async
+
+# Networking
+
+# Storage
+
+# UI
+
+# Testing
+criterion = { workspace = true }
+tempfile = { workspace = true, default-features = true }
+
+# === Target Dependencies === #
+
+# === Test Targets === #
+
+# === Bench Targets === #
+
+[[bench]]
+name = "export"
+path = "benches/export/main.rs"
+harness = false
+
+# === Example Targets === #
+
+# === Workspace Lints === #
+
+# === Lints === #
+
+[lints]
+workspace = true
+
+# === Profiles === #
+
+# === Patches === #
+
+# === Other === #

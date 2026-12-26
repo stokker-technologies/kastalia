@@ -1,0 +1,288 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Sync
+//
+// The sync service: how the devices that share a graph exchange its operations through a server, which
+// gives every operation a sequence number. `kastalia-server` serves it, and so does a desktop that
+// shares a graph from this PC, whose app runs the same server. Every graph is end-to-end encrypted, so
+// a server relays what it cannot read. Every call is unary or a server stream, so the protocol also
+// works over gRPC-Web. The caller's identity is its account's on the server.
+
+syntax = "proto3";
+
+package kastalia.sync.v1;
+
+// === Imports === //
+
+import "kastalia/model/v1/op.proto";
+
+// === Options === //
+
+option csharp_namespace = "Kastalia.Sync.V1";
+
+// === Services === //
+
+// Exchanges a graph's operations between its host and its replicas.
+service SyncService {
+  // Says who the caller is to the host and what it may do with a graph.
+  rpc Hello(HelloRequest) returns (HelloResponse);
+  // Sends operations made on a replica; the host sequences and applies them.
+  rpc Push(PushRequest) returns (PushResponse);
+  // Reads sequenced operations after a sequence number, in pages.
+  rpc Pull(PullRequest) returns (PullResponse);
+  // Streams sequenced operations and presence as they happen.
+  rpc Subscribe(SubscribeRequest) returns (stream SubscribeResponse);
+  // Tells the other replicas where the caller is: the page and block it is on.
+  rpc Present(PresentRequest) returns (PresentResponse);
+  // Reads the bytes of an attached file by its content hash, whole or a part at a time.
+  rpc GetBlob(GetBlobRequest) returns (GetBlobResponse);
+  // Uploads the bytes of an attached file before the operation that attaches it, in one message.
+  rpc PutBlob(PutBlobRequest) returns (PutBlobResponse);
+  // Asks whether the host holds a file and, if not, how much of it arrived so far, before sending it
+  // with PutBlobPart. Refuses a file there is no room for.
+  rpc BeginBlob(BeginBlobRequest) returns (BeginBlobResponse);
+  // Uploads the next part of a file, so a file of any size arrives in small messages and goes on
+  // where it stopped after a lost connection.
+  rpc PutBlobPart(PutBlobPartRequest) returns (PutBlobPartResponse);
+}
+
+// === Requests and Responses === //
+
+// Asks for the caller's standing on a graph.
+message HelloRequest {
+  // The graph's id.
+  string graph = 1;
+}
+
+// The caller's standing on a graph.
+message HelloResponse {
+  // The caller's role on the graph.
+  Role role = 1;
+  // The latest sequence number the host has given out.
+  int64 head = 2;
+  // The server's name.
+  string host_name = 3;
+  reserved 4;
+  reserved "graph_name";
+}
+
+// Operations made on a replica.
+message PushRequest {
+  // The graph's id.
+  string graph = 1;
+  // The operations, oldest first, each with its replica-assigned id.
+  repeated Envelope ops = 2;
+}
+
+// The sequence numbers the host gave the pushed operations.
+message PushResponse {
+  // One acknowledgement per pushed operation, in order.
+  repeated Ack acks = 1;
+}
+
+// Asks for sequenced operations.
+message PullRequest {
+  // The graph's id.
+  string graph = 1;
+  // Operations after this sequence number; 0 for all.
+  int64 after = 2;
+  // At most this many operations; the host caps it.
+  uint32 limit = 3;
+}
+
+// One page of sequenced operations.
+message PullResponse {
+  // The operations, in sequence order.
+  repeated Envelope ops = 1;
+  // The latest sequence number the host has given out.
+  int64 head = 2;
+}
+
+// Asks for the live stream.
+message SubscribeRequest {
+  // The graph's id.
+  string graph = 1;
+  // Stream operations after this sequence number.
+  int64 after = 2;
+}
+
+// One event on the live stream.
+message SubscribeResponse {
+  // What happened.
+  oneof event {
+    // Newly sequenced operations, in sequence order.
+    Operations operations = 1;
+    // Where another replica is.
+    Presence presence = 2;
+  }
+}
+
+// Where the caller is.
+message PresentRequest {
+  // The graph's id.
+  string graph = 1;
+  // The page the caller is on and the block it is editing, sealed under the graph's key.
+  bytes sealed = 4;
+  reserved 2, 3;
+  reserved "page", "block";
+}
+
+// Presence was shared.
+message PresentResponse {}
+
+// Asks for a file's bytes.
+message GetBlobRequest {
+  // The graph's id.
+  string graph = 1;
+  // The file's content hash, or its locator in an end-to-end encrypted graph.
+  string hash = 2;
+  // Where the part starts.
+  uint64 offset = 3;
+  // At most this many bytes; 0 for the whole file. The host caps it.
+  uint64 limit = 4;
+}
+
+// A file's bytes.
+message GetBlobResponse {
+  // The bytes.
+  bytes data = 1;
+  // The size of the whole file, when a part was asked for. 0 from a host that knows no parts, which
+  // sends the whole file.
+  uint64 size = 2;
+}
+
+// Uploads a file's bytes.
+message PutBlobRequest {
+  // The graph's id.
+  string graph = 1;
+  // The bytes; the host stores them under their hash.
+  bytes data = 2;
+  // In an end-to-end encrypted graph, the sealed file's locator, which the host stores it under
+  // instead; a file already stored under it is kept.
+  string locator = 3;
+}
+
+// Where the host stored a file.
+message PutBlobResponse {
+  // The file's content hash, or the locator it was stored under.
+  string hash = 1;
+}
+
+// Announces a file to upload in parts.
+message BeginBlobRequest {
+  // The graph's id.
+  string graph = 1;
+  // The file's content hash, or its locator in an end-to-end encrypted graph.
+  string hash = 2;
+  // The size of the whole file as it is sent.
+  uint64 size = 3;
+}
+
+// What the host has of a file.
+message BeginBlobResponse {
+  // Whether the host holds the whole file, so nothing is to send.
+  bool stored = 1;
+  // The bytes that arrived so far; send the part that starts there.
+  uint64 received = 2;
+}
+
+// Uploads one part of a file.
+message PutBlobPartRequest {
+  // The graph's id.
+  string graph = 1;
+  // The file's content hash, or its locator in an end-to-end encrypted graph.
+  string hash = 2;
+  // The size of the whole file as it is sent, as in BeginBlob.
+  uint64 size = 3;
+  // Where the part starts. A part that starts elsewhere than where the host's copy ends is dropped.
+  uint64 offset = 4;
+  // The part's bytes.
+  bytes data = 5;
+}
+
+// How much of a file arrived.
+message PutBlobPartResponse {
+  // The bytes the host has now. Once it is the whole size, the file is checked and stored.
+  uint64 received = 1;
+}
+
+// === Resources === //
+
+// One operation with its identity and history.
+message Envelope {
+  // The device that made it, a UUID.
+  string device = 1;
+  // The device's counter for it; with the device, a unique id.
+  int64 counter = 2;
+  // The device's hybrid logical clock when it was made.
+  int64 hlc = 3;
+  // When it was made, in milliseconds since the Unix epoch.
+  int64 at = 4;
+  // Who made it, such as "peer:Ana" or "agent:summarizer".
+  string actor = 5;
+  // Why: "edit", "undo" or "redo".
+  string cause = 6;
+  // The edit's snake-case name, for an edit.
+  string edit = 7;
+  // The counter of the first operation of the same commit.
+  int64 batch = 8;
+  // The operation itself.
+  kastalia.model.v1.Op op = 9;
+  // The host's sequence number, 0 until it is sequenced.
+  int64 seq = 10;
+  // The graph key epoch `sealed` is sealed under.
+  uint32 epoch = 11;
+  // The end-to-end encrypted operation. When set, `at`, `actor`, `cause`, `edit`, `batch` and `op`
+  // travel inside it and are empty here; only the graph's members can open it.
+  bytes sealed = 12;
+  // The device's Ed25519 signature over `sealed`.
+  bytes signature = 13;
+  // The device's Ed25519 public key, which its account enrolled.
+  bytes signer = 14;
+}
+
+// The sequence number given to one pushed operation.
+message Ack {
+  // The operation's device.
+  string device = 1;
+  // The operation's counter.
+  int64 counter = 2;
+  // The sequence number.
+  int64 seq = 3;
+}
+
+// A batch of sequenced operations.
+message Operations {
+  // The operations, in sequence order.
+  repeated Envelope ops = 1;
+  // The latest sequence number the host has given out.
+  int64 head = 2;
+}
+
+// Where one replica is.
+message Presence {
+  // The replica's device key.
+  string device = 1;
+  // False when it left.
+  bool online = 5;
+  // Its account's id, which the member list has a name for.
+  string account = 6;
+  // The page it is on and the block it is editing, sealed under the graph's key.
+  bytes sealed = 7;
+  reserved 2 to 4;
+  reserved "name", "page", "block";
+}
+
+// === Enums === //
+
+// What a device may do with a graph.
+enum Role {
+  // No access.
+  ROLE_UNSPECIFIED = 0;
+  // Reads and follows the graph.
+  ROLE_VIEWER = 1;
+  // Also changes the graph.
+  ROLE_EDITOR = 2;
+  // Also manages sharing.
+  ROLE_OWNER = 3;
+}
