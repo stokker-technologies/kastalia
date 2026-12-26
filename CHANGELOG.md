@@ -2,17 +2,23 @@
 
 All notable changes to this project will be documented in this file.
 
-## [0.1.11] - 2026-12-24
+## [0.1.12] - 2026-12-26
 
 
 ### Changed
 
-- Compile the tests on Linux arm64 (#305)
-- Link the Linux arm64 release with lld (#307)
-- Wait for a stopped server to close its log before replacing it (#309)
-- Cover tags that were never published in the release notes (#310)
+- Show the current release in the update feed example (#342)
+- Publish releases with the organization's app (#345)
 
 
 ### Fixed
 
-- Start over after a server's log went back and others wrote to it (#308)
+- Skip a benchmark baseline that left dev's history (#344)
+
+## [0.1.11] - 2026-12-26
+
+
+### Added
+
+- Kastalia, a local-first outliner and knowledge base
+
