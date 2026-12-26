@@ -89,9 +89,14 @@ jobs:
       name: Find the Previous Nightly
       shell: bash
       run: |-
-        revision=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nightly.yml/runs?branch=dev&status=completed&per_page=10" \
-          --jq "[.workflow_runs[] | select(.id != $GITHUB_RUN_ID and .head_sha != \"$GITHUB_SHA\")][0].head_sha // empty")
-        echo "revision=$revision" >> "$GITHUB_OUTPUT"
+        # A Revision That Left dev's History Cannot Be Checked Out, So It Is No Baseline.
+        for revision in $(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nightly.yml/runs?branch=dev&status=completed&per_page=10" \
+          --jq ".workflow_runs[] | select(.id != $GITHUB_RUN_ID and .head_sha != \"$GITHUB_SHA\") | .head_sha"); do
+          if git merge-base --is-ancestor "$revision" HEAD 2>/dev/null; then
+            echo "revision=$revision" >> "$GITHUB_OUTPUT"
+            break
+          fi
+        done
       env:
         GH_TOKEN: ${{ github.token }}
     - name: Measure Against the Previous Nightly
