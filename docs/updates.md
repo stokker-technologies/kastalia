@@ -115,15 +115,15 @@ serves it only for the newest published release, never for drafts or pre-release
 
 ```json
 {
-  "version": "0.1.1",
+  "version": "0.1.11",
   "notes": "Markdown release notes",
-  "pub_date": "2026-12-14T09:00:00Z",
-  "page": "https://github.com/stokker-technologies/kastalia/releases/tag/v0.1.1",
+  "pub_date": "2026-12-24T09:00:00Z",
+  "page": "https://github.com/stokker-technologies/kastalia/releases/tag/v0.1.11",
   "platforms": {
-    "windows-x86_64-files": { "url": "https://…/kastalia-0.1.1-windows-x86_64.zip", "signature": "<.sig>", "size": 41234567 },
-    "windows-x86_64-setup": { "url": "https://…/kastalia-0.1.1-windows-x86_64-setup.exe", "signature": "<.sig>", "size": 43234567 },
-    "macos-universal-app": { "url": "https://…/kastalia-0.1.1-macos-universal.tar.gz", "signature": "<.sig>" },
-    "linux-x86_64-appimage": { "url": "https://…/kastalia-0.1.1-linux-x86_64.AppImage", "signature": "<.sig>" }
+    "windows-x86_64-files": { "url": "https://…/kastalia-0.1.11-windows-x86_64.zip", "signature": "<.sig>", "size": 41234567 },
+    "windows-x86_64-setup": { "url": "https://…/kastalia-0.1.11-windows-x86_64-setup.exe", "signature": "<.sig>", "size": 43234567 },
+    "macos-universal-app": { "url": "https://…/kastalia-0.1.11-macos-universal.tar.gz", "signature": "<.sig>" },
+    "linux-x86_64-appimage": { "url": "https://…/kastalia-0.1.11-linux-x86_64.AppImage", "signature": "<.sig>" }
   }
 }
 ```
