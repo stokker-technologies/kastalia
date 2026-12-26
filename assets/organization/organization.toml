@@ -10,6 +10,7 @@
 #   themes/             colour themes, one TOML or JSON file each; every one is offered in the theme menu
 #   logos/              logos, named `<treatment>-on-<surface>`; the PNGs are exports of the SVGs
 #   icons/              the operating system's app icon; `icon.png` (1024 px) is the master installers bake in
+#                       and the optional `icon-small.png` a simpler drawing for sizes up to 48 px
 #   fonts/              optional font files (TTF or OTF) the themes' families name
 #
 # Anything missing or broken falls back to the pack built into the app, and the status bar says so.
