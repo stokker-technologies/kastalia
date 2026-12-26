@@ -775,6 +775,10 @@ default one names Kastalia and the project.
 | `icons/` | The app icon: `icon.svg` and its 1024 px export `icon.png`, the master `mise run icons` turns into `assets/icons`. `icon-small.svg` and its export `icon-small.png` are optional: a simpler drawing for the sizes up to 48 px |
 | `fonts/` | Optional TTF, OTF or TTC faces the manifest's families name |
 
+`assets/branding` holds the logo variants the app itself does not load, so no installer carries them:
+`small-contained` and `small-transparent` for 48 px and below, and `wordmark-horizontal` and
+`wordmark-vertical` with the name beside or below the mark. They use the same `-on-<surface>` names.
+
 | Manifest key | Effect |
 | --- | --- |
 | `[app] label` | The app's name in the sidebar, window title, menus, About dialog, prompts and installers |
