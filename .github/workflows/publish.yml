@@ -289,11 +289,19 @@ jobs:
       uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
       with:
         subject-checksums: target/package/SHA256SUMS
+    # The Organization's App Publishes Releases, So No Personal Account Shows as Publisher.
+    - name: Create the App Token
+      id: app
+      uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+      with:
+        client-id: ${{ vars.STKR_BOT_CLIENT_ID }}
+        private-key: ${{ secrets.STKR_BOT_PRIVATE_KEY }}
+        permission-contents: write
     # As in dokime: the draft is published once every asset's digest matches what this run staged, so
     # merging the release review is the only human step. The release's state is decided once, first.
     - name: Draft the Release and Publish It Once Its Digests Match
       env:
-        GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+        GH_TOKEN: ${{ steps.app.outputs.token }}
       run: |-
         id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\") | if .draft then .id else \"published\" end")
         case "$id" in
