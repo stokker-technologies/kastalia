@@ -7,7 +7,8 @@ run-name: Title / Validation
     - edited
     - reopened
     - synchronize
-permissions: {}
+permissions:
+  pull-requests: read
 concurrency:
   group: title-${{ github.event.pull_request.number }}
   cancel-in-progress: true
@@ -27,3 +28,18 @@ jobs:
           echo "::error::Use a Conventional Commit title such as 'fix(plots): keep the cursor in place'"
           exit 1
         fi
+    - name: Require One Author and No Co-Author Lines
+      # GitHub Copies Foreign Authors and Co-Author Lines Into the Squash Commit, Which Lists Them as Contributors.
+      env:
+        GH_TOKEN: ${{ github.token }}
+        NUMBER: ${{ github.event.pull_request.number }}
+        AUTHOR: ${{ github.event.pull_request.user.login }}
+      run: |
+        commits=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$NUMBER/commits?per_page=100" \
+          --jq '.[] | [.sha[:7], .author.login // "unknown", any(.commit.message | split("\n")[]; ascii_downcase | startswith("co-authored-by:"))] | @tsv')
+        failed=
+        while IFS=$'\t' read -r sha login shared; do
+          if [ "$login" != "$AUTHOR" ]; then echo "::error::$sha was written by $login; this pull request belongs to $AUTHOR"; failed=1; fi
+          if [ "$shared" = true ]; then echo "::error::$sha has a Co-authored-by line; reword the commit without it"; failed=1; fi
+        done <<< "$commits"
+        test -z "$failed"
