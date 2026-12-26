@@ -772,7 +772,7 @@ default one names Kastalia and the project.
 | `organization.toml` | The manifest (below) |
 | `themes/` | Colour themes in the theme file format; every file is offered, the light and dark ones first |
 | `logos/` | Logos named `<treatment>-on-<surface>`: `transparent` has no background, `contained` sits on its own plate; the surface is what it is drawn on, not its ink. The PNGs are exports of the SVGs |
-| `icons/` | The app icon: `icon.svg` and its 1024 px export `icon.png`, the master `mise run icons` turns into `assets/icons` |
+| `icons/` | The app icon: `icon.svg` and its 1024 px export `icon.png`, the master `mise run icons` turns into `assets/icons`. `icon-small.svg` and its export `icon-small.png` are optional: a simpler drawing for the sizes up to 48 px |
 | `fonts/` | Optional TTF, OTF or TTC faces the manifest's families name |
 
 | Manifest key | Effect |
