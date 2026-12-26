@@ -16,7 +16,7 @@ default-members = ["crates/kastalia-gui"]
 # === Workspace Package === #
 
 [workspace.package]
-version = "0.1.11"
+version = "0.1.12"
 edition = "2024"
 # The Toolchain Pinned in rust-toolchain.toml.
 rust-version = "1.101"
