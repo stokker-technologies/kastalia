@@ -268,6 +268,8 @@ pub struct Outliner {
     pub(crate) outside_redraw: Option<Task<()>>,
     /// Drawn D2 diagrams, and the preview of the edited one.
     pub(crate) diagrams: Diagrams,
+    /// The height of the window when it was last drawn, which figures are enlarged to at most.
+    pub(crate) view_height: f32,
     pub(crate) diagram_preview: crate::fenced::DiagramPreview,
     /// Typst snippets typeset in sandboxed workers.
     pub(crate) snippets: crate::snippet::Snippets,
@@ -548,6 +550,7 @@ impl Outliner {
             graph_menu: false,
             graph_board,
             derived: Derived::default(),
+            view_height: window.viewport_size().height.as_f32(),
             diagrams: Diagrams::new(
                 std::env::current_exe().unwrap_or_default(),
                 config_dir_cache.then(|| settings::cache_dir().join("diagrams")),
@@ -2182,7 +2185,12 @@ impl Render for Outliner {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
         self.check_recording(cx);
-        self.diagrams.set_scale(window.scale_factor());
+        self.view_height = window.viewport_size().height.as_f32();
+        // The Screen Bounds the Room, Not the Window, So Resizing It Does Not Draw Every Diagram Again.
+        let screen = window.display(cx).map_or(window.viewport_size(), |display| display.bounds().size);
+        let column = cx.global::<theme::ContentWidth>().0.map(|width| f32::from(width) * theme::zoom(cx));
+        let width = column.map_or(screen.width.as_f32(), |column| column.min(screen.width.as_f32()));
+        self.diagrams.set_view(window.scale_factor(), theme::zoom(cx), (width, screen.height.as_f32()));
         self.diagrams.release(window);
         if let Some(pressed) = self.pressed.take() {
             let render = pressed.elapsed();
@@ -4397,7 +4405,9 @@ pub(crate) mod tests {
             this.sketch_press(at(60., 30.), cx);
             this.sketch_release(cx);
         });
-        assert_eq!(content(&outliner, cx), Drawing::new().fence());
+        let erased = Drawing::parse(kastalia_domain::markup::fence(&content(&outliner, cx)).unwrap().body);
+        assert!(erased.items.is_empty());
+        assert_eq!((erased.width, erased.height), (drawn.width, drawn.height), "the canvas keeps the width it took from its column");
         act(window, cx, |window, cx| window.dispatch_action(Box::new(super::UndoEdit), cx));
         assert_eq!(Drawing::parse(kastalia_domain::markup::fence(&content(&outliner, cx)).unwrap().body).strokes().count(), 1);
         outliner.read_with(cx, |this, _| assert!(this.drawing.sketch.is_some(), "undo keeps the drawing open"));
@@ -4501,8 +4511,7 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
-    fn toolbars_sit_centred_over_their_figure(cx: &mut TestAppContext) {
-        use kastalia_domain::layout::Align;
+    fn figures_fill_their_column_with_their_toolbars_centred(cx: &mut TestAppContext) {
         let (window, outliner) = open(cx);
         let first = outliner.update(cx, |this, _| {
             let today = this.workspace.today().unwrap();
@@ -4523,21 +4532,35 @@ pub(crate) mod tests {
         };
         let near = |a: f32, b: f32| (a - b).abs() < 1.;
 
-        // The Hover Tools Follow a Small Diagram Across Its Column, and Never Leave the Column
-        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="300" height="100"><rect width="300" height="100" fill="red"/></svg>"#;
+        // A Diagram Is Enlarged to Its Column, With the Hover Tools in the Middle, Also in a Graph That Still
+        // Holds a Placement From an Older Version.
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="100"><rect width="400" height="100" fill="red"/></svg>"#;
         outliner.update(cx, |this, _| this.diagrams.show("a -> b", svg));
         write("```d2\na -> b\n```", &outliner, cx);
-        let centred = middle("hover-tools", cx);
         let mut column = gpui_kit::Bounds::default();
         act(window, cx, |window, _| column = window.find(("diagram", key(first))).bounds());
+        assert!(f32::from(column.size.width) > 400. && f32::from(column.size.width) < 1200., "{column:?}");
+        let tall = |bounds: gpui_kit::Bounds<gpui_kit::Pixels>, shape: f32| {
+            (f32::from(bounds.size.height) - 8. - f32::from(bounds.size.width) / shape).abs() < 1.5
+        };
+        assert!(tall(column, 4.), "the diagram keeps its shape: {column:?}");
+        let old = kastalia_domain::Property {
+            kind: kastalia_domain::PropertyKind::Text,
+            value: "right".into(),
+        };
+        outliner.update(cx, |this, cx| {
+            let edit = kastalia_domain::edits::SetProperty {
+                node: first,
+                key: "align".into(),
+                value: Some(old),
+            };
+            let result = this.workspace.apply(edit);
+            this.report(result);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let centred = middle("hover-tools", cx);
         assert!(near(centred, column.center().x.into()), "{centred} {column:?}");
-        for (align, expected) in [(Align::Left, f32::from(column.left()) + 150.), (Align::Right, f32::from(column.right()) - 150.)] {
-            outliner.update(cx, |this, cx| this.set_figure_align(first, align, cx));
-            cx.run_until_parked();
-            let found = middle("hover-tools", cx);
-            assert!(near(found, expected), "{align:?}: {found} is not {expected}");
-        }
-        outliner.update(cx, |this, cx| this.set_figure_align(first, Align::Center, cx));
 
         // The Code Box Is as Wide as the Column, and Its Toolbar Sits in the Middle of It
         act(window, cx, {
@@ -4548,32 +4571,49 @@ pub(crate) mod tests {
         assert!(near(bar, column.center().x.into()), "{bar} {column:?}");
         act(window, cx, |window, cx| window.press("escape", cx));
 
-        // An Open Drawing's Toolbar Is Over the Middle of Its Canvas
-        write("```drawing\nsize 720 200\n```", &outliner, cx);
+        // A Drawing of Any Size Fills the Column, at Rest and Open, With Its Tools in One Row Over the Middle
+        for (content, shape) in
+            [("```drawing\nsize 720 200\npen ink 2 5,5 90,90\n```", 3.6), ("```drawing\nsize 200 100\npen ink 2 5,5 90,90\n```", 2.)]
+        {
+            write(content, &outliner, cx);
+            let mut rest = gpui_kit::Bounds::default();
+            act(window, cx, |window, _| rest = window.find(("drawing", key(first))).bounds());
+            assert!(near(rest.size.width.into(), column.size.width.into()) && tall(rest, shape), "{rest:?} {column:?}");
+            act(window, cx, {
+                let outliner = outliner.clone();
+                move |window, cx| outliner.update(cx, |this, cx| this.start_sketch(first, window, cx))
+            });
+            let (mut canvas, mut bar) = (gpui_kit::Bounds::default(), gpui_kit::Bounds::default());
+            act(window, cx, |window, _| canvas = window.find(("drawing-canvas", key(first))).bounds());
+            assert!(near(canvas.size.width.into(), column.size.width.into()), "{canvas:?} {column:?}");
+            act(window, cx, |window, _| bar = window.find("sketch-bar").bounds());
+            assert!(f32::from(bar.size.height) < 40., "the tools wrap in {bar:?}");
+            assert!(near(bar.center().x.into(), column.center().x.into()), "{bar:?} {column:?}");
+            act(window, cx, |window, cx| window.press("escape", cx));
+        }
+
+        // An Empty Drawing Keeps Its Height, and Its Canvas Becomes as Wide as the Column When Drawn On
+        write("```drawing\nsize 720 240\n```", &outliner, cx);
         act(window, cx, {
             let outliner = outliner.clone();
             move |window, cx| outliner.update(cx, |this, cx| this.start_sketch(first, window, cx))
         });
         cx.run_until_parked();
-        let bar = middle("sketch-bar", cx);
-        assert!(near(bar, column.center().x.into()), "{bar} {column:?}");
+        let mut canvas = gpui_kit::Bounds::default();
+        act(window, cx, |window, _| canvas = window.find(("drawing-canvas", key(first))).bounds());
+        assert!(near(canvas.size.height.into(), 240.), "{canvas:?}");
+        act(window, cx, |window, cx| {
+            let at = |x: f32, y: f32| gpui_kit::point(canvas.right() - px(x), canvas.top() + px(y));
+            window.drag(at(60., 50.), at(20., 100.), cx);
+        });
+        let drawn = outliner.read_with(cx, |this, _| this.workspace.read(|graph| graph.node(first).unwrap().content.clone()));
+        let drawing = kastalia_ink::Drawing::parse(drawn.trim_start_matches("```drawing\n").trim_end_matches("\n```"));
+        assert!(near(drawing.width, canvas.size.width.into()) && drawing.height == 240., "{drawn}");
+        assert!((drawing.strokes().next().unwrap().points[0].x - (drawing.width - 60.)).abs() < 2., "it is drawn where pressed: {drawn}");
+        let mut after = gpui_kit::Bounds::default();
+        act(window, cx, |window, _| after = window.find(("drawing-canvas", key(first))).bounds());
+        assert!(near(after.size.height.into(), canvas.size.height.into()), "nothing moves when the first stroke ends: {after:?}");
         act(window, cx, |window, cx| window.press("escape", cx));
-
-        // Over a Drawing Narrower Than Its Tools They Take the Room of the Column, Not a Second Row
-        write("```drawing\nsize 200 200\n```", &outliner, cx);
-        for align in Align::ALL {
-            outliner.update(cx, |this, cx| this.set_figure_align(first, align, cx));
-            act(window, cx, {
-                let outliner = outliner.clone();
-                move |window, cx| outliner.update(cx, |this, cx| this.start_sketch(first, window, cx))
-            });
-            let mut bar = gpui_kit::Bounds::default();
-            act(window, cx, |window, _| bar = window.find("sketch-bar").bounds());
-            assert!(f32::from(bar.size.height) < 40., "{align:?}: the tools wrap in {bar:?}");
-            assert!(bar.left() >= column.left() - px(1.) && bar.right() <= column.right() + px(1.), "{align:?}: {bar:?} {column:?}");
-            act(window, cx, |window, cx| window.press("escape", cx));
-        }
-        outliner.update(cx, |this, cx| this.set_figure_align(first, Align::Center, cx));
 
         // In a Narrow Window With Large Text the Code Box Still Holds Its Toolbar, in Its Middle
         write("```d2\na -> b\n```", &outliner, cx);
@@ -5681,6 +5721,33 @@ pub(crate) mod tests {
         act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.annotate_image(file, &hash, window, cx)));
         outliner.read_with(cx, |this, _| assert_eq!(this.drawing.sketch.as_ref().map(|sketch| sketch.block), Some(file)));
         assert_eq!(texts(drawn(cx)).last().unwrap().text, "kept");
+    }
+
+    #[gpui_kit::test]
+    fn images_follow_their_column_when_the_window_is_resized(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let (page, blocks) = outline_page(&outliner, "Pictures", &["above"], "", cx);
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.open(page, window, cx)));
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.edit(blocks[0], Caret::End, window, cx)));
+        copy_picture(2000, 400, cx);
+        act(window, cx, |window, cx| window.press(&secondary("v"), cx));
+        let (block, file) = outliner.read_with(cx, |this, _| {
+            this.workspace.read(|graph| graph.nodes.iter().find_map(|(&id, node)| Some((id, file_block::file_of(node)?))).unwrap())
+        });
+        // No Other Input Comes After the Resize: the Image Is Laid Out Again by Itself.
+        let mut widths = Vec::new();
+        for width in [1300., 700., 1300.] {
+            cx.simulate_window_resize(window.into(), size(px(width), px(900.)));
+            cx.run_until_parked();
+            cx.update_window(window.into(), |_, window, _| {
+                let row = window.find(("block", key(block))).bounds();
+                let picture = window.find(gpui_kit::SharedString::from(format!("picture-{}", file.id))).bounds();
+                assert!(picture.right() <= row.right() + px(1.), "the image leaves its column at {width}: {picture:?} {row:?}");
+                widths.push(f32::from(picture.size.width));
+            })
+            .unwrap();
+        }
+        assert!(widths[1] < widths[0] && (widths[2] - widths[0]).abs() < 1., "{widths:?}");
     }
 
     #[gpui_kit::test]

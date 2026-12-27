@@ -286,9 +286,14 @@ laid over them, and sketches are labelled in D2's hand-drawn face. `kastalia_dia
 reads and rewrites these entries on the text alone, without running D2 in the app's process,
 and `kastalia_diagram::starter` holds the syntax guide the code box's Help shows. The code box's
 toolbar never writes into the source: what D2 can say is written in D2, and the bar holds only what
-the code cannot, such as Done and where the figure sits across its column (the block's `align`
-property, a Typst alignment that PDF export applies with `#align(..)`; by default diagrams and drawings are
-centred and images are on the left).
+the code cannot, such as Export and Done.
+
+Diagrams, drawings, images and players fill the width of their column. A diagram or an image is enlarged to
+at most `layout::MAX_GROWTH` times its own size and about the height of the window (`figure::widest`), and
+PDF export follows the same limits with the height of the page. On an exported website drawings fill the
+column, and diagrams and images are centred at their own size. An empty drawing's canvas takes the column's width when it
+is first drawn on, so the tools draw at their own size. The `align` property that placed figures in
+versions up to 0.1.11 is ignored and hidden.
 
 ## Drawings
 
@@ -664,7 +669,7 @@ each. What the replica only notes for itself, such as receipts, its cursor and k
 | `vim` | Vim mode: the `[VimNormal]` commands (block-level Normal mode while no block is edited) and the NORMAL/INSERT badge; off by default, switched under View, Settings > Editor or `ToggleVimMode` |
 | `text` | Rendering markup to styled runs and mapping clicks back to source offsets |
 | `code` | The code box fence blocks are edited in: the highlighted code editor, its language field, and leaving the block from it |
-| `d2_bar` | The code box's toolbar, in the drawing toolbar's strip: for a diagram Align, Export, the Help guide and Expand, then Done; nothing in it writes into the source |
+| `d2_bar` | The code box's toolbar, in the drawing toolbar's strip: for a diagram Export, the Help guide and Expand, then Done; nothing in it writes into the source |
 | `syntax` | Syntax highlighting: the D2 grammar, fence language names, the highlight theme from the palette, and cached highlights for blocks at rest |
 | `fenced` | Fenced blocks: D2 diagrams and code, their Copy buttons and right-click menus, and the live diagram preview while a D2 block is edited |
 | `drawing` | Drawing blocks: painting strokes as paths, the drawing tools, pointer input, one edit per stroke, Copy, and the full-window whiteboard. `drawing/sketch` is the open drawing and its tools without the graph or the window, `drawing/text` its text boxes, `drawing/look` how a drawing looks |
@@ -722,7 +727,7 @@ with the system's default app, or saves it to Downloads when no app handles its 
 right-click menu always offers Download.
 
 A fenced block shows its diagram or code with a hover Copy button (hover tools, like the toolbar of an
-open block, are centred over the figure, wherever it sits across its column): a diagram copies as a PNG at
+open block, are centred over it): a diagram copies as a PNG at
 twice its size, code as text. Right-click adds Copy Source or Copy Code, and Delete, which deletes
 the block as an undoable edit. Clicking it, or a slash command that writes a fence, edits it in the
 code box (`code`): gpui-kit's code editor holding only the body, highlighted for its language, under

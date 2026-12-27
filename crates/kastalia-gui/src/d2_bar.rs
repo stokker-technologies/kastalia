@@ -13,8 +13,7 @@
 // It holds only what the code itself cannot say. A D2 diagram's layout engine, direction, theme
 // and sketch style are D2 (`vars: { d2-config: … }` and `direction`), so they are written in the
 // source, not picked here; nothing in the bar writes text into the editor. For a diagram the bar
-// has Align, which places the figure across its column (a block setting, see `figure`), Export,
-// Expand, which shows the diagram on its full-screen board, and Help, a short guide to the syntax
+// has Export, Expand, which shows the diagram on its full-screen board, and Help, a short guide to the syntax
 // with a link to the D2 tour. Every code box ends with Done, which stops editing as Escape does.
 
 /* === Modules === */
@@ -78,7 +77,6 @@ impl Outliner {
             let source = self.code_box.editor.read(cx).value().to_string();
             h_stack()
                 .gap_0p5()
-                .child(self.figure_align_button(block, cx))
                 .child(self.figure_export_button(block, cx))
                 .child(ToolButton::new("d2-help", "circle-question-mark").tooltip("D2 Syntax Guide").active(help).on_click(cx.listener(
                     |this, _, _, cx| {

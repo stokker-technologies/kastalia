@@ -41,7 +41,7 @@ use crate::board::{self, View};
 use crate::clipboard;
 use crate::components::{HoverTools, ToolButton, v_stack};
 use crate::diagram::{Shown, State};
-use crate::figure::{align_menu, figure_menu, justify};
+use crate::figure::{figure_menu, widest};
 use crate::theme::{line_px, mono_family, text_px, ui, zoom};
 use kastalia_domain::NodeId;
 use kastalia_domain::edits::DeleteBlock;
@@ -158,8 +158,7 @@ impl Outliner {
             return v_stack().w_full().gap_1().child(editor).child(results).into_any_element();
         }
         let Some(source) = self.diagram_preview.source.clone() else { return editor };
-        let align = self.editing.map(|block| self.figure_align(block)).unwrap_or_default();
-        let preview = justify(div().flex().w_full(), align).child(self.render_preview(&source, cx));
+        let preview = div().flex().w_full().justify_center().child(self.render_preview(&source, cx));
         v_stack().w_full().gap_2().child(editor).child(preview).into_any_element()
     }
 
@@ -245,17 +244,23 @@ impl Outliner {
     }
 
     fn render_diagram(&self, id: NodeId, source: String, cx: &mut Context<Self>) -> AnyElement {
-        let (shown, width) = match self.diagrams.state(&source, cx) {
-            State::Ready(shown) => (self.diagram_image(&shown, cx).into_any_element(), Some(shown.width * zoom(cx))),
-            State::Pending => (placeholder("Drawing the diagram…", cx).into_any_element(), None),
+        let shown = match self.diagrams.state(&source, cx) {
+            State::Ready(shown) => self.diagram_image(&shown, cx).into_any_element(),
+            State::Pending => placeholder("Drawing the diagram…", cx).into_any_element(),
             // The Error Card Under the Block Says What Failed and How to Fix It.
             State::Failed(_) => {
-                (code_box(source.clone(), String::from(DIAGRAM), self.highlights.styles(DIAGRAM, &source), cx).into_any_element(), None)
+                code_box(source.clone(), String::from(DIAGRAM), self.highlights.styles(DIAGRAM, &source), cx).into_any_element()
             }
         };
         let (copied, expanded, menu_source, outliner) = (source.clone(), source.clone(), source.clone(), cx.entity().downgrade());
-        let align = self.figure_align(id);
-        let content = justify(div().id(("diagram", key(id))).test_support().flex().w_full().py_1().cursor_pointer(), align)
+        let content = div()
+            .id(("diagram", key(id)))
+            .test_support()
+            .flex()
+            .justify_center()
+            .w_full()
+            .py_1()
+            .cursor_pointer()
             .child(shown)
             .on_mouse_down(
                 MouseButton::Left,
@@ -266,7 +271,6 @@ impl Outliner {
             )
             .context_menu(move |popup, _, _| {
                 let (expand, image, text, delete) = (outliner.clone(), outliner.clone(), outliner.clone(), outliner.clone());
-                let placed = outliner.clone();
                 let (expand_source, image_source, text_source) = (menu_source.clone(), menu_source.clone(), menu_source.clone());
                 let popup = popup
                     .item(PopupMenuItem::new("Expand").on_click(move |_, window, cx| {
@@ -280,7 +284,6 @@ impl Outliner {
                         text.update(cx, |this, cx| this.copy_text(text_source.clone(), "diagram source", cx)).ok();
                     }))
                     .separator();
-                let popup = align_menu(popup, id, align, placed).separator();
                 figure_menu(popup, id, None, outliner.clone()).separator().item(PopupMenuItem::new("Delete").on_click(
                     move |_, window, cx| {
                         delete.update(cx, |this, cx| this.delete_block(id, window, cx)).ok();
@@ -288,7 +291,6 @@ impl Outliner {
                 ))
             });
         HoverTools::new(("diagram-tools", key(id)), content)
-            .when_some(width, |tools, width| tools.over(width, align))
             .copy(
                 "Copy Image",
                 cx.listener(move |this, _, _, cx| {
@@ -304,7 +306,6 @@ impl Outliner {
                 }),
             )
             .export(self.figure_export_button(id, cx))
-            .align(self.figure_align_button(id, cx))
             .edit(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 this.edit(id, Caret::End, window, cx);
@@ -464,9 +465,10 @@ impl Outliner {
         }
     }
 
-    /// A drawn diagram at its own size, shrunk to fit the column without changing its shape.
+    /// A drawn diagram across the column, enlarged as far as any figure is. One already taller than
+    /// the window keeps its own size, so its text stays readable.
     fn diagram_image(&self, shown: &crate::diagram::Shown, cx: &App) -> Div {
-        let width = shown.width * zoom(cx);
+        let width = widest((shown.width, shown.height), zoom(cx), self.view_height).max(shown.width * zoom(cx));
         div()
             .relative()
             .w_full()

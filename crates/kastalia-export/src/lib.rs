@@ -783,7 +783,7 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn annotations_keep_the_image_and_the_next_attachment_in_place() {
-        use kastalia_domain::{file_block, layout};
+        use kastalia_domain::file_block;
         use typst::layout::{Frame, FrameItem, Point, Size};
 
         fn images(frame: &Frame, origin: Point, boxes: &mut Vec<(Point, Size)>) {
@@ -805,7 +805,6 @@ mod tests {
         node.children.push(block);
         graph.nodes.insert(page, node);
         let mut map = Node::block(page, "");
-        map.properties.insert(layout::ALIGN.into(), layout::set_align(block, layout::Align::Right).value.unwrap());
         let held = |hash: &String, name: &str| File {
             hash: hash.clone(),
             name: name.into(),
@@ -825,9 +824,9 @@ mod tests {
         graph.nodes.get_mut(&block).unwrap().content = file_block::annotate(&original, &photo, &body).unwrap();
         let annotated = document::write(&graph, page).unwrap();
         let path = format!("\"/files/{photo}\"");
-        let image = format!("{{ let natural = measure(image({path})); image({path}, width: calc.min(natural.width, size.width * 0.8, ");
-        assert!(plain.source.contains(&format!("block(above: 0.6em, below: 0.6em, align(right, {image}")));
-        assert!(annotated.source.contains(&format!("block(above: 0.6em, below: 0.6em, align(right, {{ let photo = {image}")));
+        let image = format!("{{ let natural = measure(image({path})); image({path}, width: calc.min(natural.width * 3, size.width, ");
+        assert!(plain.source.contains(&format!("block(above: 0.6em, below: 0.6em, align(center, {image}")));
+        assert!(annotated.source.contains(&format!("block(above: 0.6em, below: 0.6em, align(center, {{ let photo = {image}")));
         assert_eq!(annotated.source.matches("format: \"svg\", width: 100%, height: 100%, fit: \"stretch\"").count(), 2);
         assert!(annotated.source.contains("L400.00 300.00"));
         assert!(annotated.fallbacks[0].text.starts_with("#attachment(\"map.svg\""));
@@ -898,7 +897,7 @@ mod tests {
         node.children.push(block);
         graph.nodes.insert(page, node);
         let mut document = document::write(&graph, page).unwrap();
-        assert!(document.source.contains("let s = calc.min(1, size.width / 300.0pt)"));
+        assert!(document.source.contains("let s = calc.min(size.width / 300.0pt, size.height / 90.0pt)"));
         assert!(document.source.contains(&format!("place(dx: 15.0pt * s, dy: 7.5pt * s, image(\"/files/{png}\"")));
         assert!(document.source.contains("format: \"svg\", width: 100%"));
         assert!(document.source.contains("M4.00 4.00"));
@@ -950,7 +949,7 @@ mod tests {
         assert_eq!(document::diagram_sources(&graph, page), vec!["a -> b".to_owned(), "broken".to_owned()]);
         let diagrams = Diagrams::from([("a -> b".to_owned(), Diagram { svg: SVG.to_owned(), width: 120. })]);
         let document = document::write_with(&graph, page, &diagrams).unwrap();
-        assert!(document.source.contains("format: \"svg\", width: calc.min(90.0pt, size.width)"));
+        assert!(document.source.contains("picture(width: calc.min(270.0pt, size.width, "));
         assert!(document.source.contains("#raw(\"broken\", block: true, lang: \"d2\")"), "an undrawn diagram is printed as code");
         assert!(document.source.contains("#raw(\"fn main() {}\", block: true, lang: \"rust\")"));
         assert!(document.source.contains("#raw(\"plain\", block: true)"));

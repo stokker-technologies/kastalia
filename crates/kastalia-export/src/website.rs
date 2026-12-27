@@ -694,11 +694,7 @@ impl<'b, 'a> Writer<'b, 'a> {
         let element = heading.map_or_else(|| "div".to_owned(), |level| format!("h{level}"));
         let mut classes = vec!["text"];
         if kind.is_fence() || file_block::is_file_block(content) {
-            classes.push(match layout::align(node) {
-                layout::Align::Left => "left",
-                layout::Align::Center => "center",
-                layout::Align::Right => "right",
-            });
+            classes.push("figure");
         }
         if task.as_ref().is_some_and(|task| matches!(task.status, Status::Done | Status::Canceled)) {
             classes.push("finished");
@@ -711,7 +707,7 @@ impl<'b, 'a> Writer<'b, 'a> {
             let _ = write!(self.html, "<span class=\"number\">{number}.</span> ");
         }
         match kind {
-            BlockType::Drawing(body) => self.drawing(&Drawing::parse(body), "Drawing"),
+            BlockType::Drawing(body) => self.drawing(&Drawing::parse(body), "Drawing", true),
             BlockType::Diagram(source) => match figures.diagrams.get(source) {
                 Some(diagram) => {
                     let path = self.site.figure(source, "svg", || diagram.svg.clone().into_bytes());
@@ -933,7 +929,7 @@ impl<'b, 'a> Writer<'b, 'a> {
         let kind = media.split('/').next().unwrap_or_default();
         let overlay = held.drawing.as_deref().and_then(Drawing::overlay);
         match (kind, overlay) {
-            ("image", Some(overlay)) if shows(media) => self.drawing(&overlay.over(&file.hash), &file.name),
+            ("image", Some(overlay)) if shows(media) => self.drawing(&overlay.over(&file.hash), &file.name, false),
             ("image", None) if shows(media) => {
                 let _ = write!(self.html, "<img src=\"{href}\" loading=\"lazy\" alt=\"");
                 escape(held.caption.as_deref().unwrap_or(&file.name), &mut self.html);
@@ -955,12 +951,14 @@ impl<'b, 'a> Writer<'b, 'a> {
         }
     }
 
-    /// A drawing in its stacking order: its pictures, and each run of ink between them as SVG.
-    fn drawing(&mut self, drawing: &Drawing, name: &str) {
+    /// A drawing in its stacking order: its pictures, and each run of ink between them as SVG. It is as
+    /// wide as the column when it `fills` it, and else its own size.
+    fn drawing(&mut self, drawing: &Drawing, name: &str, fills: bool) {
         let (width, height) = (drawing.width, drawing.height);
+        let wide = if fills { "100%".to_owned() } else { format!("{width:.0}px") };
         self.html.push_str("<span class=\"ink\" role=\"img\" aria-label=\"");
         escape(name, &mut self.html);
-        let _ = write!(self.html, "\" style=\"width:{width:.0}px;aspect-ratio:{width:.0}/{height:.0}\">");
+        let _ = write!(self.html, "\" style=\"width:{wide};aspect-ratio:{width:.0}/{height:.0}\">");
         for layer in drawing.layers() {
             match layer {
                 Layer::Picture(picture) => {
