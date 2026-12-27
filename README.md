@@ -46,7 +46,7 @@ Blocks, journals, `[[links]]`, `#tags`, references and embeds you edit in place.
 <td width="50%">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/graph-dark.png">
-  <img src="docs/images/graph-light.png" alt="The graph of pages, journals and tags">
+  <img src="docs/images/graph-light.png" alt="The graph of pages and tags">
 </picture>
 </td>
 </tr>
@@ -145,7 +145,7 @@ Claude Code, Cursor or any [MCP](https://modelcontextprotocol.io) client works i
 You approve its first edit, watch its cursor and undo its changes without touching yours.
 
 ```sh
-claude mcp add --transport http kastalia http://127.0.0.1:47630/mcp --header "Authorization: Bearer <token>"
+claude mcp add --scope user --transport http kastalia http://127.0.0.1:47630/mcp --header "Authorization: Bearer <token>"
 ```
 
 <picture>
@@ -154,7 +154,7 @@ claude mcp add --transport http kastalia http://127.0.0.1:47630/mcp --header "Au
 </picture>
 
 **View > Panels > Agent Edits** pairs an agent and copies this command with its token.
-[All 24 tools →](docs/mcp.md)
+[All 25 tools →](docs/mcp.md)
 
 ## Python
 

@@ -24,7 +24,7 @@ its file rows.
 
   ```sh
   KASTALIA_RECORD_FIXTURE=1 cargo test -p kastalia-storage --test integration record_fixture -- --ignored
-  sha256sum v*.sql v*.db > SHA256SUMS   # in this folder
+  sha256sum v*.db > SHA256SUMS   # in this folder
   ```
 
 - Keep the edits in `fixture_graph.rs`, since older fixtures hold exactly them. Append edits for a
