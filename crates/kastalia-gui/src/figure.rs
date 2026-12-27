@@ -17,11 +17,10 @@
 // and the PDF is one page the size of the picture, typeset by `kastalia-export`. Reading the block
 // and its pictures runs here; drawing and writing the file run in the background.
 //
-// A figure, a diagram, a drawing or an image, also sits left, centred or right across its column.
-// The block's `align` property holds that as a Typst alignment (see `kastalia_domain::layout`),
-// by default centred for a diagram or drawing and left for an image, so PDF export places it the
-// same way. The Align tool on its hover toolbar and its editing toolbar sets it; a gallery of images
-// is placed as one, by its first block.
+// A figure, a diagram, a drawing or an image, fills the width of its column. A drawing always does, at
+// any height, since its canvas is made for the column. A diagram or an image is enlarged up to
+// `MAX_GROWTH` times and to about the height of the window (`widest`), and then sits in the middle
+// of a box that fills the column.
 
 /* === Modules === */
 
@@ -44,7 +43,7 @@ use crate::system;
 use crate::theme::Palette;
 use kastalia_domain::NodeId;
 use kastalia_domain::file_block;
-use kastalia_domain::layout::{self, Align};
+use kastalia_domain::layout::MAX_GROWTH;
 use kastalia_domain::markup::{BlockType, DIAGRAM};
 use kastalia_export::{Exporter, Standard};
 use kastalia_ink::{Colour, Drawing};
@@ -54,6 +53,9 @@ use kastalia_runtime::BlobStore;
 
 /// How much larger a saved PNG is than the figure on screen.
 const PNG_SCALE: f32 = 2.;
+
+/// How much of the window's height a figure is enlarged to at most, so all of it can be seen at once.
+const VIEW_SHARE: f32 = 0.85;
 
 /* === Macros === */
 
@@ -273,34 +275,6 @@ impl Outliner {
     }
 
     /// The Export button of a figure's toolbar, with a menu of the formats for `block`.
-    /// Where the figure `block` sits across its column.
-    pub(crate) fn figure_align(&self, block: NodeId) -> Align {
-        self.workspace.read(|graph| graph.node(block).map(layout::align)).unwrap_or_default()
-    }
-
-    /// Places the figure `block` at `align`, as one edit that undo takes back.
-    pub(crate) fn set_figure_align(&mut self, block: NodeId, align: Align, cx: &mut Context<Self>) {
-        if self.figure_align(block) == align {
-            return;
-        }
-        let result = self.workspace.apply(layout::set_align(block, align));
-        self.report(result);
-        cx.notify();
-    }
-
-    /// The Align tool of a figure's toolbars: its icon shows where the figure `block` sits, and its
-    /// menu places it.
-    pub(crate) fn figure_align_button(&self, block: NodeId, cx: &mut Context<Self>) -> AnyElement {
-        let (outliner, current) = (cx.entity().downgrade(), self.figure_align(block));
-        crate::components::menu_tool(
-            "align-figure",
-            align_icon(current),
-            "Align",
-            move |menu, _, _| align_menu(menu, block, current, outliner.clone()),
-            cx,
-        )
-    }
-
     pub(crate) fn figure_export_button(&self, block: NodeId, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let outliner = cx.entity().downgrade();
         crate::components::menu_tool(
@@ -326,54 +300,14 @@ pub fn figure_menu(mut menu: PopupMenu, block: NodeId, image: Option<String>, ou
     menu
 }
 
-/// Adds the three placements of the figure `block`, `current` checked, to `menu`.
-pub fn align_menu(mut menu: PopupMenu, block: NodeId, current: Align, outliner: WeakEntity<Outliner>) -> PopupMenu {
-    for align in Align::ALL {
-        let outliner = outliner.clone();
-        menu = menu.item(PopupMenuItem::new(align_title(align)).checked(current == align).on_click(move |_, _, cx| {
-            outliner.update(cx, |this, cx| this.set_figure_align(block, align, cx)).ok();
-        }));
-    }
-    menu
-}
-
-/// Lays `row`'s content out across it at `align`; the content should cap its own width.
-pub fn justify<E: Styled>(row: E, align: Align) -> E {
-    match align {
-        Align::Left => row.justify_start(),
-        Align::Center => row.justify_center(),
-        Align::Right => row.justify_end(),
-    }
-}
-
-/// Holds `tools` centred over a figure `width` pixels wide that sits at `align` across the row, which
-/// is as wide as the column. Over a figure narrower than the tools, they keep their size and stay in
-/// the column.
-pub fn over(width: f32, align: Align, tools: impl IntoElement) -> Div {
-    // The Empty Child Makes the Box as Wide as the Figure, and Wider Tools Widen It up to the Column.
-    let figure = div().w(px(width)).max_w_full();
-    justify(div().flex(), align).child(div().flex().flex_col().items_center().min_w_0().child(figure).child(tools))
+/// The widest a figure of `size` logical pixels shows at the text zoom `zoom` in a window `view` pixels
+/// tall, however wide its column is.
+pub fn widest(size: (f32, f32), zoom: f32, view: f32) -> f32 {
+    let (width, height) = (size.0.max(1.), size.1.max(1.));
+    (width * MAX_GROWTH * zoom).min(view * VIEW_SHARE * width / height)
 }
 
 /* === Private Functions === */
-
-/// The menu title of a placement.
-fn align_title(align: Align) -> &'static str {
-    match align {
-        Align::Left => "Align Left",
-        Align::Center => "Align Center",
-        Align::Right => "Align Right",
-    }
-}
-
-/// The icon of a placement: the figure's box against the edge it sits by, or the middle.
-fn align_icon(align: Align) -> &'static str {
-    match align {
-        Align::Left => "align-horizontal-justify-start",
-        Align::Center => "align-horizontal-justify-center",
-        Align::Right => "align-horizontal-justify-end",
-    }
-}
 
 /// The file a figure of the page titled `title` is offered as, such as `Stations Diagram.png`.
 fn file_name(title: &str, noun: &str, format: FigureFormat) -> String {
@@ -397,6 +331,13 @@ mod tests {
         assert_eq!(file_name("Parnassus Stations", "diagram", FigureFormat::Png), "Parnassus Stations Diagram.png");
         assert_eq!(file_name("a/b", "drawing", FigureFormat::Pdf), "a-b Drawing.pdf");
         assert_eq!(file_name("", "drawing", FigureFormat::Svg), "Page Drawing.svg");
+    }
+
+    #[::core::prelude::v1::test]
+    fn figures_are_enlarged_up_to_a_limit_and_the_height_of_the_window() {
+        assert_eq!(widest((400., 100.), 1., 1000.), 400. * MAX_GROWTH);
+        assert_eq!(widest((400., 100.), 1.5, 1000.), 400. * MAX_GROWTH * 1.5, "the limit follows the text zoom");
+        assert_eq!(widest((500., 1000.), 1., 1000.), 1000. * VIEW_SHARE / 2., "a tall figure fits the window");
     }
 
     #[::core::prelude::v1::test]

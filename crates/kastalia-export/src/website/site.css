@@ -149,8 +149,6 @@ li > h2.text, li > h3.text, li > h4.text { margin: 0.6em 0 0.2em; }
 .outline > ul li:has(> h4.text)::before { top: 0.51rem; }
 
 .number { color: var(--muted); }
-.center { text-align: center; }
-.right { text-align: right; }
 
 .columns, .grid { display: grid; grid-template-columns: repeat(var(--tracks), minmax(0, 1fr)); gap: 0 1.5rem; }
 
@@ -245,6 +243,8 @@ img, video { max-width: 100%; height: auto; border-radius: 3px; vertical-align: 
 audio { width: 100%; }
 .snippet img { max-width: none; border-radius: 0; vertical-align: baseline; }
 .caption { display: block; color: var(--muted); font-size: 0.85rem; }
+
+.text.figure { text-align: center; }
 
 .ink { display: inline-block; position: relative; max-width: 100%; overflow: hidden; }
 .ink > * { position: absolute; max-width: none; border-radius: 0; }

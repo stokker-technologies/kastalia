@@ -28,10 +28,8 @@ use gpui_kit::*;
 
 // Local Imports
 
-use crate::figure;
 use crate::page_menu::MenuBuilder;
 use crate::theme::{Palette, line_px, mono_family, serif_family, ui};
-use kastalia_domain::layout::Align;
 
 /* === Constants === */
 
@@ -156,18 +154,15 @@ pub struct ToolButton {
 }
 
 /// Content with a small toolbar centred along its top that shows on hover, the same on every
-/// rendered block: Copy, Expand, Export, Align, Annotate and Edit Source, each where the block has it and
+/// rendered block: Copy, Expand, Export, Annotate and Edit Source, each where the block has it and
 /// always in that order.
 #[derive(IntoElement)]
 pub struct HoverTools {
     id: ElementId,
     content: AnyElement,
-    /// The width of a figure narrower than the content, and where it sits across it.
-    figure: Option<(f32, Align)>,
     copy: Option<AnyElement>,
     expand: Option<AnyElement>,
     export: Option<AnyElement>,
-    align: Option<AnyElement>,
     annotate: Option<AnyElement>,
     edit: Option<AnyElement>,
 }
@@ -233,7 +228,7 @@ pub struct Tile {
     height: Box<dyn Fn(f32) -> f32>,
 }
 
-/// Tiles of different heights, such as attached images and files, in columns of one width. Tiles
+/// Tiles of different heights, such as attached images, in columns of one width that fill it. Tiles
 /// fill the columns across first: each goes to the shortest column, the leftmost on a tie, so
 /// they read left to right and top to bottom. The column count follows the width the masonry
 /// had when it was last laid out, which `width` keeps between frames.
@@ -242,9 +237,7 @@ pub struct Masonry {
     id: ElementId,
     width: Rc<Cell<f32>>,
     min_column: f32,
-    max_column: f32,
     gap: f32,
-    align: kastalia_domain::layout::Align,
     tiles: Vec<Tile>,
 }
 
@@ -489,21 +482,12 @@ impl HoverTools {
         Self {
             id: id.into(),
             content: content.into_any_element(),
-            figure: None,
             copy: None,
             expand: None,
             export: None,
-            align: None,
             annotate: None,
             edit: None,
         }
-    }
-
-    /// Centres the tools over the figure in the content, `width` pixels wide at `align`, rather than
-    /// over the whole content.
-    pub fn over(mut self, width: f32, align: Align) -> Self {
-        self.figure = Some((width, align));
-        self
     }
 
     /// Copies the block, as an image or as text: `what` names it in the tooltip, such as `Copy Image`.
@@ -525,12 +509,6 @@ impl HoverTools {
         self
     }
 
-    /// Places a figure across its column, a button with a menu of placements.
-    pub fn align(mut self, tool: impl IntoElement) -> Self {
-        self.align = Some(tool.into_any_element());
-        self
-    }
-
     /// Opens the block to draw on it.
     pub fn annotate(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.annotate = Some(ToolButton::new("annotate", "pen").tooltip("Annotate").on_click(handler).into_any_element());
@@ -547,7 +525,7 @@ impl HoverTools {
 impl RenderOnce for HoverTools {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = Palette::get(cx);
-        let tools = [self.copy, self.expand, self.export, self.align, self.annotate, self.edit].into_iter().flatten();
+        let tools = [self.copy, self.expand, self.export, self.annotate, self.edit].into_iter().flatten();
         let tools = h_stack()
             .id("hover-tools")
             .test_support()
@@ -563,10 +541,7 @@ impl RenderOnce for HoverTools {
             // A Press on a Tool Stays There, So the Content Below Does Not Also Take It and Open for Editing.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .children(tools);
-        let row = match self.figure {
-            Some((width, align)) => figure::over(width, align, tools),
-            None => div().flex().justify_center().child(tools),
-        };
+        let row = div().flex().justify_center().child(tools);
         div().id(self.id).relative().group("hover-tools").child(self.content).child(row.absolute().top_1().left_0().right_0())
     }
 }
@@ -815,24 +790,16 @@ impl Tile {
 }
 
 impl Masonry {
-    /// Columns at least `min_column` and at most `max_column` wide, `gap` apart; `width` keeps the
-    /// laid-out width between frames, so the owner keeps one per place the masonry is shown.
-    pub fn new(id: impl Into<ElementId>, width: Rc<Cell<f32>>, min_column: f32, max_column: f32, gap: f32) -> Self {
+    /// Columns at least `min_column` wide, `gap` apart; `width` keeps the laid-out width between
+    /// frames, so the owner keeps one per place the masonry is shown.
+    pub fn new(id: impl Into<ElementId>, width: Rc<Cell<f32>>, min_column: f32, gap: f32) -> Self {
         Self {
             id: id.into(),
             width,
             min_column,
-            max_column,
             gap,
-            align: kastalia_domain::layout::Align::Left,
             tiles: Vec::new(),
         }
-    }
-
-    /// Where the columns sit across the width when they do not fill it; left unless set.
-    pub fn align(mut self, align: kastalia_domain::layout::Align) -> Self {
-        self.align = align;
-        self
     }
 
     pub fn tiles(mut self, tiles: impl IntoIterator<Item = Tile>) -> Self {
@@ -843,15 +810,15 @@ impl Masonry {
 
 impl RenderOnce for Masonry {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        // Before the First Layout the Width Is Unknown: Guess a Column's Worth, Then Lay Out Again.
+        // Before the First Layout the Width Is Unknown: Guess a Few Columns' Worth, Then Lay Out Again.
         let known = self.width.get();
-        let width = if known > 0. { known } else { self.max_column };
-        let (columns, column) = masonry_columns(width, self.min_column, self.max_column, self.gap, self.tiles.len());
+        let width = if known > 0. { known } else { self.min_column * 3. };
+        let (columns, column) = masonry_columns(width, self.min_column, self.gap, self.tiles.len());
         let heights: Vec<f32> = self.tiles.iter().map(|tile| (tile.height)(column) + self.gap).collect();
         let placed = masonry_place(&heights, columns);
         let mut tiles: Vec<Option<AnyElement>> = self.tiles.into_iter().map(|tile| Some((tile.build)(column))).collect();
         let measured = self.width.clone();
-        crate::figure::justify(h_stack(), self.align)
+        h_stack()
             .id(self.id)
             .relative()
             .w_full()
@@ -859,11 +826,12 @@ impl RenderOnce for Masonry {
             .gap(px(self.gap))
             .child(
                 canvas(
-                    move |bounds, window, _| {
+                    move |bounds, window, cx| {
                         let width = bounds.size.width.as_f32();
                         if (measured.get() - width).abs() > 0.5 {
                             measured.set(width);
-                            window.refresh();
+                            // A Refresh Asked For While Drawing Is Dropped, So It Waits Until the Frame Is Done.
+                            window.defer(cx, |window, _| window.refresh());
                         }
                     },
                     |_, _, _, _| {},
@@ -1318,11 +1286,11 @@ pub fn matches_words(query: &str, fields: &[&str]) -> bool {
 }
 
 /// How many columns a masonry `width` wide shows, and how wide each is: as many as fit at least
-/// `min` wide with `gap` between them, never more than there are `tiles`, each at most `max` wide.
-pub fn masonry_columns(width: f32, min: f32, max: f32, gap: f32, tiles: usize) -> (usize, f32) {
+/// `min` wide with `gap` between them, never more than there are `tiles`.
+pub fn masonry_columns(width: f32, min: f32, gap: f32, tiles: usize) -> (usize, f32) {
     let fit = ((width + gap) / (min + gap)).floor().max(1.) as usize;
     let columns = fit.min(tiles.max(1));
-    let column = ((width - gap * (columns - 1) as f32) / columns as f32).min(max).max(1.);
+    let column = ((width - gap * (columns - 1) as f32) / columns as f32).max(1.);
     (columns, column)
 }
 
@@ -1466,11 +1434,11 @@ mod tests {
     #[::core::prelude::v1::test]
     fn masonry_fits_columns_to_the_width_and_the_tiles() {
         // Three 200-wide columns fit 640 with 12 between them; two tiles need only two.
-        assert_eq!(masonry_columns(640., 200., 480., 12., 9).0, 3);
-        assert_eq!(masonry_columns(640., 200., 480., 12., 2), (2, 314.));
-        // One tile stays at most the widest column, and a narrow masonry still has one column.
-        assert_eq!(masonry_columns(1000., 200., 480., 12., 1), (1, 480.));
-        assert_eq!(masonry_columns(120., 200., 480., 12., 4), (1, 120.));
+        assert_eq!(masonry_columns(640., 200., 12., 9).0, 3);
+        assert_eq!(masonry_columns(640., 200., 12., 2), (2, 314.));
+        // One tile fills the width, and a narrow masonry still has one column.
+        assert_eq!(masonry_columns(1000., 200., 12., 1), (1, 1000.));
+        assert_eq!(masonry_columns(120., 200., 12., 4), (1, 120.));
     }
 
     #[::core::prelude::v1::test]

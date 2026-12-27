@@ -65,7 +65,7 @@ use self::sketch::{HANDLE_SIZE, TEXT_SIZES, extent, frame_of, handles, shown_par
 use crate::app::{Caret, Outliner, key};
 use crate::board::{self, View};
 use crate::components::{HoverTools, ToolButton, h_stack, icon, v_stack};
-use crate::figure::{align_menu, figure_menu, justify, over};
+use crate::figure::figure_menu;
 use crate::theme::{Palette, ui, zoom};
 use kastalia_domain::NodeId;
 use kastalia_domain::edits::EditBlock;
@@ -202,6 +202,15 @@ impl Outliner {
                 }
             }
             None => self.drawing.sketch = None,
+        }
+    }
+
+    /// Makes the open drawing `width` wide while nothing is on it, so it can be drawn on across the whole
+    /// column. The block keeps its text until something is drawn.
+    fn widen_sketch(&mut self, width: f32, cx: &mut Context<Self>) {
+        let Some(sketch) = &mut self.drawing.sketch else { return };
+        if sketch.board.is_none() && sketch.image.is_none() && sketch.widen(width) {
+            cx.notify();
         }
     }
 
@@ -514,9 +523,12 @@ impl Outliner {
         let inked = self.drawing.inks.get(&body);
         let empty = inked.drawing.items.is_empty();
         let (copied, menu_body, outliner) = (body.clone(), body, cx.entity().downgrade());
-        let align = self.figure_align(id);
-        let width = inked.drawing.width * zoom(cx);
-        let content = justify(div().id(("drawing", key(id))).flex().w_full().py_1().cursor_pointer(), align)
+        let content = div()
+            .id(("drawing", key(id)))
+            .test_support()
+            .w_full()
+            .py_1()
+            .cursor_pointer()
             .child(
                 frame(&inked.drawing, cx)
                     .rounded_md()
@@ -526,7 +538,7 @@ impl Outliner {
                         frame.child(
                             div()
                                 .absolute()
-                                .size_full()
+                                .inset_0()
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -544,7 +556,7 @@ impl Outliner {
                 }),
             )
             .context_menu(move |popup, _, _| {
-                let (image, source, delete, placed) = (outliner.clone(), outliner.clone(), outliner.clone(), outliner.clone());
+                let (image, source, delete) = (outliner.clone(), outliner.clone(), outliner.clone());
                 let image_body = menu_body.clone();
                 let popup = popup
                     .item(PopupMenuItem::new("Copy Image").on_click(move |_, _, cx| {
@@ -554,7 +566,6 @@ impl Outliner {
                         source.update(cx, |this, cx| this.edit(id, Caret::End, window, cx)).ok();
                     }))
                     .separator();
-                let popup = align_menu(popup, id, align, placed).separator();
                 figure_menu(popup, id, None, outliner.clone()).separator().item(PopupMenuItem::new("Delete").on_click(
                     move |_, window, cx| {
                         delete.update(cx, |this, cx| this.delete_block(id, window, cx)).ok();
@@ -562,7 +573,6 @@ impl Outliner {
                 ))
             });
         HoverTools::new(("drawing-tools", key(id)), content)
-            .over(width, align)
             .copy(
                 "Copy Image",
                 cx.listener(move |this, _, _, cx| {
@@ -579,7 +589,6 @@ impl Outliner {
                 }),
             )
             .export(self.figure_export_button(id, cx))
-            .align(self.figure_align_button(id, cx))
             .edit(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 this.edit(id, Caret::End, window, cx);
@@ -718,8 +727,6 @@ impl Outliner {
             } else {
                 self.figure_export_button(sketch.block, cx).into_any_element()
             })
-            // On the Whiteboard the Board Has No Column to Sit In.
-            .when_some(on_board.is_none().then(|| self.figure_align_button(sketch.block, cx)), |toolbar, align| toolbar.child(align))
             .child(
                 ToolButton::new("undo", "undo-2")
                     .tooltip("Undo")
@@ -740,8 +747,7 @@ impl Outliner {
 
     fn render_sketch(&self, id: NodeId, sketch: &Sketch, cx: &mut Context<Self>) -> AnyElement {
         let palette = self.palette;
-        let align = self.figure_align(id);
-        let toolbar = over(sketch.inked.drawing.width * zoom(cx), align, self.sketch_toolbar(sketch, cx));
+        let toolbar = div().flex().justify_center().child(self.sketch_toolbar(sketch, cx));
         let (scale, width, height) = (sketch.scale.get(), sketch.inked.drawing.width, sketch.inked.drawing.height);
         let current = sketch.pending.iter().filter_map(Item::contours).collect();
         let grip = div()
@@ -766,11 +772,9 @@ impl Outliner {
             // Centred Over the Drawing, Where the Hover Tools Were, as the Code Box Has Its Tools.
             .child(toolbar.w_full())
             .child(arrange_menu(
-                justify(div().id(("drawing-canvas", key(id))).flex().w_full(), align).child(
+                div().id(("drawing-canvas", key(id))).test_support().w_full().child(
                     frame(&sketch.inked.drawing, cx)
                         .rounded_md()
-                        .border_1()
-                        .border_color(palette.rule)
                         .bg(palette.plate.opacity(0.35))
                         .child(paint(
                             self.pictures(&sketch.inked.drawing, Some(sketch), cx),
@@ -781,6 +785,8 @@ impl Outliner {
                             Some(sketch.scale.clone()),
                             None,
                         ))
+                        // Over the Canvas, Not Around It, So the Canvas Keeps Its Height When the First Stroke Ends.
+                        .child(div().absolute().inset_0().rounded_md().border_1().border_color(palette.rule))
                         .children(self.render_typing(sketch, (0., 0.), scale, cx))
                         .children(self.render_text_bar(sketch, (0., 0.), scale, (width * scale, height * scale), cx)),
                 ),
@@ -835,9 +841,16 @@ fn arrange_menu(canvas: impl ContextMenuExt + IntoElement + 'static, outliner: W
     })
 }
 
-/// The box a drawing is shown in: its own size, shrunk to fit the column without changing shape.
+/// The box a drawing is shown in: as wide as the column, in the drawing's shape. An empty one keeps the
+/// height it has at its own size and leaves the rest of the column to draw in, which `paint` makes
+/// part of the canvas when it is open, so the tools draw at their own size there.
 fn frame(drawing: &Drawing, cx: &App) -> Div {
-    div().relative().w_full().max_w(px(drawing.width * zoom(cx))).aspect_ratio(drawing.width / drawing.height.max(1.))
+    let height = drawing.height.max(1.);
+    if drawing.items.is_empty() {
+        let own = div().w_full().max_w(px(kastalia_ink::WIDTH * zoom(cx))).aspect_ratio(kastalia_ink::WIDTH / height);
+        return div().relative().w_full().child(own);
+    }
+    div().relative().w_full().aspect_ratio(drawing.width / height)
 }
 
 /// Paints the pictures and strokes of `inked` and the stroke in progress, with a frame and handles on the
@@ -881,6 +894,17 @@ fn paint(
                     let (left, top, right, _) = placed.drawing.frame();
                     let scale = bounds.size.width.as_f32() / (right - left).max(1.);
                     ((-left * scale, -top * scale), scale)
+                }
+                // An Empty Canvas Takes the Room Its Box Leaves Beside It.
+                None if placed.drawing.items.is_empty() => {
+                    let scale = bounds.size.height.as_f32() / height.max(1.);
+                    let room = (bounds.size.width.as_f32() / scale.max(0.01)).round();
+                    if let Some(outliner) = refresh.filter(|_| room > width) {
+                        cx.defer(move |cx| {
+                            outliner.update(cx, |this, cx| this.widen_sketch(room, cx)).ok();
+                        });
+                    }
+                    ((0., 0.), scale)
                 }
                 None => ((0., 0.), bounds.size.width.as_f32() / width.max(1.)),
             };
@@ -1046,7 +1070,9 @@ fn paint(
             board::on_scroll(window, hitbox, view, origin, outliner);
         },
     )
+    // Placed at the Corner of Its Box; Left Alone, It Would Come After What Gives an Empty One Its Height.
     .absolute()
+    .inset_0()
     .size_full()
 }
 

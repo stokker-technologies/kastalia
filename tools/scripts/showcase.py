@@ -137,7 +137,7 @@ SCENES = (
         crop=(0, 0, 1440, 770),
     ),
     # Clicking the D2 diagram on the project page edits it: its source above, the drawing below.
-    Scene("d2", (*page("Parnassus Stations"), "click 880 520"), ("key escape",), crop=(385, 360, 1330, 855)),
+    Scene("d2", (*page("Parnassus Stations"), "click 880 520"), ("key escape",), crop=(385, 339, 1330, 834)),
     Scene(
         "export",
         (
@@ -175,7 +175,7 @@ SCENES = (
             *page("Station Map"),
             "move 860 400",
             "wait 400",
-            "click 851 303",
+            "click id:annotate",
             *BOARD,
             "click id:circle",
             "drag 955 285 to 1090 382",

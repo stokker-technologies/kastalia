@@ -259,9 +259,14 @@ pub fn draw(source: &str, theme: &Theme) -> Result<String> {
 
 /// Draws `svg` into pixels at `scale` device pixels per logical pixel.
 pub fn rasterize(svg: &str, scale: f32) -> Result<Raster> {
+    rasterize_at(svg, |_| scale)
+}
+
+/// Draws `svg` into pixels at the device pixels per logical pixel `scale` gives for its width and height.
+pub fn rasterize_at(svg: &str, scale: impl Fn((f32, f32)) -> f32) -> Result<Raster> {
     let tree = usvg::Tree::from_str(svg, options()).map_err(|error| Error::Image(error.to_string()))?;
     let size = tree.size();
-    let scale = scale.min(MAX_SIDE / size.width().max(size.height()).max(1.));
+    let scale = scale((size.width(), size.height())).min(MAX_SIDE / size.width().max(size.height()).max(1.));
     let (pixel_width, pixel_height) = ((size.width() * scale).ceil() as u32, (size.height() * scale).ceil() as u32);
     let mut pixmap = tiny_skia::Pixmap::new(pixel_width.max(1), pixel_height.max(1)).ok_or_else(|| Error::Image("empty diagram".into()))?;
     resvg::render(&tree, tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());

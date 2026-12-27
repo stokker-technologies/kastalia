@@ -610,7 +610,6 @@ impl Outliner {
             .relative()
             .my_2()
             .w_full()
-            .max_w(ui(860.))
             .overflow_hidden()
             .rounded_md()
             .border_1()

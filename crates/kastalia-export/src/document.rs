@@ -37,6 +37,7 @@ use typst::syntax::{LinkedNode, SyntaxKind, ast};
 use kastalia_domain::file_block::{self, InlineFile};
 use kastalia_domain::graph::FAVORITE;
 use kastalia_domain::highlight::BOOKKEEPING;
+use kastalia_domain::layout::MAX_GROWTH;
 use kastalia_domain::markup::{self, BlockType, DIAGRAM, Embed, Inline, InlineKind, Layout, LayoutKind, PrefixKind, ReferenceKind, prefix};
 use kastalia_domain::metadata::{self, DESCRIPTION};
 use kastalia_domain::task::{Task, Workflow};
@@ -545,8 +546,6 @@ fn block(writer: &mut Writer, id: NodeId, depth: usize, number: usize) {
         return;
     }
     let out = &mut *writer.out;
-    // A Diagram, Drawing or Image Sits Where Its Block Places It, or at Its Kind's Default.
-    let align = kastalia_domain::layout::align(node).typst();
     // Files Print Below the Text; One Among Its Words Is Named There Too.
     let held = file_block::text(node);
     let files: Vec<InlineFile> = file_block::spans(&held)
@@ -579,9 +578,9 @@ fn block(writer: &mut Writer, id: NodeId, depth: usize, number: usize) {
         }
         if !empty {
             match kind {
-                BlockType::Drawing(body) => drawing(body, align, out),
+                BlockType::Drawing(body) => drawing(body, out),
                 BlockType::Diagram(source) => match diagrams.get(source) {
-                    Some(diagram) => self::diagram(diagram, source, align, out),
+                    Some(diagram) => self::diagram(diagram, source, out),
                     None => out.source.push_str(&code(DIAGRAM, source)),
                 },
                 BlockType::Query(body) => out.source.push_str(&code(kastalia_domain::query::LANGUAGE, body)),
@@ -668,15 +667,16 @@ fn block(writer: &mut Writer, id: NodeId, depth: usize, number: usize) {
                     .as_ref()
                     .map(|drawing| (share(drawing.width, right - left), share(drawing.height, bottom - top)))
                     .unwrap_or_default();
-                // Typst Crops an Image Taller Than the Page, So It Is Made Narrower Until It Fits.
+                // It Fills the Column as on Screen. Typst Crops an Image Taller Than the Page, So It Is Made
+                // Narrower Until It Fits.
                 let image = format!(
-                    "{{ let natural = measure(image({path})); image({path}, width: calc.min(natural.width, size.width * 0.8{across}, \
+                    "{{ let natural = measure(image({path})); image({path}, width: calc.min(natural.width * {MAX_GROWTH}, size.width{across}, \
                      size.height{down} * (natural.width / natural.height))) }}"
                 );
                 if !out.images.contains(&file.hash) {
                     out.images.push(file.hash.clone());
                 }
-                let _ = write!(out.source, "#layout(size => block(above: 0.6em, below: 0.6em, align({align}, ");
+                let _ = write!(out.source, "#layout(size => block(above: 0.6em, below: 0.6em, align(center, ");
                 if let Some(drawing) = overlay {
                     // Measure the Sized Image, Keeping Its DPI and the Column's Limits.
                     let _ = write!(
@@ -747,16 +747,17 @@ fn layout(writer: &mut Writer, layout: &Layout, children: &[NodeId], depth: usiz
 }
 
 /// A drawing block in its stacking order: its pictures, and each run of ink between them as
-/// vector SVG in the light theme's colours, at its own size or the column's width, whichever is smaller (a canvas pixel is 0.75 pt, as on screen at 96 dpi),
-/// placed across the column at the Typst alignment `align`.
-fn drawing(body: &str, align: &str, out: &mut Document) {
+/// vector SVG in the light theme's colours, as wide as the column unless that makes it taller than the
+/// page (a canvas pixel is 0.75 pt, as on screen at 96 dpi).
+fn drawing(body: &str, out: &mut Document) {
     let drawing = kastalia_ink::Drawing::parse(body);
     let start = out.source.len();
     let pt = |pixels: f32| format!("{:.1}pt", pixels * 0.75);
     let _ = write!(
         out.source,
-        "#layout(size => {{ let s = calc.min(1, size.width / {}); align({align}, block(above: 0.6em, below: 0.6em, width: {} * s, height: {} * s, {{",
+        "#layout(size => {{ let s = calc.min(size.width / {}, size.height / {}); align(center, block(above: 0.6em, below: 0.6em, width: {} * s, height: {} * s, {{",
         pt(drawing.width),
+        pt(drawing.height),
         pt(drawing.width),
         pt(drawing.height)
     );
@@ -804,15 +805,18 @@ fn layers(drawing: &kastalia_ink::Drawing, overlay: bool, out: &mut Document) {
     }
 }
 
-/// A drawn D2 diagram as vector SVG at its own size or the column's width, whichever is smaller,
-/// falling back to its source as code.
-fn diagram(diagram: &Diagram, source: &str, align: &str, out: &mut Document) {
+/// A drawn D2 diagram as vector SVG, enlarged to fill the column as on screen, but not past the height of
+/// the page, falling back to its source as code.
+fn diagram(diagram: &Diagram, source: &str, out: &mut Document) {
     let start = out.source.len();
+    let own = diagram.width * 0.75;
     let _ = write!(
         out.source,
-        "#layout(size => block(above: 0.6em, below: 0.6em, align({align}, image(bytes({}), format: \"svg\", width: calc.min({:.1}pt, size.width)))))",
+        "#layout(size => block(above: 0.6em, below: 0.6em, align(center, {{ let picture = image.with(bytes({}), format: \"svg\"); \
+         let natural = measure(picture()); picture(width: calc.min({:.1}pt, size.width, \
+         calc.max({own:.1}pt, size.height * (natural.width / natural.height)))) }})))",
         string(&diagram.svg),
-        diagram.width * 0.75
+        own * MAX_GROWTH
     );
     out.fallbacks.push(Fallback {
         range: start..out.source.len(),

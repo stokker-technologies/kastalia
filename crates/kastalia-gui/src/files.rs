@@ -12,8 +12,8 @@
 // card, which the caret passes, Enter moves and Backspace removes like a letter. A click on a card
 // opens the file with the system's default app, or a PDF or book in the reader, and a right-click
 // offers Open, Download, Edit Name and Caption, and Delete. Under the text, the block's images
-// show as pictures in a masonry that fills across first, each with its caption and an Align tool
-// for all of them, and its recordings as players, one to a row. File rows a block's text cannot
+// show as pictures in a masonry that fills across first, each with its caption,
+// and its recordings as players, one to a row. File rows a block's text cannot
 // take, such as those of a block of code, show the same way under it.
 
 /* === Modules === */
@@ -41,24 +41,19 @@ use gpui_kit::*;
 use crate::app::{Caret, Outliner, key};
 use crate::components::{HoverTools, Masonry, Tile, ToolButton, h_stack, icon, v_stack};
 use crate::drawing::paint_annotations;
-use crate::figure::{FigureFormat, figure_menu};
+use crate::figure::{FigureFormat, figure_menu, widest};
 use crate::later::Later;
 use crate::problem::{Fix, Problem};
 use crate::theme::{LINE_HEIGHT, mono_family, ui, zoom};
 use kastalia_domain::file_block::{self, InlineFile};
-use kastalia_domain::layout::Align;
 use kastalia_domain::{EditBlock, File, Graph, NodeId};
 
 /* === Constants === */
 
 /// The narrowest a file tile gets before the masonry drops a column.
 const TILE_MIN_WIDTH: f32 = 200.;
-/// The widest a file tile gets, so a lone image keeps a readable size.
-const TILE_MAX_WIDTH: f32 = 480.;
 /// The space between file tiles, across and down.
 const TILE_GAP: f32 = 12.;
-/// How tall an image is shown at most; taller ones are scaled to fit.
-const IMAGE_MAX_HEIGHT: f32 = 420.;
 /// The height of an image's caption line under its picture.
 const CAPTION_LINE: f32 = 26.;
 /// What the red card of a file whose bytes are not here says.
@@ -240,7 +235,6 @@ impl Outliner {
     ) -> Option<AnyElement> {
         let block = holder.block();
         let shown: Vec<&InlineFile> = files.iter().filter(|held| self.file_problem(Some(&held.file), cx).is_none()).collect();
-        let align = self.figure_align(block);
         let tiles: Vec<Tile> = shown
             .iter()
             .enumerate()
@@ -256,7 +250,7 @@ impl Outliner {
         (!tiles.is_empty() || !recordings.is_empty()).then(|| {
             v_stack()
                 .w_full()
-                .when(!tiles.is_empty(), |figures| figures.child(self.file_masonry(host, block, tiles, align, cx)))
+                .when(!tiles.is_empty(), |figures| figures.child(self.file_masonry(host, block, tiles, cx)))
                 .children(recordings)
                 .into_any_element()
         })
@@ -472,19 +466,11 @@ impl Outliner {
         self.recording_problem(file, path, cx)
     }
 
-    /// The tiles as a masonry led by `block`, placed at `align`, with space above and below it.
-    fn file_masonry(&self, host: Option<NodeId>, block: NodeId, tiles: Vec<Tile>, align: Align, cx: &App) -> Div {
+    /// The tiles as a masonry led by `block`, with space above and below it.
+    fn file_masonry(&self, host: Option<NodeId>, block: NodeId, tiles: Vec<Tile>, cx: &App) -> Div {
         let scale = zoom(cx);
         div().w_full().pt_2().pb_3().child(
-            Masonry::new(
-                ("files", key(block)),
-                self.attachments.width(host, block),
-                TILE_MIN_WIDTH * scale,
-                TILE_MAX_WIDTH * scale,
-                TILE_GAP * scale,
-            )
-            .align(align)
-            .tiles(tiles),
+            Masonry::new(("files", key(block)), self.attachments.width(host, block), TILE_MIN_WIDTH * scale, TILE_GAP * scale).tiles(tiles),
         )
     }
 
@@ -503,7 +489,6 @@ impl Outliner {
         let annotated = inked.is_some();
         let copied = file.clone();
         let menu = self.file_menu(holder, held, cx);
-        let editable = !self.reader;
         // What Is Shown, in Parts of the Image's Size: the Image, and the Space Around It Where Notes Are.
         let shown = inked.as_ref().map_or((0., 0., 1., 1.), |inked| {
             let (width, height) = (inked.drawing.width, inked.drawing.height);
@@ -511,16 +496,13 @@ impl Outliner {
             (left / width, top / height, right / width, bottom / height)
         });
         let (across, down) = (shown.2 - shown.0, shown.3 - shown.1);
-        // It Fills the Column Without Growing Past Its Own Width or a Screen's Height.
+        // It Fills the Column, up to the Size Any Figure Is Enlarged To; a Tall One Is Narrowed to Fit.
+        let size = (pixels.0.max(1) as f32 * across, pixels.1.max(1) as f32 * down);
+        let widest = widest(size, scale, self.view_height);
         let fitted = move |column: f32| -> (f32, f32) {
-            let (width, height) = (pixels.0.max(1) as f32 * across, pixels.1.max(1) as f32 * down);
-            let wide = column.min(width * scale);
-            let tall = wide * height / width;
-            // A Tall Image Is Narrowed With Its Height, So It Keeps Its Shape.
-            let most = IMAGE_MAX_HEIGHT * scale;
-            if tall > most { (most * width / height, most) } else { (wide, tall) }
+            let wide = column.min(widest);
+            (wide, wide * size.1 / size.0)
         };
-        let align_tool = block.filter(|_| editable).map(|block| self.figure_align_button(block, cx));
         // Download Saves the Original File; an Annotated Image Also Exports as It Shows.
         let export = match block.filter(|_| annotated) {
             Some(block) => self.image_export_button(block, file.clone(), cx),
@@ -586,7 +568,6 @@ impl Outliner {
                         .copy("Copy Image", copy)
                         .expand("Expand", expand)
                         .export(export)
-                        .when_some(align_tool, |tools, align| tools.align(align))
                         .when_some(annotate, |tools, annotate| tools.annotate(annotate)),
                     )
                     .context_menu(move |popup, _, _| menu(popup))

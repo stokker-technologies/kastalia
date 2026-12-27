@@ -8,10 +8,8 @@
  */
 
 // Page layouts: an outline of bullets, the default, or a document of paragraphs for long-form
-// writing, set by one page property. Also where a figure block, a diagram, drawing or image, sits
-// across its column: one block property holding a Typst alignment. Without it diagrams and
-// drawings are centred and images are on the left. The page and PDF export (which wraps the figure
-// in `#align(..)`) both read it here, so they place it alike.
+// writing, set by one page property. Also how far a figure block, a diagram, drawing or image, is
+// enlarged to fill its column, on the page and in exports alike.
 
 /* === Modules === */
 
@@ -21,9 +19,7 @@
 
 // Local Imports
 use crate::edits::SetProperty;
-use crate::file_block;
 use crate::graph::{Graph, Kind, Node, NodeId, Property, PropertyKind};
-use crate::markup;
 use crate::website::PUBLIC;
 
 /* === Constants === */
@@ -51,47 +47,17 @@ pub const EXPORT_TEMPLATE: &str = "export-template";
 /// The [`EXPORT_TEMPLATE`] value for the built-in template.
 pub const BUILT_IN_TEMPLATE: &str = "built-in";
 
-/// The block property placing a figure across its column, holding the Typst alignment `left`,
-/// `center` or `right`; without it a diagram or drawing is centred and an image is on the left.
+/// The block property that placed a figure across its column in versions up to 0.1.11, `left`, `center`
+/// or `right`. Figures fill their column now, so it does nothing, and is kept out of sight.
 pub const ALIGN: &str = "align";
+
+/// How many times its own size a diagram or image is enlarged at most to fill its column, so a small
+/// picture is not blown up until it blurs.
+pub const MAX_GROWTH: f32 = 3.;
 
 /// Whether `key` is a setting the app's own controls own, rather than a free attribute.
 pub fn is_setting(key: &str) -> bool {
     matches!(key, LAYOUT | COLLAPSE | EXPORT_TEMPLATE | ALIGN | PUBLIC)
-}
-
-/* === Enums === */
-
-/// Where a figure sits across its column.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum Align {
-    Left,
-    #[default]
-    Center,
-    Right,
-}
-
-impl Align {
-    pub const ALL: [Self; 3] = [Self::Left, Self::Center, Self::Right];
-
-    /// The Typst alignment, as `#align(..)` takes it and the [`ALIGN`] property stores it.
-    pub fn typst(self) -> &'static str {
-        match self {
-            Self::Left => "left",
-            Self::Center => "center",
-            Self::Right => "right",
-        }
-    }
-
-    /// The alignment a stored value names; Typst's `start` and `end` read as left and right.
-    pub fn parse(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "left" | "start" => Some(Self::Left),
-            "center" | "centre" => Some(Self::Center),
-            "right" | "end" => Some(Self::Right),
-            _ => None,
-        }
-    }
 }
 
 /* === Implementations === */
@@ -104,29 +70,6 @@ impl Graph {
 }
 
 /* === Public Functions === */
-
-/// Where the figure block `node` sits: as its [`ALIGN`] property says, or else centred for a
-/// diagram or drawing and left for an image.
-pub fn align(node: &Node) -> Align {
-    let set = node.properties.get(ALIGN).and_then(|property| Align::parse(&property.value));
-    set.unwrap_or_else(|| {
-        let drawn = !file_block::is_file_block(&node.content) && markup::fence(&node.content).is_some();
-        if drawn { Align::Center } else { Align::Left }
-    })
-}
-
-/// The edit that places the figure `block` at `align`. The choice is stored even when it is the
-/// default, so it stays as set.
-pub fn set_align(block: NodeId, align: Align) -> SetProperty {
-    SetProperty {
-        node: block,
-        key: ALIGN.to_owned(),
-        value: Some(Property {
-            kind: PropertyKind::Text,
-            value: align.typst().to_owned(),
-        }),
-    }
-}
 
 /// Whether `node`'s blocks fold when it opens: `Some` when the page says so, `None` to follow the app.
 pub fn collapse(node: &Node) -> Option<bool> {
@@ -188,24 +131,7 @@ mod tests {
     }
 
     #[test]
-    fn diagrams_and_drawings_are_centred_and_images_left_unless_set() {
-        let mut graph = Graph::default();
-        graph.nodes.insert(NodeId(1), Node::page("Diagrams", None));
-        graph.nodes.insert(NodeId(2), Node::block(NodeId(1), "```d2\na -> b\n```"));
-        assert_eq!(align(graph.node(NodeId(2)).unwrap()), Align::Center);
-        Edit::from(set_align(NodeId(2), Align::Right)).commit_to(&mut graph).unwrap();
-        assert_eq!(align(graph.node(NodeId(2)).unwrap()), Align::Right);
-        assert_eq!(graph.node(NodeId(2)).unwrap().properties[ALIGN].value, "right");
-        Edit::from(set_align(NodeId(2), Align::Center)).commit_to(&mut graph).unwrap();
-        assert_eq!(graph.node(NodeId(2)).unwrap().properties[ALIGN].value, "center", "a choice is stored even when it is the default");
-        graph.nodes.insert(NodeId(3), Node::block(NodeId(1), "```drawing\nsize 400 120\n```"));
-        assert_eq!(align(graph.node(NodeId(3)).unwrap()), Align::Center);
-        graph.nodes.insert(NodeId(4), Node::block(NodeId(1), format!("#file(\"blob:{}\", name: \"a.png\", size: 1)", "a".repeat(64))));
-        assert_eq!(align(graph.node(NodeId(4)).unwrap()), Align::Left, "images start on the left");
-        Edit::from(set_align(NodeId(4), Align::Center)).commit_to(&mut graph).unwrap();
-        assert_eq!(align(graph.node(NodeId(4)).unwrap()), Align::Center);
-        assert_eq!(Align::parse(" Start "), Some(Align::Left));
-        assert_eq!(Align::parse("top"), None);
-        assert!(is_setting(ALIGN));
+    fn the_old_placement_of_a_figure_stays_out_of_sight() {
+        assert!(is_setting("align"), "graphs from versions up to 0.1.11 hold it");
     }
 }

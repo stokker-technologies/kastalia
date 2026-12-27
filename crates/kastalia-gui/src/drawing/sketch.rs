@@ -234,6 +234,16 @@ impl Sketch {
         self.inked = Rc::new(self.inked.followed_by(drawing));
     }
 
+    /// Makes an empty canvas `width` wide; false when it has items or is as wide already.
+    pub(super) fn widen(&mut self, width: f32) -> bool {
+        let drawing = &self.inked.drawing;
+        if !drawing.items.is_empty() || drawing.width >= width {
+            return false;
+        }
+        self.inked = Rc::new(Inked::new(Drawing { width, ..drawing.clone() }));
+        true
+    }
+
     /// Whether an item is being dragged.
     pub(super) fn is_moving(&self) -> bool {
         self.moving.as_ref().is_some_and(|moving| moving.moved)

@@ -31,6 +31,7 @@ use image::{Frame, RgbaImage};
 
 // Local Imports
 use crate::app::Outliner;
+use crate::figure::widest;
 use crate::theme::Palette;
 use kastalia_diagram::{Error, Theme};
 
@@ -55,7 +56,11 @@ pub struct Diagrams {
     theme: Theme,
     scale: Cell<f32>,
 
-    /// Bumped whenever the theme or scale changes, so answers to older requests are dropped.
+    /// The text zoom, and the most room a diagram can have, in logical pixels: they say how far a small
+    /// one is enlarged, and so how many pixels it needs to stay sharp.
+    room: Cell<(f32, (f32, f32))>,
+
+    /// Bumped whenever the theme, scale or room changes, so answers to older requests are dropped.
     generation: Cell<u64>,
     states: RefCell<HashMap<String, State>>,
     in_flight: Cell<usize>,
@@ -102,6 +107,7 @@ impl Diagrams {
             service: Arc::new(service),
             theme: theme(&Palette::light()),
             scale: Cell::new(1.),
+            room: Cell::new((1., (0., 0.))),
             generation: Cell::new(0),
             states: RefCell::default(),
             in_flight: Cell::new(0),
@@ -118,10 +124,12 @@ impl Diagrams {
         }
     }
 
-    /// Follows the window's scale.
-    pub fn set_scale(&self, scale: f32) {
-        if scale != self.scale.get() {
+    /// Follows the window's scale, the text zoom and the most room a diagram can have, its width and height
+    /// in logical pixels.
+    pub fn set_view(&self, scale: f32, zoom: f32, room: (f32, f32)) {
+        if scale != self.scale.get() || (zoom, room) != self.room.get() {
             self.scale.set(scale);
+            self.room.set((zoom, room));
             self.retire();
         }
     }
@@ -139,11 +147,12 @@ impl Diagrams {
         }
         self.states.borrow_mut().insert(source.to_owned(), State::Pending);
         self.in_flight.set(self.in_flight.get() + 1);
-        let (service, theme, scale, generation) = (self.service.clone(), self.theme.clone(), self.scale.get(), self.generation.get());
+        let (service, theme, generation) = (self.service.clone(), self.theme.clone(), self.generation.get());
+        let (scale, (zoom, room)) = (self.scale.get(), self.room.get());
         let source = source.to_owned();
         let drawing = cx.background_spawn({
             let source = source.clone();
-            async move { draw(&service, &source, &theme, scale) }
+            async move { draw(&service, &source, &theme, |size| scale * growth(size, zoom, room)) }
         });
         cx.spawn(async move |this, cx| {
             let state = drawing.await;
@@ -258,9 +267,14 @@ pub fn image(raster: kastalia_diagram::Raster) -> Option<Arc<RenderImage>> {
 
 /* === Private Functions === */
 
-/// Draws one diagram into an image; runs on a background thread.
-fn draw(service: &kastalia_diagram::Diagrams, source: &str, theme: &Theme, scale: f32) -> State {
-    let drawn = service.svg(source, theme).and_then(|svg| kastalia_diagram::rasterize(&svg, scale).map(|raster| (svg, raster)));
+/// How much larger than its own size a diagram of `size` can show in `room`; it is never drawn smaller.
+fn growth(size: (f32, f32), zoom: f32, room: (f32, f32)) -> f32 {
+    (widest(size, zoom, room.1).min(room.0) / size.0.max(1.)).max(1.)
+}
+
+/// Draws one diagram into an image at the `scale` its size gets; runs on a background thread.
+fn draw(service: &kastalia_diagram::Diagrams, source: &str, theme: &Theme, scale: impl Fn((f32, f32)) -> f32) -> State {
+    let drawn = service.svg(source, theme).and_then(|svg| kastalia_diagram::rasterize_at(&svg, scale).map(|raster| (svg, raster)));
     match drawn {
         Ok((svg, raster)) => {
             let (width, height) = (raster.width, raster.height);
@@ -296,6 +310,13 @@ fn hex(color: impl Into<Rgba>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn small_diagrams_get_the_pixels_they_are_enlarged_to() {
+        assert_eq!(growth((400., 100.), 1., (800., 1000.)), 2., "the column is the limit");
+        assert_eq!(growth((1600., 400.), 1., (800., 1000.)), 1., "one shrunk to its column keeps its pixels");
+        assert_eq!(growth((100., 20.), 1., (4000., 1000.)), kastalia_domain::layout::MAX_GROWTH);
+    }
 
     #[::core::prelude::v1::test]
     fn themes_follow_the_palette_and_fade_into_the_ground() {
