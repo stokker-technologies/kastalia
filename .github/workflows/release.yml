@@ -116,7 +116,7 @@ jobs:
       id-token: write
       attestations: write
   # PyPI Trusts This Workflow and Environment by Name, So No Token Is Stored. The Job Waits for the
-  # Variable, Because the First Upload Fails Until PyPI Knows Them (docs/sdk.md).
+  # Variable, Because the First Upload Fails Until PyPI Knows Them (docs/architecture.md).
   python:
     name: Release / Python Package
     needs: [publish]

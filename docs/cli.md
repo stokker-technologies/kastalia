@@ -6,7 +6,7 @@
 kastalia                                   # open the app
 kastalia notes                             # open the app on a graph
 kastalia serve notes                       # serve a graph to scripts and SDKs
-kastalia mcp notes                         # serve a graph to an AI agent
+kastalia mcp notes                         # serve a graph to an agent
 kastalia export notes notes.pdf            # export a graph as PDF or Markdown
 kastalia export notes site --format website # export the public pages as a website
 kastalia export team out.pdf --delete-copy # export a graph from a server, keeping no copy

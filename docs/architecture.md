@@ -12,7 +12,7 @@ Kastalia is twenty-eight crates with dependencies pointing down the list, plus t
 | `kastalia-media` | Local audio decoding, mixing, resampling and device output |
 | `kastalia-pdf` | PDF document workers, window rendering, bookmarks, positioned text, selection and search |
 | `kastalia-epub` | Reflowable EPUB books, canonical chapter text, styled blocks, resources, navigation and search |
-| `kastalia-voice` | [Speech synthesis and translation](voice.md), Google Cloud providers, the device clip cache and in-memory translations |
+| `kastalia-voice` | [Speech synthesis and translation](voice-engines.md), Google Cloud providers, the device clip cache and in-memory translations |
 | `kastalia-bibliography` | Hayagriva YAML, BibLaTeX import, source drafts, CSL citations and Typst citation selection |
 | `kastalia-typst` | Typst project paths, portable file policy, bounded overlays, fingerprints, editor launch and directory watches |
 | `kastalia-spell` | Spell checking: which words of a block are prose, Hunspell dictionaries read with spellbook (English bundled, others downloaded on request), guesses, autocorrect and the personal word list |
@@ -604,6 +604,31 @@ for the caller's principal, so they show in the app at once and only that princi
 them back. A workspace opened for writing holds `graph.db.lock`, so one process writes a graph.
 [docs/sdk.md](sdk.md) describes the service and the SDKs, [docs/mcp.md](mcp.md) the MCP server
 built on it, and [docs/plugins.md](plugins.md) the plugin design that shares its principals.
+
+It differs from dokime's in two ways. The app's own GUI loop hosts it, not a separate daemon, because the
+workspace has a single owner; `kastalia serve` is the daemon for headless use. And clients find it
+through a file beside each graph rather than a fixed port, so several graphs can be served at once.
+
+### Publishing to PyPI
+
+PyPI gets the wheels of each release once the repository variable `PYPI_PUBLISH` is `true`. Before that, add a pending
+trusted publisher on pypi.org for the project `kastalia`: owner `stokker-technologies`, repository `kastalia`,
+workflow `release.yml`, environment `pypi`.
+
+### Next Steps
+
+- Plugins calling the service through Harmos operations.
+- `kastalia-server` serving the API remotely with TLS, OIDC tokens and graph roles.
+- A full-text index for `Search`, which scans every block today (about 30 ms over 20,000 blocks).
+- A settings toggle for the app's service.
+- Grants in graph settings enforced by the service, so approvals travel with the graph.
+- Reverting all of one agent's edits since a point, and diffs in Agent Edits.
+- Several graphs per server, one tool argument choosing among the granted graphs.
+- Remote graphs through `kastalia-server` with OAuth for streamable HTTP; deployments mount the
+  same route today but pair no agents, so it refuses every request.
+- A name field for agent tokens beyond Claude Code and Another Agent, and read-only tokens from the
+  panel.
+- Prompts (daily review, summarize page) once the tools settle.
 
 ## Sharing From This Device
 

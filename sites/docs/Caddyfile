@@ -1,0 +1,37 @@
+# Kastalia — SPDX-License-Identifier: Apache-2.0
+# Serves the Built Site Under Its Base Path on Plain HTTP; the Proxy in Front Ends TLS.
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+:{$PORT:8080} {
+	root * /srv
+	encode zstd gzip
+
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+	# Astro Names These Files After Their Content; Everything Else Is Checked Again on Every Visit.
+	@hashed path */_astro/*
+	@checked not path */_astro/*
+	header @hashed Cache-Control "public, max-age=31536000, immutable"
+	header @checked Cache-Control no-cache
+
+	respond /healthz "ok" 200
+
+	@outside {
+		path /
+		not file /index.html
+	}
+	redir @outside {$DOCS_BASE} 302
+	file_server
+
+	handle_errors 404 {
+		rewrite * /404.html
+		file_server
+	}
+}

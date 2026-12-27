@@ -1,6 +1,6 @@
 # MCP Server
 
-`kastalia mcp` gives AI agents a graph through the [Model Context Protocol](https://modelcontextprotocol.io).
+`kastalia mcp` gives artificial intelligence agents a graph through the [Model Context Protocol](https://modelcontextprotocol.io).
 It is a client of the [graph service](sdk.md), like the SDKs, so it reaches the graph the app has
 open, or one `kastalia serve` serves, and never opens SQLite itself.
 
@@ -146,7 +146,7 @@ value, or to `null` to require the key), `created_after`/`created_before`/`updat
 `updated_before` (`YYYY-MM-DD` or RFC 3339), `sort` (`title`, `created_at`, `updated_at` or a
 property key) and `descending`.
 
-Tool names are snake_case, the MCP convention (decided 2026-12-13); slash commands stay kebab-case.
+Tool names are snake_case, as is usual for MCP.
 Positions are `first`, `last`, an index, or `before`/`after` a sibling id. Property values are
 JSON: strings, numbers, booleans, `{"date": "2026-12-24"}`, `{"node": "<id>"}` and, for time log
 entries, `{"clock": {"start": <ms>, "end": <ms or null>, "principal": "..."}}`. Results are
@@ -169,14 +169,3 @@ gRPC service: about 0.7 ms for `search`, 1.1 ms for `insert_block` with its SQLi
 for `get_page` on a 400-block page (in a small cloud container), against 0.3 to 0.9 ms for the same
 gRPC calls alone; the rest is JSON. Tool handlers make one service call each, except that a page
 named by title is looked up first, and `get_journal` and `append_blocks` first find the day.
-
-## Next Steps
-
-- Grants in graph settings enforced by the service, so approvals travel with the graph.
-- Reverting all of one agent's edits since a point, and diffs in Agent Edits.
-- Several graphs per server, one tool argument choosing among the granted graphs.
-- Remote graphs through `kastalia-server` with OAuth for streamable HTTP; deployments mount the
-  same route today but pair no agents, so it refuses every request.
-- A name field for agent tokens beyond Claude Code and Another Agent, and read-only tokens from the
-  panel.
-- Prompts (daily review, summarize page) once the tools settle.
