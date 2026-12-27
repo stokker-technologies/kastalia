@@ -5220,16 +5220,45 @@ pub(crate) mod tests {
 
         // The Label, Out of Sight Until Hovered, Still Opens the Call to Edit.
         act(window, cx, |window, cx| {
-            let row = ("block", key(layout));
-            let bounds = window.find(row).bounds();
-            let bullet = window.within(row).find("bullet").bounds();
-            window.click_at(row, gpui_kit::point(bullet.right() - bounds.left() + px(24.), bullet.center().y - bounds.top()), cx);
+            let (row, column) = (window.find(("block", key(layout))).bounds(), window.find(("block", key(cell))).bounds());
+            assert!(column.top() - row.top() < px(16.), "the columns start on the layout's own line");
+            // Near Its Start, as Its End Is the Button That Adds a Column.
+            window.click_at(("layout-head", key(layout)), gpui_kit::point(px(8.), px(8.)), cx);
         });
         outliner.read_with(cx, |this, _| assert_eq!(this.editing, Some(layout)));
 
         // The Column's Bullet Still Zooms Into Its Block.
         act(window, cx, |window, cx| window.within(("block", key(cell))).click("bullet", cx));
         outliner.read_with(cx, |this, _| assert!(matches!(this.route, Route::Block(block) if block == cell)));
+    }
+
+    #[gpui_kit::test]
+    fn the_label_of_a_layout_in_a_column_is_clear_of_the_outer_layouts(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let (page, blocks) = outline_page(&outliner, "Nested", &["#columns(2)"], "#columns(2)", cx);
+        let outer = blocks[0];
+        let inner = outliner.update(cx, |this, _| {
+            let inner = this.workspace.read(|graph| graph.node(outer).unwrap().children[0]);
+            let block = this.workspace.allocate();
+            let order = this.workspace.read(|graph| graph.order_at(inner, 0, None));
+            this.workspace
+                .apply(InsertBlock {
+                    block,
+                    parent: inner,
+                    order,
+                    content: "inside".into(),
+                })
+                .unwrap();
+            inner
+        });
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.open(page, window, cx)));
+
+        act(window, cx, |window, cx| {
+            let (outer, inner) = (("layout-head", key(outer)), ("layout-head", key(inner)));
+            assert!(window.find(inner).bounds().top() > window.find(outer).bounds().bottom(), "the labels do not overlap");
+            window.click_at(inner, gpui_kit::point(px(8.), px(8.)), cx);
+        });
+        outliner.read_with(cx, |this, _| assert_eq!(this.editing, Some(inner)));
     }
 
     #[gpui_kit::test]

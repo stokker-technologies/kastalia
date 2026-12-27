@@ -708,7 +708,8 @@ impl Outliner {
             }
             Some(Err(AtRest::Fenced(fenced))) => self.render_fenced(id, fenced, cx),
             Some(Err(AtRest::Embed(embed))) => self.render_embed(id, embed, hosts, cx),
-            Some(Err(AtRest::Layout((kind, tracks)))) => self.render_layout_head(id, kind, tracks, !row.inside.is_empty(), cx),
+            Some(Err(AtRest::Layout(layout))) if !row.inside.is_empty() => self.render_columns(row, layout, hosts, cx),
+            Some(Err(AtRest::Layout((kind, tracks)))) => self.render_layout_label(id, kind, tracks, false, cx),
             None => {
                 // The Slash Palette and the Link List Open Under the Editor, Painted Above the Blocks That Follow.
                 let top = line_px(cx) + px(6.);
@@ -727,7 +728,14 @@ impl Outliner {
                         editor.child(deferred(div().absolute().top(top).left_0().child(list)).with_priority(1))
                     })
                     .into_any_element();
-                self.render_diagram_editor(editor, cx)
+                let editor = self.render_diagram_editor(editor, cx);
+                // The Columns of a Layout Stay in Sight Under Its Call While the Call Is Edited.
+                match self.layout_of(id).filter(|_| !row.inside.is_empty()) {
+                    Some(layout) => {
+                        v_stack().w_full().gap_1().child(editor).child(self.render_columns(row, layout, hosts, cx)).into_any_element()
+                    }
+                    None => editor,
+                }
             }
         };
         // A Task Shows Its Status Marker Before the Text, Its Chips at the Right End of Its First Line, Its

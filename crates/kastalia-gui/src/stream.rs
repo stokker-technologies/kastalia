@@ -267,7 +267,7 @@ impl Outliner {
             Item::Day(page, first) => self.render_day(page, first, cx).into_any_element(),
             Item::Trail(block) => self.render_zoom_trail(block, cx).into_any_element(),
             Item::Prompt(page) => block_tree().child(self.render_prompt(page, cx)).into_any_element(),
-            Item::Row(root, row) => block_tree().id(("outline", key(root))).child(self.render_row(&row, &[], cx)).into_any_element(),
+            Item::Row(root, row) => block_tree().id(("outline", key(root))).child(self.render_block_in(&row, &[], cx)).into_any_element(),
             Item::Children(page) => self.render_child_pages(page, cx).into_any_element(),
             Item::Listing(page, listing, first) => div()
                 .map(|title| if first { title.pt_12() } else { title.pt_6() })
