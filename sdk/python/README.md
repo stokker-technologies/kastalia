@@ -36,8 +36,8 @@ with kastalia.connect() as graph:
 
 A graph the app has open is reached through the app. For any other, `connect` starts `kastalia serve`
 and stops it when you close the graph or the script ends; the app cannot open that graph meanwhile.
-`start=False` never starts one. The `kastalia` command is the one on your `PATH` or the installed app's;
-`KASTALIA_PROGRAM` names another.
+`start=False` never starts one. The `kastalia` command is the one inside this package when it has one, then
+the one on your `PATH` or the installed app's; `KASTALIA_PROGRAM` names another.
 
 `principal="agent:notes"` names your script in the graph's history. Each principal has its own undo:
 `graph.undo()` never takes back what you or another script did.
