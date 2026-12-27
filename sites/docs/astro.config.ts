@@ -23,7 +23,7 @@ import { defineConfig } from "astro/config";
 
 // Local Imports
 import { remarkGuides } from "./src/guides";
-import { type Page, SECTIONS } from "./src/pages";
+import { type Page, SECTIONS, type Section } from "./src/pages";
 
 /* === Constants === */
 
@@ -33,7 +33,16 @@ const root = fileURLToPath(new URL("../..", import.meta.url));
 const base = process.env.DOCS_BASE ?? "/";
 const source = `${REPOSITORY}/blob/${process.env.DOCS_REVISION ?? "dev"}/`;
 
-const link = ({ slug, label }: Page) => ({ slug, label });
+/* === Private Functions === */
+
+type Item = { slug: string; label: string } | { label: string; items: Item[] };
+
+function item(entry: Page | Section): Item {
+  if ("slug" in entry) {
+    return { slug: entry.slug, label: entry.label };
+  }
+  return Array.isArray(entry.pages) ? { label: entry.label, items: entry.pages.map(item) } : item(entry.pages);
+}
 
 /* === Configuration === */
 
@@ -53,9 +62,39 @@ export default defineConfig({
       },
       customCss: ["./src/theme.css"],
       // Code Takes Its Colours From the Theme File.
-      expressiveCode: { themes: ["github-dark-default", "github-light-default"], useStarlightUiThemeColors: true },
-      social: [{ icon: "github", label: "GitHub", href: REPOSITORY }],
-      sidebar: SECTIONS.map(({ label, pages }) => (Array.isArray(pages) ? { label, items: pages.map(link) } : link(pages))),
+      expressiveCode: {
+        customizeTheme(theme) {
+          theme.fg = "var(--foreground)";
+          theme.colors["editor.foreground"] = "var(--foreground)";
+          theme.settings = [
+            { scope: ["comment", "punctuation.definition.comment"], settings: { foreground: "var(--muted-foreground)" } },
+            { scope: ["keyword", "storage", "constant.language"], settings: { foreground: "var(--link)" } },
+            { scope: ["string", "entity.name", "support", "constant.numeric"], settings: { foreground: "var(--foreground)" } },
+          ];
+          return theme;
+        },
+        styleOverrides: {
+          borderRadius: "var(--brand-radius)",
+          borderColor: "var(--border)",
+          codeBackground: "var(--muted)",
+          codeForeground: "var(--foreground)",
+          codeSelectionBackground: "var(--input)",
+          frames: {
+            editorBackground: "var(--muted)",
+            terminalBackground: "var(--muted)",
+            editorActiveTabBackground: "var(--muted)",
+            editorActiveTabForeground: "var(--foreground)",
+            editorTabBarBackground: "var(--background)",
+            terminalTitlebarBackground: "var(--background)",
+            terminalTitlebarForeground: "var(--foreground)",
+            inlineButtonForeground: "var(--foreground)",
+            inlineButtonBorder: "var(--input)",
+            frameBoxShadowCssValue: "none",
+          },
+        },
+      },
+      social: [{ icon: "github", label: "Source", href: REPOSITORY }],
+      sidebar: SECTIONS.map(item),
     }),
   ],
 });

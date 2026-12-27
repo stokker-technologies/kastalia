@@ -13,7 +13,7 @@ and print the result like a book.
   [Typst projects](typst.md)
 - **PDF export**, archival PDF/A included, with your own templates. [PDF export templates](pdf-templates.md)
 - **Voice**: dictate, transcribe and translate on your device. [Speech and translation](voice.md)
-- **Artificial intelligence agents** work in your open graph, ask before their first edit and can be
+- **AI agents** work in your open graph, ask before their first edit and can be
   undone on their own. [Agents](mcp.md)
 - **Scripts** in Python or Rust, and a command line. [Python](../sdk/python/README.md) ·
   [Command line](cli.md)

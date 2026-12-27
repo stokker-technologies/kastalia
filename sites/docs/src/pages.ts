@@ -28,8 +28,8 @@ export interface Page {
 
 export interface Section {
   label: string;
-  /** One Page Stands in the Sidebar by Itself; a List Becomes a Group. */
-  pages: Page | Page[];
+  /** One Page Stands in the Sidebar by Itself; a List Becomes a Group, Which Can Hold Groups. */
+  pages: Page | (Page | Section)[];
 }
 
 /* === Constants === */
@@ -49,8 +49,13 @@ export const SECTIONS: Section[] = [
       { file: "docs/onboarding.md", slug: "onboarding", label: "Accounts and Security" },
       { file: "docs/server.md", slug: "server", label: "Running a Server" },
       { file: "docs/mcp.md", slug: "mcp", label: "Agents (MCP)" },
-      { file: "sdk/python/README.md", slug: "python", label: "Python SDK" },
-      { file: "docs/sdk.md", slug: "sdk", label: "Graph Service and SDKs" },
+      {
+        label: "SDKs",
+        pages: [
+          { file: "sdk/python/README.md", slug: "python", label: "Python" },
+          { file: "docs/sdk.md", slug: "sdk", label: "Graph Service" },
+        ],
+      },
     ],
   },
   {
@@ -65,4 +70,10 @@ export const SECTIONS: Section[] = [
   { label: "Changelog", pages: { file: "CHANGELOG.md", slug: "changelog", label: "Changelog" } },
 ];
 
-export const PAGES: Page[] = SECTIONS.flatMap((section) => section.pages);
+export const PAGES: Page[] = SECTIONS.flatMap(pagesOf);
+
+/* === Private Functions === */
+
+function pagesOf(entry: Page | Section): Page[] {
+  return "slug" in entry ? [entry] : [entry.pages].flat().flatMap(pagesOf);
+}
