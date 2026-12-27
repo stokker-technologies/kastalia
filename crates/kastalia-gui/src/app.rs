@@ -5211,6 +5211,28 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_quiet_bullet_and_label_of_a_layout_still_take_clicks(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let (page, blocks) = outline_page(&outliner, "Side by Side", &["#columns(2)"], "left", cx);
+        let layout = blocks[0];
+        let cell = outliner.read_with(cx, |this, _| this.workspace.read(|graph| graph.node(layout).unwrap().children[0]));
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.open(page, window, cx)));
+
+        // The Label, Out of Sight Until Hovered, Still Opens the Call to Edit.
+        act(window, cx, |window, cx| {
+            let row = ("block", key(layout));
+            let bounds = window.find(row).bounds();
+            let bullet = window.within(row).find("bullet").bounds();
+            window.click_at(row, gpui_kit::point(bullet.right() - bounds.left() + px(24.), bullet.center().y - bounds.top()), cx);
+        });
+        outliner.read_with(cx, |this, _| assert_eq!(this.editing, Some(layout)));
+
+        // The Column's Bullet Still Zooms Into Its Block.
+        act(window, cx, |window, cx| window.within(("block", key(cell))).click("bullet", cx));
+        outliner.read_with(cx, |this, _| assert!(matches!(this.route, Route::Block(block) if block == cell)));
+    }
+
+    #[gpui_kit::test]
     fn a_pasted_image_goes_in_at_the_caret_and_is_described_in_place(cx: &mut TestAppContext) {
         let (window, outliner) = open(cx);
         let (page, blocks) = outline_page(&outliner, "Pictures", &["above", "left right"], "", cx);

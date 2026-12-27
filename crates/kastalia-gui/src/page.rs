@@ -43,7 +43,7 @@ use crate::components::{
 use crate::derived::Groups;
 use crate::dragdrop::{DraggedBlocks, drop_line};
 use crate::fenced::Fenced;
-use crate::files::Holder;
+use crate::files::{Holder, Row};
 use crate::math::Shown;
 use crate::page_list::tag_pill;
 use crate::page_menu::plural;
@@ -594,12 +594,19 @@ impl Outliner {
 
     /// One block: its text, or the editor while it is being edited, in the block chrome.
     pub(crate) fn render_block(&self, id: NodeId, depth: usize, cx: &mut Context<Self>) -> AnyElement {
-        self.render_block_in(id, depth, &[], cx)
+        let row = Row {
+            block: id,
+            depth,
+            inside: Vec::new(),
+            cell: false,
+        };
+        self.render_block_in(&row, &[], cx)
     }
 
-    /// One block shown inside `hosts`: the embeds and reference lists it is drawn in, outermost
+    /// The block of `row` shown inside `hosts`: the embeds and reference lists it is drawn in, outermost
     /// first. A block shown in two places edits only where it was clicked.
-    pub(crate) fn render_block_in(&self, id: NodeId, depth: usize, hosts: &[NodeId], cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_block_in(&self, row: &Row, hosts: &[NodeId], cx: &mut Context<Self>) -> AnyElement {
+        let (id, depth) = (row.block, row.depth);
         let outliner = cx.entity().downgrade();
         let host = hosts.last().copied();
         let editing = self.editing == Some(id) && self.edit_host == host;
@@ -638,7 +645,7 @@ impl Outliner {
             });
             // An Empty Leaf Among Siblings Is a Spacer: Only Its Row Is Stored, and It Is Drawn as a Gap.
             // An Only Child Stays Visible, So an Empty Page Still Shows Where to Write.
-            // A Column or Cell of a Layout Is Never a Spacer: an Empty One Still Shows Where to Write.
+            // A Column or Cell of a Layout Is Never a Spacer: Its Box Shows It, Empty or Not.
             let parent_node = node.parent.and_then(|parent| graph.node(parent));
             let siblings = parent_node.map_or(0, |parent| parent.children.len());
             let cell = parent_node.is_some_and(|parent| markup::layout(&parent.content).is_some());
@@ -701,7 +708,7 @@ impl Outliner {
             }
             Some(Err(AtRest::Fenced(fenced))) => self.render_fenced(id, fenced, cx),
             Some(Err(AtRest::Embed(embed))) => self.render_embed(id, embed, hosts, cx),
-            Some(Err(AtRest::Layout((kind, tracks)))) => self.render_layout_head(id, kind, tracks, cx),
+            Some(Err(AtRest::Layout((kind, tracks)))) => self.render_layout_head(id, kind, tracks, !row.inside.is_empty(), cx),
             None => {
                 // The Slash Palette and the Link List Open Under the Editor, Painted Above the Blocks That Follow.
                 let top = line_px(cx) + px(6.);
@@ -855,6 +862,7 @@ impl Outliner {
             .child(
                 BlockRow::new(("block", key(id)), depth, body.into_any_element())
                     .spacer(spacer && !editing)
+                    .cell(row.cell)
                     .document(document)
                     .number(number)
                     .line_scale(scale)

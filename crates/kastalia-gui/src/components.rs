@@ -39,6 +39,9 @@ const ARROW: f32 = 16.;
 const BULLET: f32 = 18.;
 pub const TEXT_GAP: f32 = 4.;
 
+/// The hover group of a column or cell of a layout, which shows the bullet of the block it holds.
+pub const CELL_GROUP: &str = "cell";
+
 /// Where a block's text starts, past its arrow and bullet.
 pub const TEXT_OFFSET: f32 = ARROW + BULLET + TEXT_GAP;
 
@@ -258,6 +261,7 @@ pub struct BlockRow {
     number: Option<usize>,
     line_scale: f32,
     document: bool,
+    cell: bool,
 }
 
 /* === Enums === */
@@ -863,6 +867,7 @@ impl BlockRow {
             number: None,
             line_scale: 1.,
             document: false,
+            cell: false,
         }
     }
 
@@ -871,6 +876,14 @@ impl BlockRow {
     /// block's bullet stay, since they carry meaning.
     pub fn document(mut self, document: bool) -> Self {
         self.document = document;
+        self
+    }
+
+    /// Marks the block a layout's column or cell holds: the box already sets it apart, so its bullet
+    /// shows only while the pointer is in the cell. As in a document, a number and a collapsed
+    /// block's bullet stay.
+    pub fn cell(mut self, cell: bool) -> Self {
+        self.cell = cell;
         self
     }
 
@@ -915,7 +928,8 @@ impl RenderOnce for BlockRow {
         let collapsed = parent && self.collapsed;
         let toggle = self.on_toggle;
         let guides = if self.document { Vec::new() } else { indent_guides(self.depth, &palette) };
-        let hidden = self.spacer || (self.document && self.number.is_none() && !collapsed);
+        let hidden = self.spacer || ((self.document || self.cell) && self.number.is_none() && !collapsed);
+        let group = if self.cell { CELL_GROUP } else { "block" };
         let arrow =
             div().id("arrow").w(px(ARROW)).h(line_px(cx) * self.line_scale).flex().items_center().justify_center().flex_shrink_0().when(
                 parent,
@@ -938,7 +952,7 @@ impl RenderOnce for BlockRow {
                     .items_center()
                     .justify_center()
                     .when(collapsed, |halo| halo.bg(palette.plate))
-                    .when(hidden, |halo| halo.opacity(0.).group_hover("block", |style| style.opacity(1.)))
+                    .when(hidden, |halo| halo.opacity(0.).group_hover(group, |style| style.opacity(1.)))
                     .when(self.number.is_none(), |halo| {
                         halo.child(div().size(px(6.)).rounded_full().bg(if collapsed { palette.ink } else { palette.faint }))
                     })

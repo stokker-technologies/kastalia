@@ -9,6 +9,8 @@
 
 // Column and grid layouts: a block written as `#columns(2)` or `#grid(columns: 3)` lays its child
 // blocks out side by side, one column or cell each, every one an ordinary block edited in place.
+// The layout block's bullet is the one that stays in sight: its label shows while the pointer is on
+// its row, and a column's own bullet while the pointer is in the column.
 // Columns wrap under each other once the page is too narrow for them, at any text size.
 
 /* === Modules === */
@@ -25,7 +27,8 @@ use gpui_kit::*;
 
 // Local Imports
 use crate::app::{Caret, Outliner, key};
-use crate::components::{INDENT, h_stack, icon, indent_guides, v_stack};
+use crate::components::{CELL_GROUP, INDENT, h_stack, icon, indent_guides, v_stack};
+use crate::files::Row;
 use crate::theme::{line_px, ui};
 use kastalia_domain::NodeId;
 use kastalia_domain::edits::{ImportedBlock, PasteBlocks};
@@ -54,16 +57,15 @@ impl Outliner {
         })
     }
 
-    /// A layout block `depth` levels deep and the rows under it, `rows` being its subtree as the
-    /// outline lists it: the block's own row, then its children side by side, each with its own
-    /// subtree nested inside it.
+    /// The layout block of `row` and the blocks inside it: the block's own row, then its children
+    /// side by side, each with its own subtree nested inside it.
     pub(crate) fn render_layout(
-        &self, id: NodeId, depth: usize, (kind, tracks): (LayoutKind, usize), rows: &[(NodeId, usize)], hosts: &[NodeId],
-        cx: &mut Context<Self>,
+        &self, row: &Row, (kind, tracks): (LayoutKind, usize), hosts: &[NodeId], cx: &mut Context<Self>,
     ) -> AnyElement {
+        let (id, depth) = (row.block, row.depth);
         let palette = self.palette;
         let mut cells: Vec<Vec<(NodeId, usize)>> = Vec::new();
-        for &(child, level) in rows {
+        for &(child, level) in &row.inside {
             if level == depth + 1 || cells.is_empty() {
                 cells.push(Vec::new());
             }
@@ -76,14 +78,19 @@ impl Outliner {
             LayoutKind::Grid => CELL_MIN,
         };
         let share = relative(1. / tracks as f32);
-        let head = self.render_block_in(id, depth, hosts, cx);
+        let head = self.render_block_in(row, hosts, cx);
         let cells: Vec<_> = cells
             .into_iter()
             .map(|cell| {
                 let lead = cell[0].0;
+                let mut rows = self.rows(&cell);
+                if let Some(first) = rows.first_mut() {
+                    first.cell = true;
+                }
                 // The Gutter Is Padding Inside Each Share, So the Shares Add Up to the Full Width.
                 div()
                     .id(("cell", key(lead)))
+                    .group(CELL_GROUP)
                     .flex_basis(share)
                     .min_w(ui(min))
                     .when(kind == LayoutKind::Columns, |cell| cell.flex_grow(1.))
@@ -97,7 +104,7 @@ impl Outliner {
                             .rounded_md()
                             .border_1()
                             .border_color(palette.rule.opacity(0.7))
-                            .children(self.render_rows(cell, hosts, cx)),
+                            .children(rows.iter().map(|row| self.render_row(row, hosts, cx))),
                     )
             })
             .collect();
@@ -117,8 +124,11 @@ impl Outliner {
     }
 
     /// What a layout block shows at rest: what it lays out and how, and a button adding a column
-    /// or cell. A press elsewhere edits the call.
-    pub(crate) fn render_layout_head(&self, id: NodeId, kind: LayoutKind, tracks: usize, cx: &mut Context<Self>) -> AnyElement {
+    /// or cell. A press elsewhere edits the call. While its columns are `drawn` they say as much, so
+    /// it shows only on hover.
+    pub(crate) fn render_layout_head(
+        &self, id: NodeId, kind: LayoutKind, tracks: usize, drawn: bool, cx: &mut Context<Self>,
+    ) -> AnyElement {
         let palette = self.palette;
         let (glyph, what, add) = match kind {
             LayoutKind::Columns => ("columns-2", format!("{tracks} Columns"), "Add Column"),
@@ -132,6 +142,7 @@ impl Outliner {
             .text_size(ui(12.))
             .text_color(palette.faint)
             .cursor_text()
+            .when(drawn, |head| head.opacity(0.).group_hover("block", |head| head.opacity(1.)))
             .child(icon(glyph, palette.faint, 13.))
             .child(what)
             .child(

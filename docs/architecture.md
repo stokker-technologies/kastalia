@@ -513,6 +513,15 @@ next paragraph. View > Document Layout, the page menu and the command palette sw
 undoable edit, and Markdown export writes such a page as paragraphs separated by blank lines with
 the flag in its front matter, so it comes back as a document when imported.
 
+### Columns and Grids
+
+A block written as `#columns(2)` or `#grid(columns: 3)` lays its children out side by side, each in a
+box of its own (`layouts`). The layout is one block of the outline, so its bullet is the one always
+shown. Its label ("2 Columns") shows while the pointer is on its row, and the bullet of the block in
+a column while the pointer is in that column; both work as usual, for dragging, zooming and the block
+menu. Blocks nested deeper keep their bullets, and so do numbered and collapsed ones. A layout that is
+collapsed or has no columns yet keeps its label.
+
 ## Edits and History
 
 The workspace checks each edit and lowers it to field operations. Storage reserves their
