@@ -1,5 +1,7 @@
-/* Kastalia — SPDX-License-Identifier: Apache-2.0 */
-/* The Site's Whole Look: Fonts, Colours and Starlight Adjustments, the Same Tokens as Harmos's Documentation. */
+/* Stokker Technologies. SPDX-License-Identifier: Apache-2.0 */
+/* The look of the documentation sites of Harmos, Dokime and Kastalia: the
+   website's "Centre Stage" on Astro Starlight. Every site keeps the same file and
+   its own three fonts beside it, in assets/fonts. Change it for all of them. */
 
 @font-face {
   font-family: "Roboto";
@@ -49,25 +51,26 @@ html {
 }
 
 :root {
-  --brand-radius: 0.125rem;
-  --color-ring: var(--focus-ring, light-dark(#001b4a, #93c5fd));
+  --brand-radius: 0.5625rem;
+  --brand-radius-large: 0.875rem;
+  --color-ring: var(--focus-ring, var(--link));
 }
 
 :root {
   color-scheme: light;
   --background: #efecdf;
   --foreground: #161616;
-  --card: #efecdf;
+  --card: #f8f6ed;
   --card-foreground: #161616;
-  --popover: #efecdf;
+  --popover: #f8f6ed;
   --popover-foreground: #161616;
   --link: #8f4128;
   --primary: #161616;
   --primary-foreground: #efecdf;
   --secondary: #d9d4be;
   --secondary-foreground: #161616;
-  --muted: #d9d4be;
-  --muted-foreground: color-mix(in srgb, #161616 70%, #efecdf);
+  --muted: #f8f6ed;
+  --muted-foreground: #56534a;
   --accent: #d9d4be;
   --accent-foreground: #161616;
   --destructive: #a6463f;
@@ -77,26 +80,26 @@ html {
   --warning-foreground: #ffffff;
   --info: #6b6557;
   --info-foreground: #ffffff;
-  --border: color-mix(in srgb, #161616 21%, transparent);
+  --border: color-mix(in srgb, #161616 14%, transparent);
   --input: color-mix(in srgb, #161616 30%, transparent);
-  --ring: #8b6a32;
+  --ring: #8f4128;
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
   --background: #111111;
   --foreground: #ddd9c8;
-  --card: #111111;
+  --card: #1c1b19;
   --card-foreground: #ddd9c8;
-  --popover: #111111;
+  --popover: #1c1b19;
   --popover-foreground: #ddd9c8;
   --link: #c9714f;
   --primary: #ddd9c8;
   --primary-foreground: #111111;
   --secondary: #1a1a1a;
   --secondary-foreground: #ddd9c8;
-  --muted: #1a1a1a;
-  --muted-foreground: color-mix(in srgb, #ddd9c8 70%, #111111);
+  --muted: #1c1b19;
+  --muted-foreground: #a8a496;
   --accent: #1a1a1a;
   --accent-foreground: #ddd9c8;
   --destructive: #dc7770;
@@ -106,9 +109,9 @@ html {
   --warning-foreground: #1b1915;
   --info: #b7ae9a;
   --info-foreground: #1b1915;
-  --border: color-mix(in srgb, #ddd9c8 21%, transparent);
+  --border: color-mix(in srgb, #ddd9c8 16%, transparent);
   --input: color-mix(in srgb, #ddd9c8 30%, transparent);
-  --ring: #d0aa63;
+  --ring: #c9714f;
 }
 
 /* Starlight's Neutral Scale Runs From Ink to Ground in Both Modes. */
@@ -157,20 +160,21 @@ html {
   --sl-color-red-high: var(--destructive);
   --sl-color-red-low: var(--muted);
   --sl-shadow-sm: none;
-  --sl-shadow-md: none;
-  --sl-shadow-lg: none;
+  --sl-shadow-md: 0 0 0 1px var(--border);
+  --sl-shadow-lg: 0 0 0 1px var(--border), 0 40px 80px -36px rgb(59 47 28 / 0.4);
   --sl-text-xl: var(--brand-text-xl);
   --sl-text-2xl: var(--brand-text-2xl);
   --sl-text-3xl: var(--brand-text-3xl);
   --sl-text-4xl: var(--brand-text-4xl);
   --sl-text-5xl: var(--brand-text-5xl);
   --sl-text-6xl: var(--brand-text-6xl);
-  --sl-text-h1: clamp(var(--brand-text-2xl), 4vw, var(--brand-text-3xl));
+  --sl-text-h1: clamp(2.2rem, 3.8vw, 3.4rem);
   --sl-text-h2: var(--brand-text-2xl);
   --sl-text-h3: var(--brand-text-xl);
   --sl-text-h4: var(--sl-text-lg);
-  --sl-line-height: 1.65;
-  --sl-content-width: 56rem;
+  --sl-text-body: 1.0625rem;
+  --sl-line-height: 1.6;
+  --sl-content-width: 50rem;
   --sl-sidebar-width: 18rem;
 }
 
@@ -180,9 +184,16 @@ html {
 }
 
 h1,
-.site-title {
+.site-title,
+.sl-markdown-content :is(h2, h3, h4):not(:where(.not-content *)) {
   font-family: var(--brand-font-heading);
-  font-weight: 600;
+  font-weight: 640;
+  letter-spacing: -0.015em;
+  text-wrap: balance;
+}
+
+h1 {
+  letter-spacing: -0.022em;
 }
 
 .site-title {
@@ -207,16 +218,18 @@ starlight-toc a:hover {
 }
 
 .sidebar-content a[aria-current="page"] {
-  color: var(--primary-foreground);
-  background: var(--primary);
+  color: var(--foreground);
+  background: var(--muted);
+  box-shadow: 0 0 0 1px var(--border);
+  font-weight: 600;
 }
 
 .sidebar-content .group-label,
 starlight-toc h2,
 .starlight-aside__title {
-  font-family: var(--brand-font-mono);
-  font-size: var(--sl-text-sm);
-  font-weight: 500;
+  font-family: var(--brand-font-heading);
+  font-size: var(--sl-text-base);
+  font-weight: 600;
 }
 
 starlight-toc a[aria-current="true"] {
@@ -229,16 +242,31 @@ starlight-toc a[aria-current="true"] {
 }
 
 .sl-markdown-content h2:not(:where(.not-content *)) {
-  padding-block-end: 0.5rem;
-  border-bottom: 1px solid var(--border);
+  margin-top: 3.5rem;
 }
 
-.sl-markdown-content :is(code, pre):not(:where(.not-content *)),
+.sl-markdown-content > :is(h2, .sl-heading-wrapper):first-child {
+  margin-top: 0;
+}
+
 .pagination-links a,
 site-search :is(button[data-open-modal], dialog, kbd),
 starlight-theme-select select,
 .sl-link-button {
   border-radius: var(--brand-radius);
+}
+
+.sl-markdown-content code:not(:where(.not-content *)) {
+  border-radius: 0.375rem;
+}
+
+.sl-markdown-content :is(pre, img):not(:where(.not-content *)) {
+  border-radius: var(--brand-radius-large);
+}
+
+.pagination-links a {
+  background: var(--muted);
+  box-shadow: none;
 }
 
 .pagination-links a:hover {
@@ -267,7 +295,8 @@ starlight-theme-select select,
 
 .starlight-aside {
   --sl-color-asides-text-accent: var(--foreground);
-  border-inline-start-width: 1px;
+  border: 0;
+  border-radius: var(--brand-radius-large);
   background: var(--muted);
 }
 
@@ -278,8 +307,8 @@ starlight-theme-select select,
 .sl-badge {
   --sl-color-bg-badge: var(--muted);
   --sl-color-text-badge: var(--foreground);
-  border-radius: var(--brand-radius);
-  font-family: var(--brand-font-mono);
+  border-radius: 0.375rem;
+  font-family: var(--brand-font-sans);
 }
 
 site-search dialog::backdrop {
