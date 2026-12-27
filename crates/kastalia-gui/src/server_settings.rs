@@ -46,7 +46,7 @@ use kastalia_server::plans;
 use crate::app::Outliner;
 use crate::components::{LIST_ROW, ListRow, LongList, h_stack, v_stack};
 use crate::connect::{ServerSession, refusal};
-use crate::settings_dialog::{Row, page};
+use crate::settings_dialog::{Page, Row, page};
 use crate::theme::{Palette, mono_family, ui};
 
 /* === Constants === */
@@ -414,7 +414,7 @@ impl Outliner {
 /// The Server page: the server shown, its access, its directory and its data settings.
 pub(crate) fn settings_page(entity: &Entity<Outliner>, cx: &App) -> SettingPage {
     let this = entity.read(cx);
-    let page = page("Server");
+    let page = page(Page::Server.title());
     let Some(shown) = this.shown() else {
         let connect = {
             let outliner = entity.downgrade();

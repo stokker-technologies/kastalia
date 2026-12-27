@@ -684,7 +684,9 @@ each. What the replica only notes for itself, such as receipts, its cursor and k
 | `theme` | Palettes, the bundled Roboto fonts and reading theme files |
 | `pack` | The organization pack: finding the installed `organization/` folder, its label, organization, logos, icon, themes, fonts, radii and update policy, and the compiled-in fallback |
 | `menu` | The menu bar's commands; `Menus::add` extends a menu for later contributions such as plugins |
-| `keymap` | Binds named commands to keys from the shipped `keybindings/default.toml` and the user's `user.toml`; menus show the bound keys |
+| `keymap` | Binds named commands to keys from the shipped `keybindings/default.toml` and the user's `user.toml`, which replaces the same keystrokes however they are written; menus show the bound keys |
+| `shortcuts` | The Keyboard Shortcuts sheet: every binding in effect by context, under its command's title |
+| `palette` | The command palette over gpui-kit's `Command` list: the menu, block and plugin commands that can run now, and the pages of Settings; it gives the focus back before the command runs |
 | `share` | The Share dialog: who may open the graph, their roles, and its links |
 | `sign_in` | The first screen and Add Server: setup codes, invites, share links, the code a new device shows and the Recovery Phrase |
 | `phrase` | Showing, saving, printing and typing a Recovery Phrase |
@@ -778,6 +780,12 @@ that is set.
 `dialog::open` shows a modal over a dimmed overlay that Esc, a click outside or Close dismisses.
 File > Settings uses it for the theme, sidebar entries, the open graph and the settings folder, and
 saves each change to `settings.toml` at once.
+
+`settings.toml` may also be edited outside the app. The main outliner hands one worker the keys that
+changed, and `SettingsFile::sync` writes only those over what the file holds, so an outside edit and
+keys this version does not know are kept. The worker also looks at the file every second, and
+`adopt_settings` applies what changed there. A file with a mistake in it is left alone, with a
+notice, until it is mended; changes made meanwhile are saved then.
 
 Settings live in `settings.toml` in the config directory (`%APPDATA%\Kastalia` on
 Windows, `$XDG_CONFIG_HOME/kastalia` elsewhere, or `KASTALIA_CONFIG`). User themes are

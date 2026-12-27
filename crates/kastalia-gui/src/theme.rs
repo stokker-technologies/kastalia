@@ -503,8 +503,8 @@ pub fn install(palette: &Palette, cx: &mut App) {
         colors.muted_foreground = palette.muted;
         colors.accent = palette.plate;
         colors.accent_foreground = palette.ink;
-        // Dialogs Dim What Is Behind Them.
-        colors.overlay = gpui_kit::black().opacity(if palette.dark { 0.55 } else { 0.32 });
+        // Dialogs Dim What Is Behind Them, Enough to Stand Clear of It in Both Themes.
+        colors.overlay = if palette.dark { gpui_kit::black() } else { rgb(0x161616).into() }.opacity(0.65);
         colors.popover = palette.sidebar;
         colors.popover_foreground = palette.ink;
         colors.primary = palette.ink;

@@ -69,7 +69,7 @@ pub struct CodeBox {
     pub(crate) language: Entity<InputState>,
 
     /// Holds the box, so focus inside it, its toolbar's menus included, keeps it editing.
-    focus: FocusHandle,
+    pub(crate) focus: FocusHandle,
 }
 
 /// The fence being edited in the code box.
@@ -239,7 +239,7 @@ impl Outliner {
         let block = self.editing;
         cx.defer_in(window, move |this, window, cx| {
             let inside = this.code_box.focus.contains_focused(window, cx);
-            if inside || this.palette_state.open || this.code_box.open.is_none() || this.editing != block {
+            if inside || this.palette_state.is_some() || this.code_box.open.is_none() || this.editing != block {
                 return;
             }
             this.commit_text(window, cx);

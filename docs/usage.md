@@ -19,10 +19,10 @@
 | `Ctrl+Z` / `Ctrl+Shift+Z` or `Ctrl+Y` | Undo / redo |
 | `Alt+1` … `Alt+5` | Go to Journals, Pages, Tags, Properties or Graph View |
 | `Ctrl+Alt+B` | Show or hide the right sidebar |
-| `Ctrl+,` (`Cmd+,` on macOS) | Settings |
+| `Ctrl+,` (`Cmd+,` on macOS) | Settings; Appearance has Open Settings File, and a change saved in that file applies at once. The app keeps every value there when it saves a setting itself, but not your comments or layout |
 | `Ctrl+Q` (`Cmd+Q` on macOS) | Quit |
 | `Ctrl+K` or `Ctrl+P` | Search pages |
-| `Ctrl+Shift+P` | Command palette: every menu command with its shortcut, also in Help |
+| `Ctrl+Shift+P` | Command palette: every command that can run now, with its shortcut, and every page of Settings; `Escape` returns to where you were. Also in Help |
 | `Ctrl+F` / `Ctrl+Alt+F` | Find / find and replace in the page, also in Edit; `Ctrl+F` finds in the PDF or book you are reading; `Enter` / `Shift+Enter` or `F3` / `Shift+F3` step through matches, `Alt+C` / `Alt+W` / `Alt+R` toggle Match Case / Whole Word / Regular Expression, `Ctrl+Alt+Enter` replaces all |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Increase / decrease / reset text size, also in View and Settings |
 | `F11` (`Ctrl+Cmd+F` on macOS) | Full screen, also View > Full Screen |
@@ -31,7 +31,7 @@
 
 Keybindings are editable: the config folder's `keybindings/default.toml` lists the shipped ones, a
 mix of Logseq and VS Code conventions, and a binding in `keybindings/user.toml` replaces the same
-keys (`""` turns one off). `secondary` means Ctrl on Windows and Linux and Cmd on macOS. Restart
+keys, however they are written (`ctrl-k` replaces `secondary-k` on Windows; `""` turns one off). `secondary` means Ctrl on Windows and Linux and Cmd on macOS. Restart
 after editing; a binding that cannot be read is named in the status bar. Web addresses written in a
 block (`https://…`) are links that open in the browser.
 

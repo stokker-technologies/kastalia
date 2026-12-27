@@ -100,7 +100,7 @@ impl Outliner {
     }
 
     /// The id of the graph `name`, stored at `path`, if it can be published as it is.
-    fn publishable(&self, name: &str, path: &std::path::Path) -> Result<kastalia_engine::model::NodeId, String> {
+    pub(crate) fn publishable(&self, name: &str, path: &std::path::Path) -> Result<kastalia_engine::model::NodeId, String> {
         let found = if name.eq_ignore_ascii_case(&self.graph_name) { publishable(self.workspace.store()) } else { publishable_at(path) };
         found.map_err(|error| error.to_string())
     }

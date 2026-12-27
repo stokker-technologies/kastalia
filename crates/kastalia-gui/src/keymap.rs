@@ -21,7 +21,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 // Third Party Imports
-use gpui_kit::{App, Global, KeyBinding, KeyBindingContextPredicate};
+use gpui_kit::{App, Global, KeyBinding, KeyBindingContextPredicate, Keystroke, OperatingSystem};
 
 // Local Imports
 use crate::app::{BLOCK_INPUT, DRAWING_TEXT, OUTLINER};
@@ -42,11 +42,12 @@ type Table = BTreeMap<String, BTreeMap<String, String>>;
 
 /* === Structs === */
 
-/// One binding in effect, for the shortcuts sheet: its context table, keys and command.
+/// One binding in effect, for the shortcuts sheet and the command palette: its context table, the
+/// keystrokes pressed one after the other, and its command.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shortcut {
     pub context: String,
-    pub keys: String,
+    pub keys: Vec<Keystroke>,
     pub command: String,
 }
 
@@ -73,6 +74,7 @@ impl Global for Shortcuts {}
 /// Binds the default keybindings and, with a `folder`, writes `default.toml` there for reference and
 /// layers `user.toml` over it. Problems are kept in the [`Problems`] global.
 pub fn bind(folder: Option<&Path>, cx: &mut App) {
+    let os = cx.platform_info().os;
     let mut problems = Vec::new();
     let mut table: Table = toml::from_str(DEFAULT).expect("the shipped keybindings parse");
     if let Some(folder) = folder {
@@ -80,7 +82,7 @@ pub fn bind(folder: Option<&Path>, cx: &mut App) {
             problems.push(format!("Cannot write the keybindings folder: {error}"));
         }
         match std::fs::read_to_string(folder.join("user.toml")).map(|text| toml::from_str::<Table>(&text)) {
-            Ok(Ok(user)) => merge(&mut table, user),
+            Ok(Ok(user)) => merge(&mut table, user, os),
             Ok(Err(error)) => problems.push(format!("user.toml is not valid TOML: {error}")),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => problems.push(format!("Cannot read user.toml: {error}")),
@@ -114,7 +116,7 @@ pub fn bind(folder: Option<&Path>, cx: &mut App) {
                     bindings.push(binding);
                     shown.push(Shortcut {
                         context: context.clone(),
-                        keys: keystrokes.clone(),
+                        keys: chord(keystrokes, os).unwrap_or_default(),
                         command: command.clone(),
                     });
                 }
@@ -132,18 +134,29 @@ pub fn bind(folder: Option<&Path>, cx: &mut App) {
 
 /* === Private Functions === */
 
-/// Lays `user` over `table`: the same keys in the same context are replaced, and `""` removes them.
-fn merge(table: &mut Table, user: Table) {
+/// Lays `user` over `table`: the same keys in the same context are replaced, however either file
+/// writes them, and `""` removes them.
+fn merge(table: &mut Table, user: Table, os: OperatingSystem) {
     for (context, keys) in user {
         let target = table.entry(context).or_default();
         for (keystrokes, command) in keys {
-            if command.is_empty() {
-                target.remove(&keystrokes);
-            } else {
+            match chord(&keystrokes, os) {
+                Some(pressed) => target.retain(|known, _| chord(known, os).as_ref() != Some(&pressed)),
+                None => {
+                    target.remove(&keystrokes);
+                }
+            }
+            if !command.is_empty() {
                 target.insert(keystrokes, command);
             }
         }
     }
+}
+
+/// The keystrokes of `keys`, such as `g g`, as `os` reads them: `secondary-k` and `ctrl-k` are the same
+/// on Windows. `None` when one cannot be read.
+fn chord(keys: &str, os: OperatingSystem) -> Option<Vec<Keystroke>> {
+    keys.split_whitespace().map(|stroke| Keystroke::parse_with_os(stroke, os).ok()).collect()
 }
 
 /// The key context a table names: `Global` matches everywhere.
@@ -191,11 +204,12 @@ mod tests {
         cx.update(|cx| {
             bind(Some(dir.path()), cx);
             assert!(cx.build_action("kastalia::InsertTimestamp", None).is_ok());
+            let keys = chord("secondary-shift-t", cx.platform_info().os);
             assert!(
                 cx.global::<Shortcuts>()
                     .0
                     .iter()
-                    .any(|s| s.command == "InsertTimestamp" && s.context == "Editor" && s.keys == "secondary-shift-t")
+                    .any(|s| s.command == "InsertTimestamp" && s.context == "Editor" && Some(&s.keys) == keys.as_ref())
             );
             assert!(std::fs::read_to_string(dir.path().join("default.toml")).unwrap().contains("InsertTimestamp"));
             // A Block Command: Offered by the Command Palette, Never by the Menu Bar.
@@ -209,9 +223,22 @@ mod tests {
     fn user_bindings_replace_and_remove_defaults() {
         let mut table: Table = toml::from_str(DEFAULT).unwrap();
         let user: Table = toml::from_str("[Global]\n\"secondary-q\" = \"\"\n\"secondary-=\" = \"DecreaseTextSize\"\n").unwrap();
-        merge(&mut table, user);
+        merge(&mut table, user, OperatingSystem::Windows);
         assert!(!table["Global"].contains_key("secondary-q"), "an empty command turns a binding off");
         assert_eq!(table["Global"]["secondary-="], "DecreaseTextSize");
         assert_eq!(table["Editor"]["tab"], "IndentBlock", "other bindings stay");
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_user_binding_replaces_the_same_keys_written_another_way() {
+        for (os, modifier) in [(OperatingSystem::Windows, "ctrl"), (OperatingSystem::Linux, "ctrl"), (OperatingSystem::Mac, "cmd")] {
+            let shipped =
+                "[Global]\n'secondary-k' = 'FocusSearch'\n'secondary-k secondary-shift-p' = 'Quit'\n[Editor]\n'secondary-k' = 'InsertLink'";
+            let mut table: Table = toml::from_str(shipped).unwrap();
+            let user = format!("[Global]\n'{modifier}-k' = 'GoBack'\n'{modifier}-k shift-{modifier}-p' = ''");
+            merge(&mut table, toml::from_str(&user).unwrap(), os);
+            assert_eq!(table["Global"], [(format!("{modifier}-k"), "GoBack".to_owned())].into());
+            assert_eq!(table["Editor"]["secondary-k"], "InsertLink", "other contexts keep the keys");
+        }
     }
 }

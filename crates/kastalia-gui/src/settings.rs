@@ -9,7 +9,8 @@
 
 // View preferences that are not part of any graph: the theme choice, hidden sidebar sections, the
 // open graph and recently visited pages. They live in `settings.toml` in the config directory.
-// Graph content, favorites included, goes through edits instead.
+// Graph content, favorites included, goes through edits instead. The file may be edited by hand while
+// the app runs: the app follows it, and writes only the keys it changed itself.
 
 /* === Modules === */
 
@@ -38,11 +39,27 @@ pub const DEFAULT_CONTENT_WIDTH: u16 = 960;
 pub const CONTENT_WIDTH_RANGE: (u16, u16) = (640, 1600);
 pub const CONTENT_WIDTH_STEP: u16 = 80;
 
+/// What the app says when it cannot write `settings.toml`, and when it cannot read it any more.
+const UNSAVED: &str = "Settings could not be saved. Changes may be lost after restart.";
+const UNREADABLE: &str = "settings.toml cannot be read. Kastalia keeps its settings and saves no changes until it is mended.";
+
 /* === Macros === */
 
 /* === Type Aliases === */
 
+/// Changes to `settings.toml` by the path of each key: its new value, or none when it goes.
+pub(crate) type Changes = BTreeMap<Vec<String>, Option<toml::Value>>;
+
 /* === Structs === */
+
+/// `settings.toml` as last read or written, with the changes the app could not write yet. The app and
+/// anyone else may edit the file: only the keys the app changed are written over what is there.
+#[derive(Default)]
+pub(crate) struct SettingsFile {
+    text: Option<String>,
+    table: toml::Table,
+    unsaved: Changes,
+}
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
@@ -445,32 +462,39 @@ impl Settings {
             }
             Self::default()
         });
+        settings.settle(failed || aside.exists());
+        settings
+    }
+
+    /// Brings values read from the file into range. With `recovered`, a file that could not be read was
+    /// once kept aside, so a provider that is not named there counts as not chosen.
+    fn settle(&mut self, recovered: bool) {
         // The device-local backup also covers defaults saved by an older build
         // after a parse failure. Only an explicit choice may re-enable Google.
-        if failed || aside.exists() {
-            settings.speech.recognizer.get_or_insert_with(|| "unselected".into());
-            settings.speech.translator.get_or_insert_with(|| "unselected".into());
+        if recovered {
+            self.speech.recognizer.get_or_insert_with(|| "unselected".into());
+            self.speech.translator.get_or_insert_with(|| "unselected".into());
         }
-        if let Some(width) = settings.content_width {
-            settings.set_content_width(width);
+        if let Some(width) = self.content_width {
+            self.set_content_width(width);
         }
-        let playback = &mut settings.playback;
+        let playback = &mut self.playback;
         playback.volume = if playback.volume.is_nan() { 1. } else { playback.volume.clamp(0., 1.) };
         playback.speed = if playback.speed.is_nan() { 1. } else { playback.speed.clamp(0.5, 3.) };
         // The Built-In Themes Were Once Named Stokker Light and Stokker Dark.
-        if let Choice::Named(name) = &mut settings.theme
+        if let Choice::Named(name) = &mut self.theme
             && let Some(plain) = name.strip_prefix("Stokker ").filter(|plain| matches!(*plain, "Light" | "Dark"))
         {
             *name = plain.to_owned();
         }
-        settings
     }
 
-    /// Writes the settings through a temporary file renamed over the old one, so a crash or a full
-    /// disk mid-write leaves the previous settings whole.
-    pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        let text = toml::to_string_pretty(&crate::policy::get().personal(self, path)).map_err(std::io::Error::other)?;
-        write_atomic(path, &text)
+    /// What differs from `old`, key by key.
+    pub(crate) fn changes_since(&self, old: &Self) -> Result<Changes, toml::ser::Error> {
+        let (old, new) = (leaves(toml::Table::try_from(old)?), leaves(toml::Table::try_from(self)?));
+        let gone = old.keys().filter(|path| !new.contains_key(*path)).map(|path| (path.clone(), None));
+        let set = new.iter().filter(|(path, value)| old.get(*path) != Some(value)).map(|(path, value)| (path.clone(), Some(value.clone())));
+        Ok(gone.chain(set).collect())
     }
 
     /// Records a visit to `title` in `graph`'s recent pages.
@@ -561,6 +585,62 @@ impl Updates {
     }
 }
 
+impl SettingsFile {
+    /// Writes `changes`, and earlier ones that could not be written, over what the file holds now, and
+    /// returns the settings in it when they were not returned before. The file is replaced through a
+    /// temporary one, so a crash or a full disk mid-write leaves the previous settings whole. One with a
+    /// mistake in it is left alone until it is mended, unless [`Settings::load`] kept a copy of it aside.
+    pub(crate) fn sync(&mut self, path: &Path, changes: Changes) -> Result<Option<Settings>, String> {
+        self.unsaved.extend(changes);
+        let aside = path.with_extension("toml.broken");
+        let mut text = match std::fs::read_to_string(path) {
+            Ok(text) => Some(text),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(format!("{UNREADABLE} {error}")),
+        };
+        if self.unsaved.is_empty() && (text.is_none() || text == self.text) {
+            return Ok(None);
+        }
+        // A File That Is Gone Comes Back Whole.
+        let mut table = match text.as_deref().map(|text| toml::from_str::<Settings>(text).and_then(|_| toml::from_str(text))) {
+            None => self.table.clone(),
+            Some(Ok(table)) => table,
+            Some(Err(_)) if std::fs::read_to_string(&aside).ok() == text => {
+                if self.unsaved.is_empty() {
+                    return Ok(None);
+                }
+                toml::Table::new()
+            }
+            Some(Err(error)) => {
+                let place = error.to_string().lines().next().unwrap_or_default().to_owned();
+                return Err(format!("{UNREADABLE} {place}: {}.", error.message()));
+            }
+        };
+        if !self.unsaved.is_empty() {
+            // A Key That Became a Table, or the Other Way Round, Goes Before Its New Form Comes.
+            for path in self.unsaved.iter().filter(|(_, value)| value.is_none()).map(|(path, _)| path) {
+                remove(&mut table, path);
+            }
+            for (path, value) in &self.unsaved {
+                if let Some(value) = value {
+                    insert(&mut table, path, value.clone());
+                }
+            }
+            let written = toml::to_string_pretty(&table).map_err(|error| format!("{UNSAVED} {error}"))?;
+            path.parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| write_atomic(path, &written))
+                .map_err(|error| format!("{UNSAVED} {error}"))?;
+            self.unsaved.clear();
+            text = Some(written);
+        }
+        let mut settings: Settings = table.clone().try_into().map_err(|error| format!("{UNREADABLE} {error}"))?;
+        settings.settle(aside.exists());
+        (self.text, self.table) = (text, table);
+        Ok(Some(settings))
+    }
+}
+
 /* === Public Functions === */
 
 /// Flush a sibling file before replacing the previous version.
@@ -581,11 +661,71 @@ fn write_synced(path: &Path, text: &str) -> std::io::Result<()> {
     file.sync_all()
 }
 
+/// Every value in `table` that is not a table itself, by its path.
+fn leaves(table: toml::Table) -> BTreeMap<Vec<String>, toml::Value> {
+    let mut found = BTreeMap::new();
+    for (key, value) in table {
+        match value {
+            toml::Value::Table(inner) => found.extend(leaves(inner).into_iter().map(|(mut path, value)| {
+                path.insert(0, key.clone());
+                (path, value)
+            })),
+            value => {
+                found.insert(vec![key], value);
+            }
+        }
+    }
+    found
+}
+
+/// Sets the key at `path`, making the tables on the way.
+fn insert(table: &mut toml::Table, path: &[String], value: toml::Value) {
+    match path {
+        [] => {}
+        [key] => {
+            table.insert(key.clone(), value);
+        }
+        [key, rest @ ..] => {
+            let entry = table.entry(key.clone()).or_insert_with(|| toml::Table::new().into());
+            if !entry.is_table() {
+                *entry = toml::Table::new().into();
+            }
+            if let Some(inner) = entry.as_table_mut() {
+                insert(inner, rest, value);
+            }
+        }
+    }
+}
+
+/// Takes the key at `path` out, with the tables it leaves empty.
+fn remove(table: &mut toml::Table, path: &[String]) {
+    match path {
+        [] => {}
+        [key] => {
+            table.remove(key);
+        }
+        [key, rest @ ..] => {
+            if let Some(inner) = table.get_mut(key).and_then(toml::Value::as_table_mut) {
+                remove(inner, rest);
+                if inner.is_empty() {
+                    table.remove(key);
+                }
+            }
+        }
+    }
+}
+
 /* === Tests === */
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Saves `settings` as the app does, over what the file holds.
+    fn save(settings: &Settings, path: &Path) {
+        let changes = settings.changes_since(&Settings::load(path)).unwrap();
+        SettingsFile::default().sync(path, changes).unwrap();
+    }
 
     #[::core::prelude::v1::test]
     fn playback_is_optional_and_bounded() {
@@ -602,7 +742,7 @@ mod tests {
                 remember_positions: false
             }
         );
-        settings.save(&path).unwrap();
+        save(&settings, &path);
         assert_eq!(Settings::load(&path), settings);
         std::fs::write(&path, "[playback]\nvolume = nan\nspeed = -1").unwrap();
         assert_eq!(Settings::load(&path).playback, Playback { speed: 0.5, ..Playback::default() });
@@ -648,7 +788,7 @@ mod tests {
             theme: Choice::Named("Dark".into()),
             ..Settings::default()
         };
-        settings.save(&path).unwrap();
+        save(&settings, &path);
         assert_eq!(Settings::load(&path), settings);
         assert!(!path.with_extension(format!("{}.tmp", std::process::id())).exists());
 
@@ -657,19 +797,66 @@ mod tests {
         assert_eq!(recovered.speech.recognizer.as_deref(), Some("unselected"));
         assert_eq!(recovered.speech.translator.as_deref(), Some("unselected"));
         recovered.visit("graph", "page");
-        recovered.save(&path).unwrap();
+        save(&recovered, &path);
         assert_eq!(Settings::load(&path), recovered);
-        Settings::default().save(&path).unwrap();
+        save(&Settings::default(), &path);
         assert_eq!(Settings::load(&path).speech.recognizer.as_deref(), Some("unselected"));
         assert_eq!(Settings::load(&path).speech.translator.as_deref(), Some("unselected"));
-        recovered.speech.recognizer = Some("google".into());
-        recovered.save(&path).unwrap();
-        assert_eq!(Settings::load(&path), recovered);
         for provider in ["local", "google"] {
+            recovered.speech.recognizer = Some("google".into());
             recovered.speech.translator = Some(provider.into());
-            recovered.save(&path).unwrap();
+            save(&recovered, &path);
             assert_eq!(Settings::load(&path), recovered);
         }
         assert_eq!(std::fs::read_to_string(root.path().join("settings.toml.broken")).unwrap(), "theme = [unclosed");
+    }
+
+    #[::core::prelude::v1::test]
+    fn only_changed_keys_are_written_over_an_outside_edit() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.toml");
+        std::fs::write(&path, "theme = \"system\"\nzoom = 120\nlater = \"kept\"\n[editor]\nvim = true").unwrap();
+        let mut file = SettingsFile::default();
+        let old = file.sync(&path, Changes::new()).unwrap().expect("the first read returns the settings");
+        assert_eq!(old, Settings::load(&path));
+        assert_eq!(file.sync(&path, Changes::new()), Ok(None), "an unchanged file is not news");
+
+        // Someone Else Changes the Text Size While the App Changes the Theme and Leaves Vim Mode.
+        std::fs::write(&path, "theme = \"system\"\nzoom = 150\nlater = \"kept\"\n[editor]\nvim = true").unwrap();
+        let mut new = old.clone();
+        new.theme = Choice::Named("Dark".into());
+        new.editor.vim = false;
+        let merged = file.sync(&path, new.changes_since(&old).unwrap()).unwrap().unwrap();
+        assert_eq!(merged, Settings { zoom: Some(150), ..new.clone() });
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("later = \"kept\"") && !text.contains("editor"), "{text}");
+        assert_eq!(Settings::load(&path), merged);
+
+        // Back From a Table to a Plain Value, Into a File That Is Gone.
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(file.sync(&path, Changes::new()), Ok(None), "a missing file changes nothing");
+        let back = Settings { theme: Choice::System, ..merged.clone() };
+        assert_eq!(file.sync(&path, back.changes_since(&merged).unwrap()), Ok(Some(back.clone())));
+        assert_eq!(Settings::load(&path), back);
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_file_broken_while_the_app_runs_is_left_alone_until_it_is_mended() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.toml");
+        std::fs::write(&path, "zoom = 120").unwrap();
+        let mut file = SettingsFile::default();
+        let old = file.sync(&path, Changes::new()).unwrap().unwrap();
+        let new = Settings { wide_mode: true, ..old.clone() };
+        for broken in ["zoom = ", "zoom = \"large\""] {
+            std::fs::write(&path, broken).unwrap();
+            let error = file.sync(&path, new.changes_since(&old).unwrap()).unwrap_err();
+            assert!(error.contains("line 1"), "{error}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+        }
+        std::fs::write(&path, "zoom = 130").unwrap();
+        let mended = file.sync(&path, Changes::new()).unwrap().unwrap();
+        assert_eq!((mended.zoom, mended.wide_mode), (Some(130), true), "the change made meanwhile is saved");
+        assert_eq!(Settings::load(&path), mended);
     }
 }

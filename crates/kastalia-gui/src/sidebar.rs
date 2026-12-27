@@ -19,12 +19,14 @@
 // Standard Library Imports
 
 // Third Party Imports
+use gpui_kit::component::kbd::Kbd;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 // Local Imports
 use crate::app::{Outliner, Route, key};
 use crate::components::{NavRow, Section, h_stack, icon, v_stack};
+use crate::keymap::Shortcuts;
 use crate::theme::{serif_family, ui};
 use kastalia_domain::NodeId;
 
@@ -90,7 +92,10 @@ impl Outliner {
     /// The row that opens the search palette, with its shortcut.
     fn render_search_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
-        let shortcut = if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl+K" };
+        let bound = cx
+            .try_global::<Shortcuts>()
+            .and_then(|shortcuts| shortcuts.0.iter().find(|shortcut| shortcut.command == "FocusSearch" && shortcut.context == "Global"));
+        let shortcut = bound.map(|shortcut| shortcut.keys.iter().map(Kbd::format).collect::<Vec<_>>().join(" "));
         h_stack()
             .id("search-button")
             .mt_1()
@@ -105,7 +110,7 @@ impl Outliner {
             .hover(|row| row.bg(palette.plate))
             .child(icon("search", palette.muted, 14.))
             .child(div().flex_1().text_size(ui(13.)).text_color(palette.muted).child("Search"))
-            .child(div().font_family(crate::theme::mono_family()).text_size(ui(11.)).text_color(palette.faint).child(shortcut))
+            .child(div().font_family(crate::theme::mono_family()).text_size(ui(11.)).text_color(palette.faint).children(shortcut))
             .on_click(cx.listener(|this, _, window, cx| this.open_search(window, cx)))
     }
 
@@ -292,7 +297,7 @@ impl Outliner {
             .border_color(palette.rule)
             .child(NavRow::new("settings", "Settings").icon("settings", Some(palette.muted)).on_click(cx.listener(|_, _, window, cx| {
                 let outliner = cx.entity().downgrade();
-                crate::settings_dialog::open(window, cx, outliner);
+                crate::settings_dialog::open(window, cx, outliner, None);
             })))
             .child(
                 NavRow::new("theme", self.theme_label())
