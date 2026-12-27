@@ -7,7 +7,7 @@
  * ***
  */
 
-//! Directional OPUS-MT checkpoints. See docs/voice.md for the pinned Hub trees and licenses.
+//! Directional OPUS-MT checkpoints. See docs/voice-engines.md for the pinned Hub trees and licenses.
 
 use crate::{LocalModel, ModelFile};
 

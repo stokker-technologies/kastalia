@@ -8,6 +8,8 @@ lockfile = true
 [tools]
 # Languages and Runtimes
 go = "1.27.5"
+node = "26.15.1"
+pnpm = "12.30.1"
 python = "3.15.3"
 rust = { version = "1.101.0", components = "clippy,rustfmt", profile = "minimal" }
 
@@ -84,6 +86,18 @@ run = "cargo deny --config tools/config/deny.toml check advisories"
 [tasks.build]
 description = "Build the Desktop Application"
 run = "cargo build --locked -p kastalia-gui"
+
+[tasks."docs:build"]
+description = "Build the Documentation Site and Check Its Links"
+run = "python tools/scripts/docs.py build"
+
+[tasks."docs:serve"]
+description = "Preview the Documentation Site and Follow Changes"
+run = "python tools/scripts/docs.py serve"
+
+[tasks."docs:image"]
+description = "Pack the Built Documentation Site Into a Docker Image and Try It"
+run = "python tools/scripts/docs.py image"
 
 [tasks.package]
 description = "Build the Release Application and Its Installers for This Platform"

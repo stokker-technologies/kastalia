@@ -32,6 +32,9 @@ Work on a Conventional Commit task branch from `dev`. `mise tasks` lists the ent
 | `mise run screenshots` | Photograph the showcase graph in light and dark into `docs/images` |
 | `mise run serve <graph>` | Serve a graph to the SDKs without the app |
 | `mise run sdk:python:test` | Test the Python SDK against `kastalia serve` |
+| `mise run docs:serve` | Preview the documentation site |
+| `mise run docs:build` | Build it into `target/docs/site` and check its links; `DOCS_BASE` sets the path it is served under |
+| `mise run docs:image` | Pack the built site into a Docker image with Caddy and try it |
 | `mise run package` | Build the installers for this platform into `target/package` |
 
 ### Agent Skills
@@ -49,6 +52,16 @@ check an API against the pinned version when they differ. Refresh both copies wi
 Unit tests live beside their code. Tests that touch the filesystem live in each
 crate's `tests/integration/`. The GUI test in `crates/kastalia-gui/src/outliner.rs`
 drives the outliner headlessly through the `test-support` feature of gpui-kit.
+
+## Documentation Site
+
+[sites/docs](sites/docs) builds the pages from `docs/` in place. `sites/docs/src/pages.ts` lists the public
+ones in sidebar order; a file it does not name, such as the architecture notes, stays in the repository
+only. `sites/docs/src/theme.css` holds the whole look.
+
+`publish-docs.yml` publishes `ghcr.io/stokker-technologies/kastalia-docs`: `nightly` whenever `dev`
+changes a page or the site, and the version and `latest` after each release. The image serves plain HTTP on
+port 8080, or `PORT`, with its health at `/healthz`, under the path that workflow sets.
 
 ## Pull Requests
 

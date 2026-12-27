@@ -227,6 +227,16 @@ jobs:
         subject-name: ghcr.io/${{ github.repository_owner }}/${{ env.BINARY }}-server
         subject-digest: ${{ steps.push.outputs.digest }}
         push-to-registry: true
+  # After the Release Is Out, So the Documentation's `latest` Never Describes a Version Nobody Can Download.
+  docs:
+    name: Publish
+    needs: [publish]
+    uses: ./.github/workflows/publish-docs.yml
+    with:
+      tag: ${{ inputs.tag }}
+    permissions:
+      contents: read
+      packages: write
   publish:
     name: Publish / GitHub Release
     needs: [build, server_image]

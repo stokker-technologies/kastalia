@@ -2,7 +2,7 @@
 
 Scripts, agents and other tools read and edit graphs through the **graph service**, a gRPC API
 (`kastalia.graph.v1.GraphService`, in `proto/kastalia/graph/v1/graph.proto`). The SDKs are thin
-clients of it, as in dokime: the Rust crate `kastalia` in `sdk/rust` and the Python package
+clients of it: the Rust crate `kastalia` in `sdk/rust` and the Python package
 `kastalia` in `sdk/python`. Neither links the engine, opens SQLite or holds graph state. Any other
 language can generate a client from the proto files.
 
@@ -72,8 +72,7 @@ person did. Harmos keeps per-principal history; see [architecture](architecture.
 | Edits | `CreatePage` (with a nested outline, one edit), `EnsurePage`, `RenamePage` (rewrites references), `DeletePage`, `EnsureJournal`, `AppendOutline`, `InsertOutline` (a nested outline under a page or block, at a position), `InsertBlock`, `SetContent`, `MoveBlock`, `DeleteBlock`, `SetCollapsed`, `SetProperty` (unset value removes), `SetFavorite`, `SetDescription`, `SetTags`, `AttachFile`, `DetachFile` |
 | History | `Undo`, `Redo` |
 
-Every `PageInfo`, `Block` and `BlockInfo` carries a `Metadata` message in the shape Harmos and
-dokime use: `identifier`, `label` and `description` (pages only), `tags`, `attributes` and
+Every `PageInfo`, `Block` and `BlockInfo` carries a `Metadata` message: `identifier`, `label` and `description` (pages only), `tags`, `attributes` and
 `created_at_ms`/`updated_at_ms`; see [architecture](architecture.md#metadata). `QueryPages` and
 `QueryBlocks` take a `NodeQuery`: tags the node must all carry, attribute conditions (a key, and
 optionally a value), created and updated bounds, a `QuerySort` (label, created, updated or an
@@ -155,29 +154,3 @@ wrap the gRPC codes.
 (`sdk/python/hatch_build.py`), so `kastalia` lands beside `python` and a CI job needs no app. Every release
 carries them. An install from the repository is Python code alone and looks for the command on the `PATH` and
 in the installed app.
-
-PyPI gets the same wheels once the repository variable `PYPI_PUBLISH` is `true`. Before that, add a pending
-trusted publisher on pypi.org for the project `kastalia`: owner `stokker-technologies`, repository `kastalia`,
-workflow `release.yml`, environment `pypi`.
-
-## Departures From Dokime
-
-- The service is hosted by the app's own GUI loop, not a separate daemon, because the workspace is
-  single-owner; `kastalia serve` is the daemon for headless use.
-- Discovery is a per-graph endpoint file rather than a fixed port, so several graphs can be served
-  at once.
-
-## Naming
-
-The crate and package are both `kastalia` and neither is on its registry yet. The product name is not
-final, so the names live only in `sdk/rust/Cargo.toml`, `sdk/python/pyproject.toml` and the
-`kastalia` Python module folder; renaming touches those and the docs. The proto package
-(`kastalia.graph.v1`) is part of the wire format and should be renamed before the first release.
-
-## Next Steps
-
-- Plugins calling the service through Harmos operations ([design](plugins.md)); the MCP server is
-  [`kastalia mcp`](mcp.md).
-- `kastalia-server` serving the API remotely with TLS, OIDC tokens and graph roles.
-- A full-text index for `Search`, which scans every block today (about 30 ms over 20,000 blocks).
-- A settings toggle for the app's service.
