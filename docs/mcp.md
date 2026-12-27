@@ -1,6 +1,6 @@
 # MCP Server
 
-`kastalia mcp` gives artificial intelligence agents a graph through the [Model Context Protocol](https://modelcontextprotocol.io).
+`kastalia mcp` gives AI agents a graph through the [Model Context Protocol](https://modelcontextprotocol.io).
 It is a client of the [graph service](sdk.md), like the SDKs, so it reaches the graph the app has
 open, or one `kastalia serve` serves, and never opens SQLite itself.
 

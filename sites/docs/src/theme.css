@@ -255,6 +255,11 @@ starlight-theme-select select,
   font-size: var(--sl-text-sm);
 }
 
+/* Markdown Tables Always Have a Header; One Without Words Is Not Shown. */
+.sl-markdown-content thead:not(:has(th:not(:empty))) {
+  display: none;
+}
+
 .sl-markdown-content :is(th, td):not(:where(.not-content *)) {
   padding: 0.75rem;
   border-color: var(--border);

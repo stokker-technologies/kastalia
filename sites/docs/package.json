@@ -1,9 +1,9 @@
 {
-  "name": "@kastalia/docs",
+  "name": "@kastalia/site",
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "astro build",
+    "build": "astro build --force",
     "dev": "astro dev --host 127.0.0.1",
     "typecheck": "astro sync && tsc --noEmit"
   },
