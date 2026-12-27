@@ -33,7 +33,7 @@ use kastalia_domain::NodeId;
 const WIDTH: f32 = 252.;
 
 /// The side of the banner's square logo.
-const BANNER_LOGO: Pixels = px(42.);
+const BANNER_LOGO: Pixels = px(34.);
 
 /// The navigation entries: settings key, label, icon and route.
 pub(crate) const NAVIGATION: [(&str, &str, &str, Route); 6] = [
@@ -119,7 +119,7 @@ impl Outliner {
             .justify_center()
             .gap_2p5()
             .px_5()
-            .py_2()
+            .py_3()
             .border_b_1()
             .border_color(palette.rule)
             .children(logo.map(|logo| img(logo).size(BANNER_LOGO).flex_none()))
