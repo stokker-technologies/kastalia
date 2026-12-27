@@ -8,7 +8,7 @@
  */
 
 // The Keyboard Shortcuts sheet, Help > Keyboard Shortcuts: every binding in effect, the user's
-// overrides included, grouped by where it works, with keys written the way the platform writes them.
+// overrides included, grouped by where it works, under the title its menu gives it.
 
 /* === Modules === */
 
@@ -17,14 +17,18 @@
 /* === Imports === */
 
 // Standard Library Imports
+use std::collections::HashMap;
 
 // Third Party Imports
+use gpui_kit::component::kbd::Kbd;
 use gpui_kit::*;
 
 // Local Imports
 use crate::components::{h_stack, label, v_stack};
 use crate::keymap::{Shortcut, Shortcuts};
-use crate::theme::{Palette, mono_family, ui};
+use crate::menu::{Menus, command_name};
+use crate::settings::Settings;
+use crate::theme::{Palette, ui};
 
 /* === Constants === */
 
@@ -42,15 +46,70 @@ const SECTIONS: [(&str, &str); 10] = [
     ("Title", "Renaming a Page"),
 ];
 
-/// Modifier names in keybinding files, as the sheet writes them on macOS and elsewhere.
-const MODIFIERS: [(&str, &str, &str); 6] = [
-    ("secondary", "⌘", "Ctrl"),
-    ("cmd", "⌘", "Win"),
-    ("ctrl", "⌃", "Ctrl"),
-    ("alt", "⌥", "Alt"),
-    ("shift", "⇧", "Shift"),
-    ("fn", "fn", "Fn"),
+/// The titles of the commands no menu lists, by command name.
+const TITLES: [(&str, &str); 50] = [
+    ("AttachToBlock", "Attach File"),
+    ("BackspaceBlock", "Merge Into Block Above"),
+    ("CancelRename", "Cancel Renaming"),
+    ("CloseFind", "Close Find"),
+    ("ClosePalette", "Close Command Palette"),
+    ("CloseSearch", "Close Search"),
+    ("CollapseBlock", "Collapse Block"),
+    ("CopySelection", "Copy Blocks"),
+    ("CutSelection", "Cut Blocks"),
+    ("CycleTask", "Change Task State"),
+    ("DeleteSelection", "Delete Blocks"),
+    ("EditSelection", "Edit Block"),
+    ("ExpandBlock", "Expand Block"),
+    ("ExportPdfA", "Pages as PDF/A"),
+    ("FixSpelling", "Fix Spelling"),
+    ("IndentBlock", "Indent Block"),
+    ("InsertLink", "Insert Link"),
+    ("MoveBlockDown", "Move Block Down"),
+    ("MoveBlockUp", "Move Block Up"),
+    ("NextBlock", "Next Block"),
+    ("OutdentBlock", "Outdent Block"),
+    ("PaletteDown", "Next Command"),
+    ("PaletteUp", "Previous Command"),
+    ("PasteOutline", "Paste"),
+    ("PreviousBlock", "Previous Block"),
+    ("ReplaceAll", "Replace All"),
+    ("ReplaceNext", "Replace Next"),
+    ("SearchDown", "Next Result"),
+    ("SearchUp", "Previous Result"),
+    ("SelectAllBlocks", "Select All"),
+    ("SelectDown", "Extend Selection Down"),
+    ("SelectUp", "Extend Selection Up"),
+    ("StopEditing", "Stop Editing"),
+    ("ToggleBold", "Bold"),
+    ("ToggleHighlight", "Highlight"),
+    ("ToggleItalic", "Italic"),
+    ("ToggleMatchCase", "Match Case"),
+    ("ToggleRegex", "Regular Expression"),
+    ("ToggleStrikethrough", "Strikethrough"),
+    ("ToggleUnderline", "Underline"),
+    ("ToggleWholeWord", "Whole Word"),
+    ("VimAppend", "Edit at End"),
+    ("VimDown", "Next Block"),
+    ("VimFirst", "First Block"),
+    ("VimInsert", "Edit at Start"),
+    ("VimLast", "Last Block"),
+    ("VimOpenAbove", "New Block Above"),
+    ("VimOpenBelow", "New Block Below"),
+    ("VimPasteBelow", "Paste Below"),
+    ("VimUp", "Previous Block"),
 ];
+
+/* === Structs === */
+
+/// One row of the sheet: a command's title, the menu it is in when it is in one, and every chord that
+/// runs it.
+#[derive(Debug, PartialEq, Eq)]
+struct Row {
+    title: String,
+    path: String,
+    chords: Vec<Vec<Keystroke>>,
+}
 
 /* === Public Functions === */
 
@@ -59,7 +118,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
     crate::dialog::open_sized(window, cx, "Keyboard Shortcuts", 620., move |_, cx| {
         let palette = Palette::get(cx);
         let shortcuts = cx.try_global::<Shortcuts>().map(|shortcuts| shortcuts.0.clone()).unwrap_or_default();
-        let mac = cfg!(target_os = "macos");
+        let titles = titles();
         v_stack()
             .id("shortcuts")
             .h(px(440.))
@@ -67,17 +126,19 @@ pub fn open(window: &mut Window, cx: &mut App) {
             .gap_3()
             .pr_2()
             .children(SECTIONS.iter().filter_map(|(context, heading)| {
-                let rows = rows(&shortcuts, context, mac);
+                let rows = rows(&shortcuts, context, &titles);
                 (!rows.is_empty()).then(|| {
-                    v_stack().gap_1().child(label(heading, &palette)).children(rows.into_iter().map(|(command, keys)| {
+                    v_stack().gap_1().child(label(heading, &palette)).children(rows.into_iter().map(|row| {
                         h_stack()
-                            .h(px(26.))
+                            .min_h(ui(26.))
+                            .gap_2()
                             .px_2()
                             .rounded(px(2.))
-                            .hover(|row| row.bg(palette.plate))
+                            .hover(|item| item.bg(palette.plate))
                             .text_size(ui(13.5))
-                            .child(div().flex_1().min_w_0().truncate().child(command))
-                            .child(div().font_family(mono_family()).text_size(ui(12.5)).text_color(palette.muted).child(keys))
+                            .child(div().min_w_0().truncate().child(row.title))
+                            .child(div().flex_1().min_w_0().truncate().text_size(ui(12.)).text_color(palette.faint).child(row.path))
+                            .child(h_stack().flex_none().gap_3().children(row.chords.iter().map(|chord| keys(chord))))
                     }))
                 })
             }))
@@ -85,109 +146,80 @@ pub fn open(window: &mut Window, cx: &mut App) {
     });
 }
 
+/// The keystrokes of `chord` drawn as keys, one after the other.
+pub fn keys(chord: &[Keystroke]) -> Div {
+    h_stack().flex_none().gap_1().children(chord.iter().cloned().map(Kbd::new))
+}
+
 /* === Private Functions === */
 
-/// The rows of one context: each command once, with every key that runs it, sorted by command.
-fn rows(shortcuts: &[Shortcut], context: &str, mac: bool) -> Vec<(String, String)> {
-    let mut rows: Vec<(String, Vec<String>)> = Vec::new();
+/// Each command's title and menu path, by command name.
+fn titles() -> HashMap<String, (String, String)> {
+    let listed = Menus::standard(&Settings::default())
+        .commands()
+        .into_iter()
+        .chain(Menus::block_commands())
+        .map(|(title, path, action)| (command_name(action.as_ref()).to_owned(), (title, path)));
+    TITLES.iter().map(|(command, title)| ((*command).to_owned(), ((*title).to_owned(), String::new()))).chain(listed).collect()
+}
+
+/// The rows of one context: each command once, with every chord that runs it, sorted by title.
+fn rows(shortcuts: &[Shortcut], context: &str, titles: &HashMap<String, (String, String)>) -> Vec<Row> {
+    let mut rows: Vec<Row> = Vec::new();
     for shortcut in shortcuts.iter().filter(|shortcut| shortcut.context == context) {
-        let command = command_label(&shortcut.command);
-        let keys = keys_label(&shortcut.keys, mac);
-        match rows.iter_mut().find(|(existing, _)| *existing == command) {
-            Some((_, all)) => all.push(keys),
-            None => rows.push((command, vec![keys])),
+        let (title, path) = titles.get(&shortcut.command).cloned().unwrap_or_else(|| (shortcut.command.clone(), String::new()));
+        match rows.iter_mut().find(|row| row.title == title && row.path == path) {
+            Some(row) => row.chords.push(shortcut.keys.clone()),
+            None => rows.push(Row {
+                title,
+                path,
+                chords: vec![shortcut.keys.clone()],
+            }),
         }
     }
-    rows.sort();
-    rows.into_iter().map(|(command, keys)| (command, keys.join("  or  "))).collect()
-}
-
-/// A command name as words: `GoJournals` as `Go Journals`.
-fn command_label(command: &str) -> String {
-    let mut out = String::with_capacity(command.len() + 4);
-    for (index, c) in command.char_indices() {
-        if index > 0 && c.is_uppercase() {
-            out.push(' ');
-        }
-        out.push(c);
-    }
-    out
-}
-
-/// Keystrokes as the platform writes them: `secondary-shift-z` as `⌘⇧Z` on macOS and `Ctrl+Shift+Z`
-/// elsewhere. A chord's strokes are separated by spaces.
-pub fn keys_label(keys: &str, mac: bool) -> String {
-    keys.split_whitespace()
-        .map(|stroke| {
-            let mut parts: Vec<String> = Vec::new();
-            let mut rest = stroke;
-            'modifiers: loop {
-                for (name, symbol, word) in MODIFIERS {
-                    if let Some(after) = rest.strip_prefix(name).and_then(|after| after.strip_prefix('-')).filter(|after| !after.is_empty())
-                    {
-                        parts.push(if mac { symbol } else { word }.to_owned());
-                        rest = after;
-                        continue 'modifiers;
-                    }
-                }
-                break;
-            }
-            parts.push(key_label(rest).to_owned());
-            parts.join(if mac { "" } else { "+" })
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-fn key_label(key: &str) -> String {
-    match key {
-        "up" => "↑".into(),
-        "down" => "↓".into(),
-        "left" => "←".into(),
-        "right" => "→".into(),
-        "enter" => "Enter".into(),
-        "escape" => "Esc".into(),
-        "backspace" => "Backspace".into(),
-        "delete" => "Delete".into(),
-        "tab" => "Tab".into(),
-        "space" => "Space".into(),
-        key => {
-            let mut chars = key.chars();
-            match chars.next() {
-                Some(first) => first.to_uppercase().chain(chars).collect(),
-                None => String::new(),
-            }
-        }
-    }
+    rows.sort_by(|a, b| (&a.title, &a.path).cmp(&(&b.title, &b.path)));
+    rows
 }
 
 /* === Tests === */
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Row, rows, titles};
+    use crate::keymap::Shortcut;
+    use gpui_kit::{Keystroke, TestAppContext};
 
-    #[::core::prelude::v1::test]
-    fn keys_read_as_the_platform_writes_them() {
-        assert_eq!(keys_label("secondary-shift-z", false), "Ctrl+Shift+Z");
-        assert_eq!(keys_label("secondary-shift-z", true), "⌘⇧Z");
-        assert_eq!(keys_label("secondary--", false), "Ctrl+-");
-        assert_eq!(keys_label("alt-left", false), "Alt+←");
-        assert_eq!(command_label("GoJournals"), "Go Journals");
+    #[gpui_kit::test]
+    fn every_command_has_a_title(cx: &mut TestAppContext) {
+        let titles = titles();
+        cx.update(|cx| {
+            // These Two Carry What a Menu Item Runs, So Nobody Binds Them.
+            let menu_only = ["RunFileCommand", "RunPluginCommand"];
+            let ours = cx.all_action_names().iter().filter_map(|name| name.strip_prefix("kastalia::"));
+            let untitled: Vec<_> = ours.filter(|name| !menu_only.contains(name) && !titles.contains_key(*name)).collect();
+            assert!(untitled.is_empty(), "{untitled:?}");
+        });
+        assert_eq!(titles["GoJournals"], ("Journals".to_owned(), "Go".to_owned()));
     }
 
-    #[::core::prelude::v1::test]
+    #[test]
     fn a_command_bound_twice_is_one_row() {
-        let shortcut = |keys: &str, command: &str| Shortcut {
+        let stroke = |keys: &'static str| vec![Keystroke::parse(keys).unwrap()];
+        let shortcut = |keys: &'static str, command: &str| Shortcut {
             context: "Global".into(),
-            keys: keys.into(),
+            keys: stroke(keys),
             command: command.into(),
         };
         let rows = rows(
-            &[shortcut("secondary-k", "FocusSearch"), shortcut("secondary-p", "FocusSearch"), shortcut("alt-left", "GoBack")],
+            &[shortcut("ctrl-k", "FocusSearch"), shortcut("ctrl-p", "FocusSearch"), shortcut("alt-left", "GoBack")],
             "Global",
-            false,
+            &titles(),
         );
-        assert_eq!(rows, [("Focus Search".to_owned(), "Ctrl+K  or  Ctrl+P".to_owned()), ("Go Back".to_owned(), "Alt+←".to_owned())]);
+        let row = |title: &str, chords: Vec<Vec<Keystroke>>| Row {
+            title: title.into(),
+            path: "Go".into(),
+            chords,
+        };
+        assert_eq!(rows, [row("Back", vec![stroke("alt-left")]), row("Search", vec![stroke("ctrl-k"), stroke("ctrl-p")])]);
     }
 }

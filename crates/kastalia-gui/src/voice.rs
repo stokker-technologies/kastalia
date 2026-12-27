@@ -49,7 +49,7 @@ use crate::app::Outliner;
 use crate::components::{h_stack, label, v_stack};
 use crate::dialog::{Confirm, Form};
 use crate::settings::LanguagePair;
-use crate::settings_dialog::{Pick, Row, dropdown, page};
+use crate::settings_dialog::{Page, Pick, Row, dropdown, page};
 use crate::theme::ui;
 use kastalia_domain::NodeId;
 use kastalia_runtime::workspace::WorkspaceSession;
@@ -1150,7 +1150,7 @@ pub(crate) fn settings_page(entity: &Entity<Outliner>, cx: &mut App) -> SettingP
     } else {
         group
     };
-    page("Speech and Translation").group(group)
+    page(Page::Voice.title()).group(group)
 }
 
 /* === Private Functions === */
@@ -1453,7 +1453,7 @@ mod tests {
                     window.close_dialog(cx);
                     this.settings.speech.translator = Some("google".into());
                     let owner = cx.entity().downgrade();
-                    crate::settings_dialog::open(window, cx, owner);
+                    crate::settings_dialog::open(window, cx, owner, None);
                 });
             });
             act(window, cx, |window, cx| {

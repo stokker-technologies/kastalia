@@ -26,7 +26,7 @@ use gpui_kit::*;
 use crate::app::Outliner;
 use crate::components::h_stack;
 use crate::settings::{AppLock, Unlock};
-use crate::settings_dialog::{Pick, Row, dropdown, page, switch};
+use crate::settings_dialog::{Page, Pick, Row, dropdown, page, switch};
 use crate::theme::{Palette, ui};
 
 /* === Structs === */
@@ -200,7 +200,7 @@ fn app_lock_group(entity: &Entity<Outliner>, this: &Outliner) -> SettingGroup {
 
 /// The Security page: the app lock, and whether agents may pair.
 pub(crate) fn settings_page(entity: &Entity<Outliner>, cx: &App) -> SettingPage {
-    let page = page("Security").group(app_lock_group(entity, entity.read(cx)));
+    let page = page(Page::Security.title()).group(app_lock_group(entity, entity.read(cx)));
     if crate::policy::get().pairing() {
         return page;
     }

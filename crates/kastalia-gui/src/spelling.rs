@@ -39,7 +39,7 @@ use kastalia_spell::{Personal, Speller, catalog};
 // Local Imports
 use crate::app::Outliner;
 use crate::components::{Column, Table, TableRow, h_stack, v_stack};
-use crate::settings_dialog::{Row, page, switch};
+use crate::settings_dialog::{Page, Row, page, switch};
 use crate::theme::{Palette, ui};
 
 /* === Constants === */
@@ -340,7 +340,7 @@ pub fn settings_page(entity: &Entity<Outliner>) -> SettingPage {
         .description("Words added with Add to Dictionary, one per line. Edit the file to remove one.")
         .keywords(["custom words", "word list", "ignore"])
     };
-    page("Spelling")
+    page(Page::Spelling.title())
         .group(SettingGroup::new().item(check.managed("spelling.enabled").item()).item(languages.managed("spelling.languages").item()))
         .group(SettingGroup::new().title("Corrections").item(autocorrect.managed("spelling.autocorrect").item()).item(personal.item()))
 }

@@ -422,6 +422,21 @@ impl MediaPlayer {
     }
 }
 
+impl MediaPlayer {
+    /// Plays on as `new` asks, where it differs from `old`.
+    pub(crate) fn adopt(&mut self, old: Playback, new: Playback, cx: &mut Context<Self>) {
+        if old.volume != new.volume {
+            self.set_volume(new.volume, cx);
+        }
+        if old.speed != new.speed {
+            self.set_speed(new.speed, cx);
+        }
+        if old.remember_positions != new.remember_positions {
+            self.positions.enable(new.remember_positions, cx);
+        }
+    }
+}
+
 impl Outliner {
     pub(crate) fn playback_speed(&mut self, rate: f32, cx: &mut Context<Self>) {
         if crate::policy::get().locked("playback.speed").is_some() {
@@ -492,6 +507,11 @@ impl Outliner {
             }
             cx.emit(Refresh(None));
         });
+    }
+
+    /// Whether a recording is loaded whose time Insert Timestamp can write.
+    pub(crate) fn has_recording(&self, cx: &App) -> bool {
+        self.media.read(cx).loaded.as_ref().is_some_and(|loaded| loaded.state != State::Failed)
     }
 
     pub(crate) fn on_insert_timestamp(&mut self, _: &InsertTimestamp, window: &mut Window, cx: &mut Context<Self>) {

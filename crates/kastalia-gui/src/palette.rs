@@ -7,10 +7,11 @@
  * ***
  */
 
-// The command palette: Ctrl+Shift+P opens a box over the window that lists every menu command with
-// its menu path and shortcut, filtered as it is typed. Up and Down pick, Enter runs and Escape
-// closes. The commands come from the menus themselves, so a command added to a menu, or by a plugin
-// later, appears here without a second list to keep.
+// The command palette: Ctrl+Shift+P opens a box over the window that lists every command that can run
+// now with its menu path and keys, and every page of Settings, filtered as it is typed. Up and Down
+// pick, Enter runs and Escape closes, and the focus returns to where it was, so a command acts on the
+// block still being edited. The commands come from the menus themselves, so a command added to a menu,
+// or by a plugin later, appears here without a second list to keep.
 
 /* === Modules === */
 
@@ -21,24 +22,30 @@
 // Standard Library Imports
 
 // Third Party Imports
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::component::command::{Command as CommandList, CommandGroup, CommandItem, CommandState};
+use gpui_kit::component::{IndexPath, Sizable as _};
 use gpui_kit::*;
 
 // Local Imports
-use crate::app::Outliner;
-use crate::components::{h_stack, icon, v_stack};
+use crate::app::{Outliner, Route};
+use crate::components::h_stack;
 use crate::keymap::Shortcuts;
-use crate::menu::Menus;
-use crate::theme::{mono_family, ui};
+use crate::menu::{Menus, command_name};
+use crate::settings_dialog::Page;
+use crate::theme::ui;
 
 /* === Constants === */
 
 /// Bindings that override the palette's box's own, such as Up and Down picking a row.
 pub const PALETTE_INPUT: &str = "CommandPalette > Input";
 
-/// The palette's width.
+/// The palette's width and the most its list grows to; a smaller window shrinks them.
 const WIDTH: f32 = 560.;
+const HEIGHT: f32 = 420.;
+
+/// The room left beside the palette, and above and below its list, when the window is small.
+const MARGIN: f32 = 48.;
+const LIST_MARGIN: f32 = 170.;
 
 /* === Macros === */
 
@@ -48,239 +55,242 @@ gpui_kit::actions!(kastalia, [OpenCommandPalette, PaletteUp, PaletteDown, CloseP
 
 /* === Structs === */
 
-/// The palette's state: whether it is open, its box, every command and the ones the query keeps.
+/// The open palette: its box and list, every command it offers and what had the focus before it.
 pub struct Palette {
-    pub open: bool,
-    pub input: Entity<InputState>,
+    pub state: Entity<CommandState>,
     pub commands: Vec<Command>,
-    pub rows: Vec<usize>,
-    pub selected: usize,
-    pub scroll: ScrollHandle,
+    previous: Option<FocusHandle>,
 }
 
-/// One command: its menu path, the action it runs and the keys bound to it.
+/// One command: its title and menu path, what it runs and the keystrokes bound to it.
 pub struct Command {
     pub title: String,
     pub path: String,
-    pub action: Box<dyn Action>,
-    pub keys: Option<String>,
+    pub run: Run,
+    pub keys: Vec<Keystroke>,
 }
 
 /* === Enums === */
+
+/// What picking a command does.
+pub enum Run {
+    Action(Box<dyn Action>),
+    /// Opens Settings on a page.
+    Settings(Page),
+}
 
 /* === Traits === */
 
 /* === Implementations === */
 
-impl Palette {
-    pub fn new(window: &mut Window, cx: &mut App) -> Self {
-        Self {
-            open: false,
-            input: cx.new(|cx| InputState::new(window, cx).placeholder("Type a Command")),
-            commands: Vec::new(),
-            rows: Vec::new(),
-            selected: 0,
-            scroll: ScrollHandle::new(),
-        }
-    }
-}
-
 impl Outliner {
-    /// Opens the palette with every command listed.
+    /// Opens the palette with every command that can run now.
     pub(crate) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette_state.is_some() {
+            return;
+        }
         self.commit_text(window, cx);
         let shortcuts = cx.try_global::<Shortcuts>().map(|shortcuts| shortcuts.0.clone()).unwrap_or_default();
-        let mac = cfg!(target_os = "macos");
-        self.palette_state.commands = Menus::standard(&self.settings)
+        let commands = Menus::standard(&self.settings)
             .commands()
             .into_iter()
             .chain(Menus::block_commands())
-            // The Palette Does Not List Itself.
-            .filter(|(_, _, action)| action.name() != OpenCommandPalette.name())
+            .filter(|(_, _, action)| self.available(action.as_ref(), window, cx))
             .map(|(title, path, action)| {
-                let command = action.name().rsplit("::").next().unwrap_or_default().to_owned();
-                let keys = shortcuts
-                    .iter()
-                    .find(|shortcut| shortcut.command == command && (shortcut.context == "Global" || shortcut.context == "Editor"))
-                    .map(|shortcut| crate::shortcuts::keys_label(&shortcut.keys, mac));
-                Command { title, path, action, keys }
+                let command = command_name(action.as_ref());
+                let bound = |context: &str| shortcuts.iter().find(|shortcut| shortcut.command == command && shortcut.context == context);
+                let keys = bound("Global").or_else(|| bound("Editor")).map(|shortcut| shortcut.keys.clone()).unwrap_or_default();
+                Command {
+                    title,
+                    path,
+                    run: Run::Action(action),
+                    keys,
+                }
             })
             .chain(self.plugins.commands.iter().filter(|plugin| plugin.surfaces.contains(&crate::plugins::Surface::Palette)).map(
                 |plugin| Command {
                     title: plugin.title.clone(),
                     path: format!("Plugins › {}", plugin.plugin),
-                    action: Box::new(crate::plugins::RunPluginCommand {
+                    run: Run::Action(Box::new(crate::plugins::RunPluginCommand {
                         package: plugin.package.clone(),
                         command: plugin.command.clone(),
-                    }),
-                    keys: None,
+                    })),
+                    keys: Vec::new(),
                 },
             ))
+            .chain(Page::all().map(|page| Command {
+                title: page.title().to_owned(),
+                path: "Settings".to_owned(),
+                run: Run::Settings(page),
+                keys: Vec::new(),
+            }))
             .collect();
-        self.palette_state.open = true;
-        self.palette_state.input.update(cx, |input, cx| {
-            input.set_value("", window, cx);
-            input.focus(window, cx);
+        let state = cx.new(|cx| CommandState::new(window, cx));
+        self.palette_state = Some(Palette {
+            state: state.clone(),
+            commands,
+            previous: window.focused(cx),
         });
-        self.refresh_palette(cx);
+        state.update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
     }
 
+    /// Whether the command `action` would do something now, by the same rules its handler has.
+    fn available(&self, action: &dyn Action, window: &Window, cx: &App) -> bool {
+        let locked = |key: &str| crate::policy::get().locked(key).is_some();
+        let block = || self.editing.is_some() || !self.selected_roots().is_empty();
+        match command_name(action) {
+            // The Palette Does Not List Itself.
+            "OpenCommandPalette" => false,
+            "GoBack" => self.can_travel(true),
+            "GoForward" => self.can_travel(false),
+            "ZoomIn" => block(),
+            "ZoomOut" => matches!(self.route, Route::Block(_)),
+            "TurnIntoPage" => block() && !self.read_only(),
+            "CollapseAll" | "ExpandAll" => matches!(self.route, Route::Page(_) | Route::Block(_) | Route::Journals),
+            "ToggleDocumentLayout" => matches!(self.route, Route::Page(_)) && !self.read_only(),
+            "OpenPageSettings" => self.shown_page().is_some(),
+            "FillMissingAudio" => self.shown_page().is_some() && !self.read_only(),
+            "TextToSpeech" | "Translate" | "SpeechToText" | "Dictate" => self.editing.is_some() && !self.read_only(),
+            "InsertTimestamp" => {
+                self.editing.is_some() && self.has_recording(cx) && !self.code_box.language.focus_handle(cx).is_focused(window)
+            }
+            "ExportFigurePng" | "ExportFigureSvg" | "ExportFigurePdf" => self.figure_target().is_some(),
+            "PublishGraph" => self.registry.get(&self.graph_name).is_some_and(|graph| self.publishable(&graph.name, &graph.path).is_ok()),
+            "RenameGraph" => self.registry.get(&self.graph_name).is_some(),
+            "BackUpGraph" | "ShowBackups" => self.workspace.path().is_some(),
+            "AddBibliographySource" => self.graph_typst_folder().is_some() && self.config_dir.is_some() && !self.read_only(),
+            "OpenTypstFolder" => self.graph_typst_folder().is_some(),
+            "OpenUserTypstFolder" => self.user_typst_folder().is_some(),
+            "ThemeSystem" | "ThemeLight" | "ThemeDark" | "NextTheme" => !locked("theme"),
+            "IncreaseTextSize" | "DecreaseTextSize" | "ResetTextSize" => !locked("zoom"),
+            "ToggleWideMode" => !locked("wide_mode"),
+            "ToggleVimMode" => !locked("editor.vim"),
+            "ToggleRightSidebar" => !locked("right_sidebar"),
+            _ => true,
+        }
+    }
+
+    /// Closes the palette and gives the focus back to what had it, so an edit goes on where it was.
     pub(crate) fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.palette_state.open {
-            return;
-        }
-        self.palette_state.open = false;
-        if self.editing.is_some() && self.commit_text(window, cx) {
-            self.stop_editing();
-        }
-        window.focus(&self.focus, cx);
-        cx.notify();
-    }
-
-    pub(crate) fn on_palette(&mut self, _: &Entity<InputState>, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
-        match event {
-            InputEvent::Change => {
-                self.refresh_palette(cx);
-                cx.notify();
+        let Some(palette) = self.palette_state.take() else { return };
+        match palette.previous.filter(|previous| self.focus.contains(previous, window)) {
+            Some(previous) => window.focus(&previous, cx),
+            None => {
+                window.focus(&self.focus, cx);
+                self.end_left_edit(window, cx);
             }
-            InputEvent::PressEnter { .. } => self.run_palette(None, window, cx),
-            _ => {}
-        }
-    }
-
-    fn refresh_palette(&mut self, cx: &App) {
-        let query = self.palette_state.input.read(cx).value().to_string();
-        let titles: Vec<String> = self.palette_state.commands.iter().map(|command| format!("{} {}", command.path, command.title)).collect();
-        self.palette_state.rows = filter(&titles, &query);
-        self.palette_state.selected = 0;
-        self.palette_state.scroll.scroll_to_item(0);
-    }
-
-    pub(crate) fn move_palette(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let count = self.palette_state.rows.len() as isize;
-        if count > 0 {
-            self.palette_state.selected = (self.palette_state.selected as isize + delta).rem_euclid(count) as usize;
-            self.palette_state.scroll.scroll_to_item(self.palette_state.selected);
         }
         cx.notify();
     }
 
-    /// Runs the picked command, or the one in row `index`, once the palette has closed.
-    pub(crate) fn run_palette(&mut self, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        let row = index.unwrap_or(self.palette_state.selected);
-        let Some(command) = self.palette_state.rows.get(row).and_then(|at| self.palette_state.commands.get(*at)) else { return };
-        let action = command.action.boxed_clone();
-        if action.partial_eq(&crate::media::InsertTimestamp) && self.editing.is_some() {
-            self.palette_state.open = false;
-            let focus = if self.code_box.open.is_some() { self.code_box.editor.focus_handle(cx) } else { self.editor.focus_handle(cx) };
-            window.focus(&focus, cx);
-            window.dispatch_action(action, cx);
-            cx.notify();
-            return;
-        }
-        if let Some((command, request)) = self.palette_plugin_request(action.as_ref(), window, cx) {
-            self.close_palette(window, cx);
-            if let Some(request) = request {
-                self.send_plugin_command(command, request, window, cx);
+    fn move_palette(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(palette) = &self.palette_state else { return };
+        palette.state.update(cx, |state, cx| {
+            let count = state.matched_count() as isize;
+            if count > 0 {
+                let from = state.selected_index().map_or(0, |index| index.row as isize);
+                state.set_selected_index(Some(IndexPath::new((from + delta).rem_euclid(count) as usize)), window, cx);
             }
-            return;
+        });
+    }
+
+    /// Runs the command at `index`, once the palette has closed and the focus is back.
+    fn run_palette(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(command) = self.palette_state.as_ref().and_then(|palette| palette.commands.get(index)) else { return };
+        match &command.run {
+            Run::Settings(page) => {
+                let (outliner, page) = (cx.entity().downgrade(), *page);
+                self.close_palette(window, cx);
+                window.defer(cx, move |window, cx| crate::settings_dialog::open(window, cx, outliner, Some(page)));
+            }
+            Run::Action(action) => {
+                let action = action.boxed_clone();
+                let plugin = self.palette_plugin_request(action.as_ref(), window, cx);
+                self.close_palette(window, cx);
+                match plugin {
+                    Some((command, Some(request))) => self.send_plugin_command(command, request, window, cx),
+                    Some((_, None)) => {}
+                    None => window.dispatch_action(action, cx),
+                }
+            }
         }
-        self.close_palette(window, cx);
-        window.dispatch_action(action, cx);
+        // What the Command Opened May Have Taken the Focus Before the Block Was Drawn With It Again, So
+        // the Block Never Saw It Leave.
+        cx.spawn_in(window, async move |this, cx| {
+            this.update_in(cx, |this, window, cx| {
+                if this.palette_state.is_none() {
+                    this.end_left_edit(window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// The palette over the window, when open.
-    pub(crate) fn render_palette(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        if !self.palette_state.open {
-            return None;
-        }
+    pub(crate) fn render_palette(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let open = self.palette_state.as_ref()?;
         let palette = self.palette;
-        let rows: Vec<AnyElement> = self
-            .palette_state
-            .rows
-            .iter()
-            .enumerate()
-            .filter_map(|(row, at)| {
-                let command = self.palette_state.commands.get(*at)?;
-                let selected = row == self.palette_state.selected;
-                Some(
-                    h_stack()
-                        .id(("palette-row", row))
-                        .gap_2()
-                        .px_2()
-                        .py_1p5()
-                        .rounded(px(3.))
-                        .cursor_pointer()
-                        .when(selected, |item| item.bg(palette.plate))
-                        .hover(move |item| item.bg(palette.plate))
-                        .child(div().flex_none().text_size(ui(12.)).text_color(palette.faint).child(command.path.clone()))
-                        .child(div().flex_1().min_w_0().truncate().text_size(ui(14.)).text_color(palette.ink).child(command.title.clone()))
-                        .children(command.keys.clone().map(|keys| {
-                            div().flex_none().font_family(mono_family()).text_size(ui(11.)).text_color(palette.muted).child(keys)
-                        }))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.run_palette(Some(row), window, cx);
-                            }),
-                        )
-                        .into_any_element(),
-                )
+        let titles: Vec<String> = open.commands.iter().map(|command| format!("{} {}", command.path, command.title)).collect();
+        let picks = filter(&titles, &open.state.read(cx).query(cx));
+        let items = picks.iter().map(|&index| {
+            let Command { title, path, keys, .. } = &open.commands[index];
+            let (label, path, keys) = (SharedString::from(title), SharedString::from(path), keys.clone());
+            CommandItem::new().label(label.clone()).child(move |_, _| {
+                h_stack()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_2()
+                    .child(div().flex_none().text_size(ui(12.)).text_color(palette.faint).child(path.clone()))
+                    .child(div().flex_1().min_w_0().truncate().text_size(ui(14.)).text_color(palette.ink).child(label.clone()))
+                    .child(crate::shortcuts::keys(&keys))
             })
-            .collect();
-        let empty = rows.is_empty();
+        });
+        let (viewport, rem) = (window.viewport_size(), window.rem_size());
+        let outliner = cx.entity().downgrade();
+        let list = CommandList::new(&open.state)
+            .filterable(false)
+            .large()
+            .placeholder("Type a Command")
+            .aria_label("Command Palette")
+            .max_h(ui(HEIGHT).to_pixels(rem).min(viewport.height - px(LIST_MARGIN)))
+            .group(CommandGroup::new().items(items))
+            .on_query(cx.listener(|_, _, _, cx| cx.notify()))
+            .on_confirm(move |index, window, cx| {
+                let Some(&pick) = picks.get(index.row) else { return };
+                outliner.update(cx, |this, cx| this.run_palette(pick, window, cx)).ok();
+            })
+            .empty(move |_, _, _| div().px_2().py_3().text_size(ui(13.)).text_color(palette.faint).child("No Matching Commands"));
         Some(
             div()
                 .id("palette-overlay")
                 .absolute()
                 .inset_0()
+                .occlude()
                 .flex()
                 .justify_center()
+                .items_start()
                 .pt(px(72.))
                 .bg(palette.ink.opacity(0.18))
-                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_palette(window, cx)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.close_palette(window, cx);
+                    }),
+                )
                 .child(
-                    v_stack()
+                    div()
                         .id("command-palette")
                         .key_context("CommandPalette")
-                        .on_action(cx.listener(|this, _: &PaletteUp, _, cx| this.move_palette(-1, cx)))
-                        .on_action(cx.listener(|this, _: &PaletteDown, _, cx| this.move_palette(1, cx)))
+                        .on_action(cx.listener(|this, _: &PaletteUp, window, cx| this.move_palette(-1, window, cx)))
+                        .on_action(cx.listener(|this, _: &PaletteDown, window, cx| this.move_palette(1, window, cx)))
                         .on_action(cx.listener(|this, _: &ClosePalette, window, cx| this.close_palette(window, cx)))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .w(ui(WIDTH))
-                        .max_h(px(480.))
-                        .rounded_md()
-                        .bg(palette.ground)
-                        .border_1()
-                        .border_color(palette.rule)
+                        .w(ui(WIDTH).to_pixels(rem).min(viewport.width - px(MARGIN)))
                         .shadow_lg()
-                        .child(
-                            h_stack()
-                                .gap_2()
-                                .px_3()
-                                .py_2()
-                                .border_b_1()
-                                .border_color(palette.rule)
-                                .child(icon("command", palette.muted, 16.))
-                                .child(div().flex_1().child(Input::new(&self.palette_state.input).appearance(false).text_size(ui(15.)))),
-                        )
-                        .child(
-                            v_stack()
-                                .id("palette-rows")
-                                .flex_1()
-                                .min_h_0()
-                                .overflow_y_scroll()
-                                .track_scroll(&self.palette_state.scroll)
-                                .p_1()
-                                .children(rows)
-                                .when(empty, |list| {
-                                    list.child(
-                                        div().px_2().py_3().text_size(ui(13.)).text_color(palette.faint).child("No Matching Commands"),
-                                    )
-                                }),
-                        ),
+                        .child(list),
                 ),
         )
     }

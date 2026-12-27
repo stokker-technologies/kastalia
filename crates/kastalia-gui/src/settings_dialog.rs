@@ -12,7 +12,8 @@
 // row has its title and description on the left and its control on the right, and a setting that
 // differs from its default shows a dot beside its title and a reset arrow beside its control. Rows
 // stack when the dialog is narrow, so nothing overflows. Only personal, app-level settings live
-// here; graph settings stay in Manage Graphs. Every change is saved to `settings.toml` at once.
+// here; graph settings stay in Manage Graphs. Every change is saved to `settings.toml` at once, and one
+// made there outside the app shows here as soon as the file is saved.
 
 /* === Modules === */
 
@@ -29,7 +30,7 @@ use std::rc::Rc;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::group_box::GroupBoxVariant;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage, SettingSection, Settings};
+use gpui_kit::component::setting::{SelectIndex, SettingGroup, SettingItem, SettingPage, SettingSection, Settings};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -55,6 +56,16 @@ const MARGIN: f32 = 48.;
 
 /// The width of the page list.
 const SIDEBAR_WIDTH: f32 = 200.;
+
+/// The narrowest open page, at the normal text size, whose rows keep their control beside the text.
+const BESIDE_WIDTH: f32 = 520.;
+
+/// The page list: each section's heading and its pages, in order.
+const SECTIONS: [(&str, &[Page]); 3] = [
+    ("General", &[Page::Appearance, Page::Editor, Page::Sidebar]),
+    ("Content", &[Page::Spelling, Page::Typst, Page::Voice]),
+    ("System", &[Page::Graphs, Page::Server, Page::Security, Page::Plugins, Page::Updates]),
+];
 
 /* === Macros === */
 
@@ -85,9 +96,64 @@ pub(crate) struct Row {
 
 /* === Enums === */
 
+/// A page of the dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Page {
+    Appearance,
+    Editor,
+    Sidebar,
+    Spelling,
+    Typst,
+    Voice,
+    Graphs,
+    Server,
+    Security,
+    Plugins,
+    Updates,
+}
+
 /* === Traits === */
 
 /* === Implementations === */
+
+impl Page {
+    /// Every page, in the order the page list shows them.
+    pub(crate) fn all() -> impl Iterator<Item = Self> {
+        SECTIONS.iter().flat_map(|(_, pages)| pages.iter().copied())
+    }
+
+    pub(crate) fn title(self) -> &'static str {
+        match self {
+            Self::Appearance => "Appearance",
+            Self::Editor => "Editor",
+            Self::Sidebar => "Sidebar",
+            Self::Spelling => "Spelling",
+            Self::Typst => "Typst",
+            Self::Voice => "Speech and Translation",
+            Self::Graphs => "Graphs",
+            Self::Server => "Server",
+            Self::Security => "Security",
+            Self::Plugins => "Plugins",
+            Self::Updates => "Updates",
+        }
+    }
+
+    fn build(self, entity: &Entity<Outliner>, window: &mut Window, cx: &mut App) -> SettingPage {
+        match self {
+            Self::Appearance => appearance(entity),
+            Self::Editor => editor(entity),
+            Self::Sidebar => sidebar(entity),
+            Self::Spelling => crate::spelling::settings_page(entity),
+            Self::Typst => typst(entity),
+            Self::Voice => crate::voice::settings_page(entity, cx),
+            Self::Graphs => graphs(entity),
+            Self::Server => crate::server_settings::settings_page(entity, cx),
+            Self::Security => crate::security::settings_page(entity, cx),
+            Self::Plugins => crate::plugins::settings_page(entity, window, cx),
+            Self::Updates => crate::updates::settings_page(entity, cx),
+        }
+    }
+}
 
 impl Row {
     /// A row whose control is `control`, drawn again on every frame.
@@ -192,11 +258,12 @@ impl Row {
         SettingItem::render(move |options, window, cx| {
             let palette = Palette::get(cx);
             let changed = reset.as_ref().filter(|(modified, _)| modified(cx)).map(|(_, reset)| reset.clone());
+            let stacked = options.layout() == Axis::Vertical || page_width(window) < ui(BESIDE_WIDTH).to_pixels(window.rem_size());
             let dot = div().size(ui(6.)).flex_shrink_0().rounded_full().bg(palette.accent);
             let text = v_stack()
                 .gap(ui(2.))
-                .flex_1()
                 .min_w_0()
+                .map(|text| if stacked && !below { text.w_full() } else { text.flex_1() })
                 .child(
                     h_stack()
                         .gap(ui(6.))
@@ -219,8 +286,7 @@ impl Row {
                 v_stack().gap_3().child(h_stack().w_full().gap_4().child(text).children(undo)).child(div().w_full().child(control))
             } else {
                 let control = h_stack().gap_1().flex_shrink_0().children(undo).child(control);
-                let row =
-                    if options.layout() == Axis::Vertical { v_stack().items_start().gap_2() } else { h_stack().justify_between().gap_4() };
+                let row = if stacked { v_stack().items_start().gap_2() } else { h_stack().justify_between().gap_4() };
                 row.child(text).child(control)
             };
             row.w_full().when(options.item_ix() > 0, |this| this.border_t_1().border_color(cx.theme().border).pt_4())
@@ -231,73 +297,72 @@ impl Row {
 
 /* === Public Functions === */
 
-/// Opens the Settings dialog on the page it was last left on.
-pub fn open(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner>) {
+/// Opens the Settings dialog on `page`, or on the page it was last left on.
+pub(crate) fn open(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner>, page: Option<Page>) {
     {
         let owner = outliner.clone();
-        cx.defer(move |cx| {
-            owner.update(cx, |this, cx| this.refresh_models(cx)).ok();
+        window.defer(cx, move |window, cx| {
+            owner
+                .update(cx, |this, cx| {
+                    this.refresh_models(cx);
+                    if let Some(page_ix) = Page::all().position(|each| Some(each) == page) {
+                        this.settings_state.update(cx, |state, cx| {
+                            state.set_query("", window, cx);
+                            state.set_selected_index(SelectIndex { page_ix, group_ix: None }, cx);
+                        });
+                    }
+                })
+                .ok();
         });
     }
     window.open_dialog(cx, move |dialog, window, cx| {
         let (viewport, rem) = (window.viewport_size(), window.rem_size());
-        let width = ui(WIDTH).to_pixels(rem).min(viewport.width - px(MARGIN));
         let height = ui(HEIGHT).to_pixels(rem).min(viewport.height - px(MARGIN * 4.));
-        let sidebar = ui(SIDEBAR_WIDTH).to_pixels(rem);
         let body = match outliner.upgrade() {
             Some(entity) => {
                 let state = entity.read(cx).settings_state.clone();
-                let [
-                    appearance,
-                    editor_page,
-                    sidebar_page,
-                    spelling_page,
-                    typst_page,
-                    voice_page,
-                    graphs,
-                    server,
-                    security,
-                    plugins,
-                    updates,
-                ] = pages(&entity, window, cx);
-                Settings::new("settings")
+                let settings = Settings::new("settings")
                     .state(&state)
-                    .sidebar_width(sidebar)
-                    .with_group_variant(GroupBoxVariant::Outline)
-                    .section(SettingSection::new("General").page(appearance).page(editor_page).page(sidebar_page))
-                    .section(SettingSection::new("Content").page(spelling_page).page(typst_page).page(voice_page))
-                    .section(SettingSection::new("System").page(graphs).page(server).page(security).page(plugins).page(updates))
-                    .into_any_element()
+                    .sidebar_width(ui(SIDEBAR_WIDTH).to_pixels(rem))
+                    .with_group_variant(GroupBoxVariant::Outline);
+                let settings = SECTIONS.iter().fold(settings, |settings, (heading, pages)| {
+                    let pages: Vec<_> = pages.iter().map(|page| page.build(&entity, window, cx)).collect();
+                    settings.section(SettingSection::new(*heading).pages(pages))
+                });
+                settings.into_any_element()
             }
             None => div().into_any_element(),
         };
         let notice = cx.try_global::<crate::policy::Policy>().and_then(|policy| policy.notice());
+        let error = outliner.upgrade().and_then(|entity| entity.read(cx).settings_error.clone());
         let title = v_stack()
             .child(div().font_family(crate::theme::serif_family()).text_size(ui(20.)).font_weight(FontWeight::SEMIBOLD).child("Settings"))
             .when_some(notice, |title, text| {
                 title.child(div().text_size(ui(12.)).text_color(Palette::get(cx).muted).child(text.to_owned()))
+            })
+            .when_some(error, |title, text| {
+                title.child(div().text_size(ui(12.)).font_weight(FontWeight::NORMAL).text_color(Palette::get(cx).danger).child(text))
             });
-        dialog.title(title).w(width).overlay(true).overlay_closable(true).keyboard(true).child(div().h(height).w_full().child(body))
+        dialog
+            .title(title)
+            .w(dialog_width(window))
+            .overlay(true)
+            .overlay_closable(true)
+            .keyboard(true)
+            .child(div().h(height).w_full().child(body))
     });
 }
 
 /* === Private Functions === */
 
-/// Every page, in the order the page list shows them.
-fn pages(entity: &Entity<Outliner>, window: &mut Window, cx: &mut App) -> [SettingPage; 11] {
-    [
-        appearance(entity),
-        editor(entity),
-        sidebar(entity),
-        crate::spelling::settings_page(entity),
-        typst(entity),
-        crate::voice::settings_page(entity, cx),
-        graphs(entity),
-        crate::server_settings::settings_page(entity, cx),
-        crate::security::settings_page(entity, cx),
-        crate::plugins::settings_page(entity, window, cx),
-        crate::updates::settings_page(entity, cx),
-    ]
+/// The dialog's width: as wide as it grows, or what a smaller window leaves.
+fn dialog_width(window: &Window) -> Pixels {
+    ui(WIDTH).to_pixels(window.rem_size()).min(window.viewport_size().width - px(MARGIN))
+}
+
+/// The width of the open page, beside the page list.
+fn page_width(window: &Window) -> Pixels {
+    dialog_width(window) - ui(SIDEBAR_WIDTH).to_pixels(window.rem_size())
 }
 
 /// A page under a large title, with a divider inset from both sides of the content column.
@@ -452,7 +517,18 @@ fn appearance(entity: &Entity<Outliner>) -> SettingPage {
     )
     .description("Fill the window width.")
     .resets(reader(entity, false, |this, _| this.settings.wide_mode), writer(entity, |this, _, cx| this.set_wide_mode(false, cx)));
-    page("Appearance")
+    let file = {
+        let outliner = entity.downgrade();
+        Row::new("Personal Settings", move |_, _| {
+            let outliner = outliner.clone();
+            Button::new("open-settings-file").label("Open Settings File").small().outline().on_click(move |_, _, cx| {
+                outliner.update(cx, |this, cx| this.open_settings_file(cx)).ok();
+            })
+        })
+        .description("Changes to settings.toml are applied as soon as it is saved.")
+        .keywords(["settings.toml", "file", "edit", "config"])
+    };
+    page(Page::Appearance.title())
         .group(
             SettingGroup::new()
                 .item(theme.managed("theme").item())
@@ -461,6 +537,7 @@ fn appearance(entity: &Entity<Outliner>) -> SettingPage {
                 .item(wide_mode.managed("wide_mode").item()),
         )
         .group(playback(entity))
+        .group(SettingGroup::new().item(file.item()))
 }
 
 fn playback(entity: &Entity<Outliner>) -> SettingGroup {
@@ -571,7 +648,7 @@ fn editor(entity: &Entity<Outliner>) -> SettingPage {
     .description("Escape leaves a block for Normal mode, where j and k move between blocks and i, o, dd, yy and p act on them.")
     .keywords(["vim", "keyboard", "modal", "normal", "insert"])
     .resets(reader(entity, false, |this, _| this.settings.editor.vim), writer(entity, |this, _, cx| this.set_vim(false, cx)));
-    page("Editor")
+    page(Page::Editor.title())
         .group(SettingGroup::new().title("Keyboard").item(vim.managed("editor.vim").item()))
         .group(
             SettingGroup::new()
@@ -612,7 +689,7 @@ fn sidebar(entity: &Entity<Outliner>) -> SettingPage {
         switch(entity, "show-right-sidebar", |this| this.settings.right_sidebar, |this, cx| this.toggle_right(cx)),
     )
     .description("Panels such as Pages and Agent Edits, beside the page.");
-    page("Sidebar")
+    page(Page::Sidebar.title())
         .group(SettingGroup::new().title("Navigation").description("Entries listed in the left sidebar.").items(navigation))
         .group(SettingGroup::new().title("Right Sidebar").item(right.managed("right_sidebar").item()))
 }
@@ -665,7 +742,7 @@ fn typst(entity: &Entity<Outliner>) -> SettingPage {
         "The same files for all your graphs on this device. A graph's own files win.",
         Outliner::open_user_typst_folder,
     );
-    page("Typst").group(SettingGroup::new().item(editor.managed("typst_editor").item()).item(graph.item()).item(user.item()))
+    page(Page::Typst.title()).group(SettingGroup::new().item(editor.managed("typst_editor").item()).item(graph.item()).item(user.item()))
 }
 
 /// Graphs: which pages of the open graph websites show, and a way to Manage Graphs, where each
@@ -704,5 +781,5 @@ fn graphs(entity: &Entity<Outliner>) -> SettingPage {
         )
         .keywords(["publish", "public", "private", "html", "export"])
     };
-    page("Graphs").group(SettingGroup::new().item(manage.item()).item(public.item()))
+    page(Page::Graphs.title()).group(SettingGroup::new().item(manage.item()).item(public.item()))
 }

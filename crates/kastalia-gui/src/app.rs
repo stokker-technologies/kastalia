@@ -42,7 +42,7 @@ use crate::menu::{
     ResetTextSize, RestoreBackup, ShowAgentEdits, ShowBackups, ShowOutline, ShowPagesPanel, ShowShortcuts, ThemeDark, ThemeLight,
     ThemeSystem, ToggleFullScreen, ToggleRightSidebar, ToggleWideMode,
 };
-use crate::settings::{self, Choice, Panel, Settings};
+use crate::settings::{self, Changes, Choice, Panel, Settings, SettingsFile};
 use crate::slash::FileKind;
 use crate::switching::Doing;
 use crate::system::{self, Opening};
@@ -70,6 +70,11 @@ const SLOW_RESPONSE: Duration = Duration::from_millis(50);
 /// killed process loses at most the last moments of typing rather than everything since the block
 /// was entered.
 const AUTOSAVE_IDLE: Duration = Duration::from_millis(1500);
+
+/// The settings file's name in the config folder, and how often it is checked for edits made outside
+/// the app.
+const SETTINGS_FILE: &str = "settings.toml";
+const SETTINGS_CHECK: Duration = Duration::from_secs(1);
 
 /// Key context of the outliner window.
 pub const OUTLINER: &str = "Outliner";
@@ -107,8 +112,8 @@ gpui_kit::actions!(
 
 /* === Type Aliases === */
 
-/// A snapshot per save, followed by a stop signal on quit.
-type SettingsWriter = tokio::sync::mpsc::UnboundedSender<Option<(PathBuf, Settings)>>;
+/// The settings file with the keys to write there, or none to only look at it, and a stop signal on quit.
+type SettingsWriter = tokio::sync::mpsc::UnboundedSender<Option<(PathBuf, Changes)>>;
 
 /* === Structs === */
 
@@ -153,6 +158,11 @@ pub struct Outliner {
     pub(crate) config_dir: Option<PathBuf>,
     pub(crate) settings: Settings,
     settings_writer: Option<SettingsWriter>,
+
+    /// The settings as last handed to the writer or read from the file, and how often the writer was
+    /// handed changes.
+    settings_saved: Settings,
+    settings_sent: usize,
     pub(crate) settings_error: Option<SharedString>,
     /// The Settings dialog's page and search, kept while the app runs so it reopens where it was left.
     pub(crate) settings_state: Entity<gpui_kit::component::setting::SettingsState>,
@@ -216,7 +226,7 @@ pub struct Outliner {
     /// The find and replace bar, opened with Ctrl+F.
     pub(crate) find: crate::find::FindBar,
     /// The command palette, opened with Ctrl+Shift+P.
-    pub(crate) palette_state: crate::palette::Palette,
+    pub(crate) palette_state: Option<crate::palette::Palette>,
     /// What the main column shows of a page or the journals, and where it is scrolled to.
     pub(crate) stream: crate::stream::Stream,
     /// The page whose title is being edited, and its field.
@@ -381,7 +391,6 @@ impl Outliner {
         let queries = crate::query::Queries::new(window, cx);
         let search = crate::search::Search::new(window, cx);
         let find = crate::find::FindBar::new(window, cx);
-        let palette_state = crate::palette::Palette::new(window, cx);
         let title_input = cx.new(|cx| InputState::new(window, cx).placeholder("Page title"));
         let graph_form = crate::add_graph::GraphForm::new(window, cx);
         let graphs = crate::graphs::GraphsView::new(window, cx);
@@ -416,7 +425,6 @@ impl Outliner {
             cx.subscribe_in(&code_box.language, window, Self::on_code_language),
             cx.subscribe_in(&search.input, window, Self::on_search),
             cx.subscribe_in(&find.query, window, Self::on_find),
-            cx.subscribe_in(&palette_state.input, window, Self::on_palette),
             cx.subscribe_in(&find.replacement, window, Self::on_replacement),
             cx.subscribe_in(&title_input, window, Self::on_title_input),
             cx.subscribe_in(&page_list.filter, window, |_, _, _: &InputEvent, _, cx| cx.notify()),
@@ -484,8 +492,10 @@ impl Outliner {
             share,
             export,
             config_dir,
+            settings_saved: settings.clone(),
+            settings_sent: 0,
             settings,
-            settings_writer: (!is_reader).then(|| Self::settings_writer(cx)),
+            settings_writer: (!is_reader).then(|| Self::settings_writer(window, cx)),
             settings_error: None,
             settings_state,
             themes,
@@ -515,7 +525,7 @@ impl Outliner {
             queries,
             search,
             find,
-            palette_state,
+            palette_state: None,
             stream: crate::stream::Stream::default(),
             link_preview: None,
             calls: crate::calls::Calls::default(),
@@ -867,32 +877,53 @@ impl Outliner {
         cx.notify();
     }
 
-    /// The main outliner owns settings. Drain its snapshots in order, including on quit.
-    fn settings_writer(cx: &mut Context<Self>) -> SettingsWriter {
-        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel::<Option<(PathBuf, Settings)>>();
-        let worker = cx.spawn(async move |this, cx| {
-            while let Some(Some((dir, settings))) = receiver.recv().await {
-                let result = cx
-                    .background_executor()
-                    .spawn(async move {
-                        std::fs::create_dir_all(&dir)?;
-                        settings.save(&dir.join("settings.toml"))
-                    })
-                    .await;
-                this.update(cx, |this, cx| {
-                    if let Err(error) = result {
+    /// The main outliner owns `settings.toml`. One worker writes its changes in order, including on quit,
+    /// and looks every second whether the file was edited outside the app.
+    fn settings_writer(window: &mut Window, cx: &mut Context<Self>) -> SettingsWriter {
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel::<Option<(PathBuf, Changes)>>();
+        let worker = cx.spawn_in(window, async move |this, cx| {
+            let mut file = SettingsFile::default();
+            let mut received = 0;
+            while let Some(Some((path, changes))) = receiver.recv().await {
+                let saving = !changes.is_empty();
+                received += usize::from(saving);
+                let work = cx.background_executor().spawn(async move {
+                    let result = file.sync(&path, changes);
+                    (file, result)
+                });
+                let result;
+                (file, result) = work.await;
+                this.update_in(cx, |this, window, cx| match result {
+                    Ok(settings) => {
+                        this.settings_synced(cx);
+                        // Changes Still on Their Way to the File Come Back With the Rest of It.
+                        if let Some(settings) = settings.filter(|_| received == this.settings_sent) {
+                            this.adopt_settings(settings, window, cx);
+                        }
+                    }
+                    Err(error) if saving || this.settings_error.as_deref() != Some(error.as_str()) => {
                         this.settings_failed(error);
                         cx.notify();
-                    } else if let Some(previous) = this.settings_error.take() {
-                        if this.notice.as_ref() == Some(&previous) {
-                            this.notice = None;
-                        }
-                        cx.notify();
                     }
+                    Err(_) => {}
                 })
                 .ok();
             }
         });
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(SETTINGS_CHECK).await;
+                let alive = this.update(cx, |this, _| {
+                    if let (Some(dir), Some(writer)) = (&this.config_dir, &this.settings_writer) {
+                        writer.send(Some((dir.join(SETTINGS_FILE), Changes::new()))).ok();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         let stop = sender.clone();
         let mut worker = Some(worker);
         App::on_app_quit(cx, move |_| {
@@ -910,20 +941,91 @@ impl Outliner {
         sender
     }
 
-    fn settings_failed(&mut self, error: impl std::fmt::Display) {
-        tracing::warn!(%error, "cannot save settings");
-        let message = SharedString::from(format!("Settings could not be saved. Changes may be lost after restart. {error}"));
+    fn settings_failed(&mut self, error: impl Into<SharedString>) {
+        let message = error.into();
+        tracing::warn!("{message}");
         self.notice = Some(message.clone());
         self.settings_error = Some(message);
         self.voice.settings_save_failed();
     }
 
+    /// Takes back what was said about a file that could not be read or written.
+    fn settings_synced(&mut self, cx: &mut Context<Self>) {
+        if let Some(previous) = self.settings_error.take() {
+            if self.notice.as_ref() == Some(&previous) {
+                self.notice = None;
+            }
+            cx.notify();
+        }
+    }
+
     pub(crate) fn save_settings(&mut self) {
         crate::policy::get().apply(&mut self.settings);
         let (Some(dir), Some(writer)) = (&self.config_dir, &self.settings_writer) else { return };
-        if writer.send(Some((dir.clone(), self.settings.clone()))).is_err() {
-            self.settings_failed("The settings writer stopped.");
+        let changes = match self.settings.changes_since(&self.settings_saved) {
+            Ok(changes) if changes.is_empty() => return,
+            Ok(changes) => changes,
+            Err(error) => return self.settings_failed(error.to_string()),
+        };
+        if writer.send(Some((dir.join(SETTINGS_FILE), changes))).is_err() {
+            return self.settings_failed("The settings writer stopped, so changes may be lost after restart.");
         }
+        self.settings_saved = self.settings.clone();
+        self.settings_sent += 1;
+    }
+
+    /// Takes over settings read from the file, with what each control in Settings does beside changing its
+    /// value. A locked window stays locked, and the graph to start with is only for the next start.
+    fn adopt_settings(&mut self, mut settings: Settings, window: &mut Window, cx: &mut Context<Self>) {
+        crate::policy::get().apply(&mut settings);
+        if settings == self.settings {
+            return;
+        }
+        self.settings_saved = settings.clone();
+        let old = std::mem::replace(&mut self.settings, settings);
+        if (old.right_sidebar, old.panel) != (self.settings.right_sidebar, self.settings.panel) {
+            self.leave_aside(None);
+        }
+        let playback = self.settings.playback;
+        self.media.update(cx, |player, cx| player.adopt(old.playback, playback, cx));
+        if (old.spelling.enabled, &old.spelling.languages) != (self.settings.spelling.enabled, &self.settings.spelling.languages) {
+            self.load_spelling(cx);
+        }
+        if self.settings.editor.prune_journals && !old.editor.prune_journals {
+            self.prune_journals();
+        }
+        if old.plugin_developer_mode != self.settings.plugin_developer_mode {
+            self.restart_plugins(window, cx);
+        }
+        let approved = self.settings.agents.get(&self.graph_name);
+        if approved != old.agents.get(&self.graph_name) {
+            self.agents.set_approved(approved.cloned().unwrap_or_default());
+        }
+        if old.graph_view.get(&self.graph_name) != self.settings.graph_view.get(&self.graph_name) {
+            self.fill_graph_filter(window, cx);
+            self.graph_board.refit();
+        }
+        self.apply_theme(window, cx);
+        cx.notify();
+    }
+
+    /// Opens `settings.toml` in the app for its type, making it first when nothing was saved yet.
+    pub(crate) fn open_settings_file(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.config_dir.as_ref().map(|dir| dir.join(SETTINGS_FILE)) else { return };
+        let made = path.parent().map_or(Ok(()), std::fs::create_dir_all);
+        match made.and_then(|()| std::fs::File::create_new(&path)) {
+            Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
+                self.notice = Some(format!("Cannot open {}: {error}", path.display()).into());
+                return cx.notify();
+            }
+            _ => {}
+        }
+        Self::open_path(path.clone(), system::open, cx, move |this, opened, cx| {
+            if !matches!(opened, Opening::Done) {
+                this.notice = Some(format!("No app opens settings.toml. It is at {}.", path.display()).into());
+                cx.notify();
+            }
+        });
     }
 
     pub(crate) fn toggle_hidden(&mut self, entry: &str, cx: &mut Context<Self>) {
@@ -1017,7 +1119,7 @@ impl Outliner {
             }
             // Focus Moving Into the Code Box Keeps the Block Edited.
             // A Failed Commit Keeps the Edit Open, So the Typed Text Is Not Lost.
-            InputEvent::Blur if self.code_box.open.is_none() && !self.palette_state.open => {
+            InputEvent::Blur if self.code_box.open.is_none() && self.palette_state.is_none() => {
                 if self.commit_text(window, cx) {
                     self.stop_editing();
                 }
@@ -1675,6 +1777,21 @@ impl Outliner {
         }
     }
 
+    /// Whether going back, or going forward again, leads to a view that is still there.
+    pub(crate) fn can_travel(&self, back: bool) -> bool {
+        let routes = if back { &self.back } else { &self.forward };
+        routes.iter().any(|route| self.still_there(*route))
+    }
+
+    /// Ends the edit when the focus is no longer in the block, as when a dialog took it.
+    pub(crate) fn end_left_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let editing = self.editor.focus_handle(cx).is_focused(window) || self.code_box.focus.contains_focused(window, cx);
+        if self.editing.is_some() && !editing && self.commit_text(window, cx) {
+            self.stop_editing();
+            cx.notify();
+        }
+    }
+
     fn still_there(&self, route: Route) -> bool {
         match route {
             Route::Page(page) | Route::Block(page) => self.workspace.read(|graph| graph.node(page).is_some()),
@@ -2197,7 +2314,10 @@ impl Render for Outliner {
                 window.toggle_fullscreen();
             }))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| this.open_search(window, cx)))
-            .on_action(cx.listener(|this, _: &crate::palette::OpenCommandPalette, window, cx| this.open_palette(window, cx)))
+            .on_action(cx.listener(|_, _: &crate::palette::OpenCommandPalette, window, cx| {
+                // A Closing Menu Gives the Focus Back First, So the Palette Can Return It There.
+                cx.defer_in(window, |this, window, cx| this.open_palette(window, cx));
+            }))
             .on_action(cx.listener(|this, _: &crate::welcome::ShowWelcome, window, cx| this.show_welcome(window, cx)))
             .on_action(cx.listener(|this, _: &crate::whats_new::ShowWhatsNew, window, cx| this.show_whats_new(window, cx)))
             .on_action(cx.listener(|this, _: &crate::zoom::ZoomIn, window, cx| this.zoom_in(window, cx)))
@@ -2245,7 +2365,7 @@ impl Render for Outliner {
             .on_action(cx.listener(|_, _: &OpenSettings, window, cx| {
                 // A Closing Menu Gives the Focus Back First, So the Dialog Keeps It and Escape Closes It.
                 let outliner = cx.entity().downgrade();
-                window.defer(cx, move |window, cx| crate::settings_dialog::open(window, cx, outliner));
+                window.defer(cx, move |window, cx| crate::settings_dialog::open(window, cx, outliner, None));
             }))
             .bg(palette.ground)
             .text_color(palette.ink)
@@ -2270,7 +2390,7 @@ impl Render for Outliner {
             .children(self.render_diagram_board(cx))
             .children(self.render_image_board(cx))
             .children(self.render_search(cx))
-            .children(self.render_palette(cx))
+            .children(self.render_palette(window, cx))
             .children(self.render_link_preview(cx))
             .children(self.render_call_docs(window.viewport_size().height, cx))
             .children(self.render_vim_badge())
@@ -3480,29 +3600,150 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
+    fn settings_follow_edits_made_outside_the_app(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let config = tempfile::tempdir().unwrap();
+        let path = config.path().join(super::SETTINGS_FILE);
+        outliner.update(cx, |this, _| this.config_dir = Some(config.path().to_owned()));
+        let wait = |cx: &mut TestAppContext| {
+            cx.executor().advance_clock(super::SETTINGS_CHECK);
+            cx.run_until_parked();
+        };
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.set_zoom(1.2, window, cx)));
+        assert_eq!(std::fs::read_to_string(&path).unwrap().trim(), "zoom = 120", "only what changed is written");
+
+        std::fs::write(&path, "zoom = 150\nwide_mode = true\nplayback.speed = 1.5\nagents.Test = []").unwrap();
+        wait(cx);
+        cx.read(|cx| {
+            let this = outliner.read(cx);
+            assert_eq!((this.settings.zoom, this.settings.wide_mode), (Some(150), true));
+            assert!((crate::theme::zoom(cx) - 1.5).abs() < 0.001, "the text grows at once");
+            assert_eq!(this.settings.playback.speed, 1.5);
+        });
+
+        // An Edit Not Seen Yet Survives a Change Made in the App.
+        std::fs::write(&path, "zoom = 90\nwide_mode = true").unwrap();
+        outliner.update(cx, |this, cx| this.set_vim(true, cx));
+        cx.run_until_parked();
+        let saved = crate::settings::Settings::load(&path);
+        assert!(saved.editor.vim && saved.wide_mode);
+        assert_eq!(saved.zoom, Some(90));
+        outliner.read_with(cx, |this, _| assert_eq!(this.settings, saved));
+
+        // A File With a Mistake Is Kept as It Is, and Said to Be Broken, Until It Is Mended.
+        std::fs::write(&path, "zoom = ").unwrap();
+        wait(cx);
+        outliner.update(cx, |this, cx| {
+            assert!(this.settings_error.as_deref().unwrap().contains("cannot be read"));
+            assert_eq!(this.settings, saved, "the settings stay");
+            this.set_wide_mode(false, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "zoom = ");
+        std::fs::write(&path, "zoom = 110\nwide_mode = true").unwrap();
+        wait(cx);
+        let saved = crate::settings::Settings::load(&path);
+        assert_eq!((saved.zoom, saved.wide_mode), (Some(110), false), "the change made meanwhile is saved");
+        outliner.read_with(cx, |this, _| {
+            assert_eq!(this.settings, saved);
+            assert!(this.settings_error.is_none() && this.notice.is_none());
+        });
+    }
+
+    #[gpui_kit::test]
     fn command_palette_runs_menu_commands(cx: &mut TestAppContext) {
         let (window, outliner) = open(cx);
         let before = outliner.read_with(cx, |this, _| this.settings.right_sidebar);
-        act(window, cx, |window, cx| window.press(&format!("{}-shift-p", if cfg!(target_os = "macos") { "cmd" } else { "ctrl" }), cx));
-        outliner.read_with(cx, |this, _| {
-            assert!(this.palette_state.open, "Ctrl+Shift+P opens the palette");
-            assert!(this.palette_state.commands.iter().any(|command| command.title == "Find and Replace" && command.path == "Edit"));
-            let find = this.palette_state.commands.iter().find(|command| command.title == "Find").unwrap();
-            assert_eq!(
-                find.keys.as_deref(),
-                Some(if cfg!(target_os = "macos") { "⌘F" } else { "Ctrl+F" }),
-                "shortcuts show beside commands"
-            );
+        act(window, cx, |window, cx| window.press(&secondary("shift-p"), cx));
+        outliner.read_with(cx, |this, cx| {
+            let commands = &this.palette_state.as_ref().expect("Ctrl+Shift+P opens the palette").commands;
+            assert!(commands.iter().any(|command| command.title == "Find and Replace" && command.path == "Edit"));
+            let find = commands.iter().find(|command| command.title == "Find").unwrap();
+            let keys = gpui_kit::Keystroke::parse_with_os(&secondary("f"), cx.platform_info().os).unwrap();
+            assert_eq!(find.keys, [keys], "shortcuts show beside commands");
         });
         act(window, cx, |window, cx| window.input("right side", cx));
         act(window, cx, |window, cx| window.press("enter", cx));
         outliner.read_with(cx, |this, _| {
-            assert!(!this.palette_state.open);
+            assert!(this.palette_state.is_none());
             assert_ne!(this.settings.right_sidebar, before, "Enter runs the picked command");
         });
         act(window, cx, |window, cx| window.dispatch_action(Box::new(crate::palette::OpenCommandPalette), cx));
+        act(window, cx, |window, cx| window.input("theme", cx));
+        let state = outliner.read_with(cx, |this, _| this.palette_state.as_ref().unwrap().state.clone());
+        let row = |cx: &mut TestAppContext| state.read_with(cx, |state, _| state.selected_index().map(|index| index.row));
+        let last = state.read_with(cx, |state, _| state.matched_count() - 1);
+        assert_eq!(row(cx), Some(0));
+        act(window, cx, |window, cx| window.press("down", cx));
+        assert_eq!(row(cx), Some(1));
+        act(window, cx, |window, cx| window.press("up", cx));
+        act(window, cx, |window, cx| window.press("up", cx));
+        assert_eq!(row(cx), Some(last), "Up from the first row goes to the last");
         act(window, cx, |window, cx| window.press("escape", cx));
-        outliner.read_with(cx, |this, _| assert!(!this.palette_state.open, "Escape closes it"));
+        outliner.read_with(cx, |this, _| assert!(this.palette_state.is_none(), "Escape closes it, whatever was typed"));
+    }
+
+    #[gpui_kit::test]
+    fn the_palette_offers_only_what_can_run_and_goes_on_editing(cx: &mut TestAppContext) {
+        use gpui_kit::component::WindowExt as _;
+        let (window, outliner) = open(cx);
+        let open_palette = |cx: &mut TestAppContext| act(window, cx, |window, cx| window.press(&secondary("shift-p"), cx));
+        let titles = |cx: &mut TestAppContext| -> Vec<String> {
+            outliner.read_with(cx, |this, _| this.palette_state.as_ref().unwrap().commands.iter().map(|each| each.title.clone()).collect())
+        };
+        let block_only = ["Zoom Into Block", "Turn Block Into Page", "Text to Speech", "Dictate"];
+        let block = outliner.update(cx, |this, _| {
+            let today = this.workspace.today().unwrap();
+            this.workspace.read(|graph| graph.node(today).unwrap().children[0])
+        });
+
+        open_palette(cx);
+        let shown = titles(cx);
+        for title in
+            block_only.iter().chain(&["Back", "Forward", "Zoom Out of Block", "Insert Timestamp", "Page Settings", "Command Palette"])
+        {
+            assert!(!shown.iter().any(|each| each == title), "{title} cannot run");
+        }
+        for page in crate::settings_dialog::Page::all() {
+            assert!(shown.iter().any(|each| each == page.title()), "{} is a page of Settings", page.title());
+        }
+        act(window, cx, |window, cx| window.press("escape", cx));
+
+        // While a Block Is Edited, Its Commands Are There, and Closing the Palette Goes On Typing in It.
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.edit(block, super::Caret::End, window, cx)));
+        act(window, cx, |window, cx| window.input("one", cx));
+        open_palette(cx);
+        let shown = titles(cx);
+        assert!(block_only.iter().all(|title| shown.iter().any(|each| each == title)), "{shown:?}");
+        act(window, cx, |window, cx| window.press("escape", cx));
+        act(window, cx, |window, cx| window.input(" two", cx));
+        outliner.read_with(cx, |this, cx| {
+            assert_eq!(this.editing, Some(block));
+            assert_eq!(this.editor.read(cx).value().as_ref(), "one two");
+        });
+
+        // A Command Acts on the Edited Block.
+        open_palette(cx);
+        act(window, cx, |window, cx| window.input("zoom into", cx));
+        act(window, cx, |window, cx| window.press("enter", cx));
+        outliner.read_with(cx, |this, _| assert_eq!(this.route, Route::Block(block)));
+        open_palette(cx);
+        let shown = titles(cx);
+        assert!(["Back", "Zoom Out of Block"].iter().all(|title| shown.iter().any(|each| each == title)));
+        act(window, cx, |window, cx| window.press("escape", cx));
+
+        // A Page of Settings Opens There, and Ends the Edit Like Any Dialog.
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.edit(block, super::Caret::End, window, cx)));
+        open_palette(cx);
+        act(window, cx, |window, cx| window.input("settings updates", cx));
+        act(window, cx, |window, cx| window.press("enter", cx));
+        act(window, cx, |window, cx| assert!(window.has_active_dialog(cx)));
+        outliner.read_with(cx, |this, cx| {
+            let page = this.settings_state.read(cx).selected_index().page_ix;
+            assert_eq!(crate::settings_dialog::Page::all().nth(page), Some(crate::settings_dialog::Page::Updates));
+            assert_eq!(this.editing, None);
+            assert_eq!(this.workspace.read(|graph| graph.node(block).unwrap().content.clone()), "one two");
+        });
     }
 
     #[gpui_kit::test]

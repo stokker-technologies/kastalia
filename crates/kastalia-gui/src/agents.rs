@@ -165,6 +165,11 @@ impl Agents {
         &self.approved
     }
 
+    /// Replaces the approvals, as after the settings file was edited.
+    pub fn set_approved(&mut self, approved: BTreeSet<String>) {
+        self.approved = approved;
+    }
+
     /// Whether `principal` may write, must be asked, or was declined.
     pub fn admit(&self, principal: &str) -> Admit {
         if principal.starts_with("plugin:") {

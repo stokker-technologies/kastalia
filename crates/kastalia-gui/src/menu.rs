@@ -290,6 +290,11 @@ impl Menus {
 
 /* === Public Functions === */
 
+/// The name keybinding files give `action`: `GoBack` for `kastalia::GoBack`.
+pub fn command_name(action: &dyn gpui_kit::Action) -> &'static str {
+    action.name().rsplit("::").next().unwrap_or_default()
+}
+
 /* === Private Functions === */
 
 fn checked(name: &str, action: impl gpui_kit::Action, checked: bool) -> MenuItem {

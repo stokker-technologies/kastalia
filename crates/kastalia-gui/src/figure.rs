@@ -202,7 +202,7 @@ impl Outliner {
 
     /// The block an export command acts on: the diagram in full screen, the open drawing, or the
     /// one drawing or diagram block being edited or selected.
-    fn figure_target(&self) -> Option<NodeId> {
+    pub(crate) fn figure_target(&self) -> Option<NodeId> {
         let selected = self.selected();
         let candidates = [
             self.diagram_board.as_ref().map(|board| board.block),

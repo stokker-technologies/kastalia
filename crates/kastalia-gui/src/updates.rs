@@ -520,7 +520,7 @@ pub(crate) fn feed(updates: &settings::Updates) -> String {
 pub(crate) fn settings_page(entity: &Entity<Outliner>, cx: &App) -> SettingPage {
     use crate::settings_dialog::Row;
     let this = entity.read(cx);
-    let page = crate::settings_dialog::page("Updates");
+    let page = crate::settings_dialog::page(crate::settings_dialog::Page::Updates.title());
     let version = format!("Version {}", env!("CARGO_PKG_VERSION"));
     if turned_off() {
         if crate::policy::get().updates_off() {

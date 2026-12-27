@@ -1,5 +1,6 @@
 # Kastalia default keybindings. This file is rewritten on every start, so put your own in
-# user.toml beside it: a binding there replaces the same keys here, and "" turns one off.
+# user.toml beside it: a binding there replaces the same keys here, also when they are written
+# another way ("ctrl-k" for "secondary-k" on Windows and Linux), and "" turns one off.
 #
 # Each table is a context: Global works everywhere, Outliner in the window, Editor while a block is
 # being edited, DrawingText while a text box of a drawing is edited or selected, Selection while blocks are selected, VimNormal in Vim mode while no block is being

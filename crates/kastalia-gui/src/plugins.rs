@@ -45,7 +45,7 @@ use kastalia_protocol::plugin::v1::{BadgeState, InvokeCommandRequest, SetBadgeRe
 use crate::app::Outliner;
 use crate::components::{h_stack, v_stack};
 use crate::dialog::{Confirm, Form};
-use crate::settings_dialog::{Row, page};
+use crate::settings_dialog::{Page, Row, page};
 use crate::theme::{Palette, mono_family, ui};
 use kastalia_domain::NodeId;
 
@@ -585,10 +585,15 @@ impl Outliner {
         }
         self.settings.plugin_developer_mode = on;
         self.save_settings();
+        self.restart_plugins(window, cx);
+        cx.notify();
+    }
+
+    /// Starts the graph's plugins again, under the settings as they are now.
+    pub(crate) fn restart_plugins(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(host) = self.service.as_ref().map(|service| service.host.clone()) {
             self.start_plugins(&host, window, cx);
         }
-        cx.notify();
     }
 
     /// Runs a plugin command on the focused block, the selection and the page.
@@ -812,7 +817,7 @@ pub(crate) fn settings_page(entity: &Entity<Outliner>, window: &mut Window, cx: 
         .description("Install and run plugins no source has signed. Use only plugins you trust.")
         .keywords(["plugins", "unsigned", "developer"])
     };
-    let page = page("Plugins").group(SettingGroup::new().item(developer.managed("plugin_developer_mode").item()));
+    let page = page(Page::Plugins.title()).group(SettingGroup::new().item(developer.managed("plugin_developer_mode").item()));
     let installed = SettingGroup::new().title("Installed").description(format!("Plugins for {} on this device.", this.graph_name));
     let installed = match &this.plugins.state {
         State::Off => installed.item(Row::text("Plugins Are Off").description("This copy of the app runs no plugins.").item()),

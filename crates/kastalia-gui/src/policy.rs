@@ -173,15 +173,6 @@ impl Policy {
         self.copy_locked(settings, &self.values);
     }
 
-    /// Keep the person's own values on disk, so removing a lock restores them.
-    pub(crate) fn personal(&self, settings: &Settings, path: &Path) -> Settings {
-        let mut saved = settings.clone();
-        if !self.rules.settings.is_empty() {
-            self.copy_locked(&mut saved, &Settings::load_personal(path));
-        }
-        saved
-    }
-
     pub(crate) fn plugins(&'static self, developer_mode: bool) -> kastalia_plugins::runtime::Policy {
         kastalia_plugins::runtime::Policy {
             developer_mode: developer_mode && self.locked("plugin_developer_mode").is_none(),
@@ -408,9 +399,12 @@ mod tests {
         assert!(settings.lock.enabled && !settings.plugin_developer_mode && !settings.updates.automatic());
         assert_eq!((settings.lock.after, settings.zoom), (10, Some(110)));
         assert_eq!(settings.updates.feed.as_deref(), Some("https://updates.example/feed"));
+        // The Person's Own Values Stay on Disk, So Removing a Lock Restores Them.
+        let applied = settings.clone();
         settings.wide_mode = true;
-        let personal = policy.personal(&settings, &path);
+        let changes = settings.changes_since(&applied).unwrap();
+        let personal = crate::settings::SettingsFile::default().sync(&path, changes).unwrap().unwrap();
         assert!(personal.plugin_developer_mode && personal.wide_mode && !personal.lock.enabled);
-        assert_eq!(personal.lock.after, 1);
+        assert_eq!((personal.lock.after, personal.zoom), (1, None));
     }
 }
