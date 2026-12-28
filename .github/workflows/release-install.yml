@@ -1,0 +1,108 @@
+name: Release Install Check
+on:
+  push:
+    branches: [test/release-install]
+permissions:
+  contents: read
+env:
+  BASE: https://github.com/stokker-technologies/kastalia/releases/download
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+    - shell: pwsh
+      run: |
+        function Shot($name) {
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($i).CopyFromScreen(0, 0, 0, 0, $i.Size)
+          $s = New-Object System.Drawing.Bitmap $i, ([int]($b.Width * 0.75)), ([int]($b.Height * 0.75))
+          $s.Save("$PWD\$name.jpg", [System.Drawing.Imaging.ImageFormat]::Jpeg)
+          "SHOT $name " + [Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\$name.jpg"))
+        }
+        curl.exe -sSLfo setup11.exe "$env:BASE/v0.1.11/kastalia-0.1.11-windows-x86_64-setup.exe"
+        curl.exe -sSLfo setup12.exe "$env:BASE/v0.1.12/kastalia-0.1.12-windows-x86_64-setup.exe"
+        "SIGNATURE " + (Get-AuthenticodeSignature setup12.exe).Status
+        Start-Process .\setup11.exe -ArgumentList /S -Wait
+        $exe = Get-ChildItem $env:LOCALAPPDATA, $env:ProgramFiles, "$env:LOCALAPPDATA\Programs" -Filter kastalia.exe -Recurse -Depth 3 -ErrorAction SilentlyContinue | Select-Object -First 1
+        $dir = $exe.FullName | Split-Path; if ((Split-Path $dir -Leaf) -eq 'bin') { $dir = Split-Path $dir }
+        "INSTALLED $dir"; Get-ChildItem $dir | Format-Table Name, Length
+        & "$dir\bin\kastalia.exe" --version
+        New-Item -ItemType Directory notes | Out-Null; "- before the update [[Alpha]]" | Set-Content notes\First.md
+        & "$dir\bin\kastalia.exe" import notes default --create
+        $p = Start-Process "$dir\kastalia.exe" -PassThru
+        Start-Sleep 20; Shot start
+        $cache = "$env:LOCALAPPDATA\Kastalia"
+        foreach ($i in 1..24) { if (Get-ChildItem $cache -Filter staged.json -Recurse -ErrorAction SilentlyContinue) { "STAGED after $($i*5)s"; break }; Start-Sleep 5 }
+        Shot staged
+        Get-ChildItem $cache -Recurse -Depth 4 | Select-Object -First 40 FullName
+        "CLOSE " + $p.CloseMainWindow(); $p.WaitForExit(30000)
+        Start-Sleep 25
+        & "$dir\bin\kastalia.exe" --version
+        Get-ChildItem $cache -Filter helper.log -Recurse -ErrorAction SilentlyContinue | Get-Content
+        (Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Kastalia -ErrorAction SilentlyContinue).DisplayVersion
+        Get-ChildItem $dir | Format-Table Name, Length
+        $p = Start-Process "$dir\kastalia.exe" -PassThru; Start-Sleep 20; Shot updated
+        $p.CloseMainWindow(); $p.WaitForExit(20000)
+        & "$dir\bin\kastalia.exe" export default out.md --format markdown; Get-ChildItem out.md -Recurse; Get-ChildItem out.md -Recurse -File | Get-Content
+        Get-ChildItem $env:APPDATA\Kastalia, $env:LOCALAPPDATA\Kastalia -Recurse -Filter *.db | Select-Object FullName, Length
+        exit 0
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+    - run: |
+        shot() { screencapture -x -t jpg $1.jpg && sips -Z 1100 $1.jpg >/dev/null && echo "SHOT $1 $(base64 -i $1.jpg | tr -d '\n')"; }
+        say() { echo "== $*"; }
+        sw_vers; uname -m
+        for v in 11 12; do curl -sSLf $BASE/v0.1.$v/kastalia-0.1.$v-macos-universal.tar.gz | tar xz; done
+        A=$PWD/kastalia-0.1.12-macos-universal/Kastalia.app
+        quarantine() { xattr -w com.apple.quarantine "0083;$(printf %x $(date +%s));Safari;$(uuidgen)" "$1"; }
+        check() { codesign --verify --deep --strict -vv "$1"; echo "verify $?"; spctl -a -t exec -vv "$1"; echo "assess $?"; }
+        say As Released; check $A
+        say Downloaded and Opened as Released
+        ditto $A /Applications/Released.app; quarantine /Applications/Released.app; open /Applications/Released.app; echo "open $?"; sleep 8; shot released
+        osascript -e 'tell application "System Events" to get value of static texts of windows of (processes whose name is "CoreServicesUIAgent")' || true
+        killall CoreServicesUIAgent || true
+        say Signed Ad Hoc as cargo-packager Would
+        S=/Applications/Adhoc.app; ditto $A $S
+        printf '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>com.apple.security.device.audio-input</key><true/><key>com.apple.security.cs.allow-jit</key><true/><key>com.apple.security.cs.allow-unsigned-executable-memory</key><true/></dict></plist>' > e.plist
+        for f in $S/Contents/MacOS/kastalia-serve $S/Contents/MacOS/kastalia-mcp $S/Contents/MacOS/kastalia $S; do codesign --force -s - --entitlements e.plist --options runtime --timestamp "$f"; echo "sign $?"; done
+        check $S; quarantine $S; open $S; echo "open $?"; sleep 8; shot adhoc
+        osascript -e 'tell application "System Events" to get value of static texts of windows of (processes whose name is "CoreServicesUIAgent")' || true
+        killall CoreServicesUIAgent || true
+        say Opened After Allowing It; xattr -d com.apple.quarantine $S; open $S; sleep 12; shot adhoc-allowed; pgrep -fl Adhoc.app; $S/Contents/MacOS/kastalia --version
+        pkill -f Adhoc.app; sleep 2
+        say Update 0.1.11
+        rm -rf ~/Library/Caches/*astalia* ~/Library/Application\ Support/*astalia*
+        ditto kastalia-0.1.11-macos-universal/Kastalia.app /Applications/Kastalia.app
+        K=/Applications/Kastalia.app/Contents/MacOS/kastalia; mkdir notes; echo '- before the update [[Alpha]]' > notes/First.md
+        $K import notes default --create; open /Applications/Kastalia.app
+        for i in $(seq 1 24); do sleep 5; find ~/Library/Caches ~/Library/Application\ Support -name staged.json 2>/dev/null | grep -q . && echo "STAGED after $((i*5))s" && break; done; shot staged
+        osascript -e 'tell application "Kastalia" to quit'; sleep 12; pgrep -fl Kastalia.app
+        $K --version; defaults read /Applications/Kastalia.app/Contents/Info CFBundleShortVersionString; ls -a /Applications | grep -i kast
+        open /Applications/Kastalia.app; sleep 15; shot updated; osascript -e 'tell application "Kastalia" to quit'; sleep 5
+        $K export default out.md --format markdown; find out.md -type f -exec cat {} \;
+        find ~/Library -name '*.db' -path '*astalia*'
+      shell: bash {0}
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [ubuntu:22.04, debian:12, fedora:latest]
+    container: ${{ matrix.image }}
+    steps:
+    - shell: bash
+      run: |
+        if command -v dnf >/dev/null; then
+          dnf install -y -q curl xorg-x11-server-Xvfb ImageMagick mesa-vulkan-drivers $BASE/v0.1.12/kastalia-0.1.12-linux-x86_64.rpm 2>&1 | tail -4
+        else
+          export DEBIAN_FRONTEND=noninteractive; apt-get update -qq; apt-get install -y -qq curl ca-certificates xvfb imagemagick mesa-vulkan-drivers >/dev/null 2>&1
+          curl -sSLfo k.deb $BASE/v0.1.12/kastalia-0.1.12-linux-x86_64.deb; apt-get install -y -qq ./k.deb 2>&1 | tail -4
+        fi
+        ldd /usr/bin/kastalia | grep 'not found'; kastalia --version
+        Xvfb :9 -screen 0 1200x800x24 & sleep 2; export DISPLAY=:9 HOME=/root; timeout 40 kastalia > app.log 2>&1 & sleep 25; import -window root s.png; convert s.png -quality 60 s.jpg; echo "SHOT linux $(base64 -w0 s.jpg)"; tail -5 app.log; exit 0
