@@ -31,9 +31,10 @@ taplo = "0.10.0"
 
 # Release and Signing
 "aqua:EmbarkStudios/cargo-deny" = "0.22.3"
+# Signs SHA256SUMS; Only Linux Runners Publish Releases.
+"aqua:jedisct1/minisign" = { version = "2.0.1", os = ["linux"] }
 "cargo:cargo-generate-rpm" = { version = "0.21.1", os = ["linux"] }
 "cargo:cargo-packager" = "0.11.8"
-"aqua:jedisct1/minisign" = "2.0.1"
 "github:CycloneDX/cyclonedx-rust-cargo" = "cargo-cyclonedx-0.5.10"
 "github:EmbarkStudios/cargo-about" = "0.9.3"
 git-cliff = "2.14.2"
@@ -214,6 +215,21 @@ hide = true
 description = "Tag the Merged Release Review and Fast-Forward main"
 usage = 'flag "--sha <revision>" help="The Merged Release Review to Tag"'
 run = "python tools/scripts/release.py tag{% if usage.sha %} --sha {{usage.sha}}{% endif %}"
+
+[tasks."release:sign"]
+hide = true
+description = "Sign the Release's SHA256SUMS When a Public Key Is Declared"
+usage = """
+flag "--tag <tag>" help="The Release's Tag"
+flag "--rehearse" help="Sign and Check a Throwaway File With a Throwaway Key"
+"""
+run = "python tools/scripts/release.py sign{% if usage.tag %} --tag {{usage.tag}}{% endif %}{% if usage.rehearse %} --rehearse{% endif %}"
+
+[tasks."release:verify"]
+hide = true
+description = "Check the Signature and Digests of the Published Release"
+usage = 'flag "--tag <tag>" help="Tag of the Published Release"'
+run = "python tools/scripts/release.py verify --tag {{usage.tag}}"
 
 [tasks."release:crates"]
 hide = true
