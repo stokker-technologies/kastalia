@@ -29,6 +29,7 @@ use tokio_util::sync::CancellationToken;
 use crate::agents::Agents;
 use crate::config::Config;
 use crate::graphs::GraphRoutes;
+use crate::housekeeping::{self, Usage};
 use crate::login::{self, Logins};
 use crate::plans::Quota;
 use crate::relay::{Relays, Released};
@@ -50,12 +51,6 @@ const STAGING: &str = ".new-";
 
 /// The device id of the app that runs this server, which signs in to it without a stored device.
 pub const OWN_DEVICE: &str = "this-device";
-
-/// Where deleted graphs go, so an operator can still recover one by hand.
-const DELETED: &str = "deleted";
-
-/// Where a server puts the data of a version it cannot carry over.
-const OLD: &str = "old";
 
 /// How long a deleted graph waits for the streams still following it before the next start has to
 /// move its folder aside.
@@ -222,6 +217,22 @@ impl Server {
         }
         // Someone Whose Access Just Ended May Still Follow Along.
         self.access_changed();
+    }
+
+    /// Deletes the removed graphs and the data of older versions that were kept long enough.
+    pub(crate) fn sweep(&self) {
+        // A Server Without a Data Folder Has None, and Must Not Look for Them Where It Was Started.
+        if !self.shared.config.in_memory() {
+            housekeeping::sweep(&self.shared.config.data, now());
+        }
+    }
+
+    /// What takes up space in the data folder. Reads the disk, so call it off the async threads.
+    pub(crate) fn usage(&self) -> Usage {
+        match self.shared.config.in_memory() {
+            true => Usage::default(),
+            false => housekeeping::usage(&self.shared.config, !self.is_in_an_app()),
+        }
     }
 
     /// Asks the login service again about everyone it was not asked about for a day, so a plan that
@@ -599,16 +610,18 @@ impl Server {
         }
     }
 
-    /// Moves a deleted graph's folder to the deleted folder, if it is still there.
+    /// Moves a deleted graph's folder aside, if it is still there. [`Server::sweep`] deletes it later.
     fn retire(&self, id: &str) -> Result<()> {
         let folder = self.graph_folder(id);
         if !folder.exists() {
             return Ok(());
         }
         tracing::info!(graph = %id, "moving aside the folder of a deleted graph");
-        let deleted = self.shared.config.data.join(DELETED);
-        std::fs::create_dir_all(&deleted)?;
-        match std::fs::rename(folder, deleted.join(format!("{id}-{}", now()))) {
+        let aside = housekeeping::removed_folder(&self.shared.config.data, id, now());
+        if let Some(deleted) = aside.parent() {
+            std::fs::create_dir_all(deleted)?;
+        }
+        match std::fs::rename(folder, aside) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
             _ => Ok(()),
         }
@@ -660,11 +673,11 @@ pub fn now() -> i64 {
 
 /// Makes room for this version when the data folder holds an older one, whose accounts, keys and
 /// sealed graphs cannot be carried over: moves them to a dated folder in `old`, from where an
-/// operator can bring them back, and returns it.
+/// operator can bring them back for 30 days, and returns it.
 fn set_aside(config: &Config) -> Result<Option<PathBuf>> {
     let database = config.data.join(CONTROL);
     let Some(found) = Control::version_at(&database)?.filter(|found| (1..control::OLDEST).contains(found)) else { return Ok(None) };
-    let old = config.data.join(OLD).join(format!("version-{found}-{}", now()));
+    let old = housekeeping::old_folder(&config.data, found, now());
     std::fs::create_dir_all(&old)?;
     if config.library.exists() {
         std::fs::rename(&config.library, old.join("graphs"))?;
@@ -676,7 +689,7 @@ fn set_aside(config: &Config) -> Result<Option<PathBuf>> {
             std::fs::rename(from, old.join(format!("{CONTROL}{suffix}")))?;
         }
     }
-    tracing::warn!(folder = %old.display(), "this version has new accounts and keys, so the server starts empty; the old data is kept here");
+    tracing::warn!(folder = %old.display(), "this version has new accounts and keys, so the server starts empty; the old data is kept here for 30 days");
     Ok(Some(old))
 }
 

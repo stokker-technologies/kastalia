@@ -863,6 +863,15 @@ pub async fn set_operator(server: &ServerAddress, account: &str, operator: bool)
     Ok(())
 }
 
+/// What takes up space in the server's data folder, for its admins; `None` from a server too old to say.
+pub async fn storage(server: &ServerAddress) -> Result<Option<pb::GetStorageResponse>> {
+    match account_client(server)?.get_storage(pb::GetStorageRequest {}).await {
+        Ok(answer) => Ok(Some(answer.into_inner())),
+        Err(refused) if refused.code() == tonic::Code::Unimplemented => Ok(None),
+        Err(refused) => Err(status(refused)),
+    }
+}
+
 /* === Private Functions === */
 
 /// The keys an account is known by, to send to a server.

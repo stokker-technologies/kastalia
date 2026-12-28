@@ -24,6 +24,7 @@ mod agents;
 pub mod backup;
 pub mod config;
 mod graphs;
+mod housekeeping;
 mod http;
 pub mod login;
 pub mod plans;

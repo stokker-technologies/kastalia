@@ -691,6 +691,21 @@ impl AccountService for Accounts {
         Ok(Response::new(pb::SetOperatorResponse {}))
     }
 
+    async fn get_storage(&self, request: Request<pb::GetStorageRequest>) -> Result<Response<pb::GetStorageResponse>, Status> {
+        if !person(&request)?.account.operator {
+            return Err(Status::permission_denied("only an operator can see what takes up space on the server"));
+        }
+        let server = self.server.clone();
+        let usage = tokio::task::spawn_blocking(move || server.usage()).await.map_err(internal)?;
+        Ok(Response::new(pb::GetStorageResponse {
+            graphs: usage.graphs,
+            removed: usage.removed,
+            old: usage.old,
+            backups: usage.backups,
+            other: usage.other,
+        }))
+    }
+
     async fn list_devices(&self, request: Request<pb::ListDevicesRequest>) -> Result<Response<pb::ListDevicesResponse>, Status> {
         let session = session(&request)?;
         let devices = self.server.control().devices(&session.account.id).map_err(internal)?;

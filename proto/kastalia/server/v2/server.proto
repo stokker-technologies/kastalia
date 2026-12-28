@@ -78,6 +78,8 @@ service AccountService {
   rpc CreateInvite(CreateInviteRequest) returns (CreateInviteResponse);
   // Makes an account an operator of the server, or a member again. Only the server's owner may.
   rpc SetOperator(SetOperatorRequest) returns (SetOperatorResponse);
+  // Reads what takes up space in the server's data folder. Operators only.
+  rpc GetStorage(GetStorageRequest) returns (GetStorageResponse);
 
   // Lists the caller's signed-in devices.
   rpc ListDevices(ListDevicesRequest) returns (ListDevicesResponse);
@@ -471,6 +473,24 @@ message SetOperatorRequest {
 
 // The account is an operator, or is one no more.
 message SetOperatorResponse {}
+
+// Asks what takes up space on the server.
+message GetStorageRequest {}
+
+// The bytes in the server's data folder, by what they are for.
+message GetStorageResponse {
+  // Every account's graphs, with their files.
+  uint64 graphs = 1;
+  // Graphs removed from the server, which stay for 30 days.
+  uint64 removed = 2;
+  // Data an upgrade could not carry over and set aside, which stays for 30 days.
+  uint64 old = 3;
+  // The server's own backups, when it keeps them in its data folder.
+  uint64 backups = 4;
+  // Everything else, such as the account database; 0 for the server the app runs, whose data folder
+  // is the app's own.
+  uint64 other = 5;
+}
 
 // Asks for the caller's devices.
 message ListDevicesRequest {}

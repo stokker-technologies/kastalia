@@ -136,7 +136,8 @@ locally every five seconds. File transfers run separately from log traffic, in p
 where it stopped. A proxy in front of the server must let request bodies of 9 MB through. Unfinished
 files count towards the owner's storage.
 
-Deleting a graph moves its folder to `deleted/`, from where an operator can still recover it.
+Removing a graph moves its folder to `deleted/`, from where an operator can still recover it for 30
+days. Then [the server deletes it](#what-the-server-cleans-up).
 
 ## Running It
 
@@ -220,11 +221,25 @@ the newest backup before it opens, which works on hosts without a shell, and
 `kastalia-server backup restore [<archive>]` does it by hand. Every file is checked against the archive's
 manifest before it lands.
 
+## What the Server Cleans Up
+
+At every start and once an hour, the server deletes for good what was set aside 30 days before:
+
+- removed graphs, in `deleted/<graph>-<time>`
+- the data of an older version that an upgrade could not carry over, in `old/version-<n>-<time>`
+
+`<time>` is when it was put there, in Unix milliseconds. To keep one longer, move it elsewhere or rename
+the folder. The server deletes nothing with another name, and nothing outside its data folder: a folder an
+earlier `KASTALIA_DATA` named stays until you delete it yourself.
+
+Settings > Server > Storage shows admins what takes up space in the data folder. Files that no block uses
+any more and the change history of a graph stay on the server for as long as the graph does.
+
 ## Upgrading to Server Protocol 2
 
 Accounts, graph keys and backup keys are new, and nothing is converted. An older server does not talk to
 this version's app, nor the other way round. Started on an older data folder, the server moves what is in
-it to `old/version-<n>-<time>` there and starts empty. To move a server:
+it to `old/version-<n>-<time>` there, which it keeps for 30 days, and starts empty. To move a server:
 
 1. Sync every graph to a device, and check in Graphs that nothing waits to upload.
 2. Back up the server, then start the new version. With `KASTALIA_DATA` set to a new folder the old one

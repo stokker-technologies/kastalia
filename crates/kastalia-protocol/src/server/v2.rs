@@ -509,6 +509,31 @@ pub struct SetOperatorRequest {
 #[allow(clippy::all)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SetOperatorResponse {}
+/// Asks what takes up space on the server.
+#[allow(clippy::all)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GetStorageRequest {}
+/// The bytes in the server's data folder, by what they are for.
+#[allow(clippy::all)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GetStorageResponse {
+    /// Every account's graphs, with their files.
+    #[prost(uint64, tag = "1")]
+    pub graphs: u64,
+    /// Graphs removed from the server, which stay for 30 days.
+    #[prost(uint64, tag = "2")]
+    pub removed: u64,
+    /// Data an upgrade could not carry over and set aside, which stays for 30 days.
+    #[prost(uint64, tag = "3")]
+    pub old: u64,
+    /// The server's own backups, when it keeps them in its data folder.
+    #[prost(uint64, tag = "4")]
+    pub backups: u64,
+    /// Everything else, such as the account database; 0 for the server the app runs, whose data folder
+    /// is the app's own.
+    #[prost(uint64, tag = "5")]
+    pub other: u64,
+}
 /// Asks for the caller's devices.
 #[allow(clippy::all)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -1831,6 +1856,33 @@ pub mod account_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        /// Reads what takes up space in the server's data folder. Operators only.
+        pub async fn get_storage(
+            &mut self,
+            request: impl tonic::IntoRequest<super::GetStorageRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::GetStorageResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/kastalia.server.v2.AccountService/GetStorage",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new("kastalia.server.v2.AccountService", "GetStorage"),
+                );
+            self.inner.unary(req, path, codec).await
+        }
         /// Lists the caller's signed-in devices.
         pub async fn list_devices(
             &mut self,
@@ -2295,6 +2347,14 @@ pub mod account_service_server {
             request: tonic::Request<super::SetOperatorRequest>,
         ) -> std::result::Result<
             tonic::Response<super::SetOperatorResponse>,
+            tonic::Status,
+        >;
+        /// Reads what takes up space in the server's data folder. Operators only.
+        async fn get_storage(
+            &self,
+            request: tonic::Request<super::GetStorageRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::GetStorageResponse>,
             tonic::Status,
         >;
         /// Lists the caller's signed-in devices.
@@ -3435,6 +3495,51 @@ pub mod account_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = SetOperatorSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/kastalia.server.v2.AccountService/GetStorage" => {
+                    #[allow(non_camel_case_types)]
+                    struct GetStorageSvc<T: AccountService>(pub Arc<T>);
+                    impl<
+                        T: AccountService,
+                    > tonic::server::UnaryService<super::GetStorageRequest>
+                    for GetStorageSvc<T> {
+                        type Response = super::GetStorageResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::GetStorageRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as AccountService>::get_storage(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = GetStorageSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(
