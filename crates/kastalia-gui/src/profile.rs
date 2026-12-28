@@ -157,14 +157,14 @@ mod tests {
             this.registry.sign_in(Server {
                 url: URL.into(),
                 account: "me".into(),
-                name: "ricca".into(),
+                name: "dana".into(),
                 ..Server::default()
             });
             let remote = Remote {
                 url: URL.into(),
                 account: "me".into(),
                 auth: Auth::Token,
-                name: "ricca".into(),
+                name: "dana".into(),
                 ..Remote::default()
             };
             this.registry.add_remote("Team", remote).unwrap();

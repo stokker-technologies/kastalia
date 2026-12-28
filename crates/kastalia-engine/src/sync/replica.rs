@@ -284,7 +284,7 @@ impl Status {
             Self::Online { pending: 0, .. } => "Synced".into(),
             Self::Online { pending, .. } => format!("{pending} pending"),
             Self::Waiting { .. } => "Offline".into(),
-            Self::SignIn => "Not connected".into(),
+            Self::SignIn => "Disconnected".into(),
             Self::Refused { reason } => format!("Refused: {reason}"),
         }
     }

@@ -449,7 +449,7 @@ impl Outliner {
             let logged_out = self.registry.server(&remote.url, &remote.account).is_some_and(|server| server.logged_out);
             let state = match current {
                 true => self.peers.describe(remote),
-                false => logged_out.then(|| "Not connected".to_owned()),
+                false => logged_out.then(|| "Disconnected".to_owned()),
             };
             parts.push(state.unwrap_or_else(|| "On this device".to_owned()));
         }

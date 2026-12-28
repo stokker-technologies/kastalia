@@ -49,7 +49,7 @@ use crate::theme::{mono_family, ui};
 const TUNNEL: &str = "iroh:";
 
 /// What to know before connecting to a server again whose old accounts its new version does not read.
-const UPGRADED: &str = "The new version starts empty. The old data was set aside there, not deleted, and your graphs on this device are still here. Connect with a new setup code or invite, then publish them again. If another of your devices has done that already, connect with that one.";
+const UPGRADED: &str = "The new version starts empty. The server sets the old data aside for 30 days before deleting it, and your graphs on this device are still here. Connect with a new setup code or invite, then publish them again. If another of your devices has done that already, connect with that one.";
 
 /* === Structs === */
 

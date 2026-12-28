@@ -131,7 +131,7 @@ pub(crate) fn section(title: Option<String>, status: &Status, stats: &Stats, rol
     let mut rows = Vec::new();
     let state = match status {
         Status::Waiting { reason, .. } => format!("Offline: {reason}"),
-        Status::SignIn => "Not connected. Press Reconnect on the Graphs page.".to_owned(),
+        Status::SignIn => "Disconnected. Press Reconnect on the Graphs page.".to_owned(),
         status => status.describe(),
     };
     rows.push(("Status", state));
