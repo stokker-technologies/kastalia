@@ -85,8 +85,9 @@ next version is git-cliff's patch bump. Merging that pull request is the release
 merge also builds, tests and packages every platform from that exact commit (`package.yml`), and only when all
 of it is green does Release tag the commit, fast-forward `main` to it and publish those packages (`publish.yml`).
 
-When that validation fails, nothing is tagged or published. Re-run its failed jobs, or merge a fix into `dev`:
-the next green push opens a pull request for the same version again.
+When that validation fails, nothing is tagged or published. Re-run its failed jobs, which is enough when Apple
+or a runner was only slow, or merge a fix into `dev`: the next green push opens a pull request for the same
+version again.
 
 The organization's GitHub App (variable `STKR_BOT_CLIENT_ID`, secret `STKR_BOT_PRIVATE_KEY`) opens the
 release and update pull requests, so CI validates them like any other. It also tags the release, moves `main`
@@ -101,6 +102,12 @@ environment holds the secret key's second line, created without a password. That
 where releases run. With a public key but no secret, nothing is tagged or published; with neither, a release
 ships unsigned. CI rehearses with a throwaway key: `mise run release:sign --rehearse` (Linux only). App updates have
 [a key of their own](docs/updates.md#release-signing).
+
+The packaging jobs sign the installers with the company's two scripts, copied unchanged into `tools/scripts`:
+`macos.sh` (Developer ID certificate, notarization with an App Store Connect team key) and `authenticode.ps1`
+(Azure Artifact Signing). Each lists the secrets it needs at its top. Without any, the build stays unsigned; with
+only some, or when signing or a check of the result fails, packaging fails and nothing is released. A signed
+macOS app runs under the hardened runtime, whose exceptions are in `assets/macos/Entitlements.plist`.
 
 Each release also gets a **What's New** page: `assets/whats-new/pages/<version>.md`, written as a
 Kastalia outline with drawings, diagrams and small pictures or GIFs, which the app shows on the first

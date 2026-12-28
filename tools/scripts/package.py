@@ -21,6 +21,9 @@ brands the build: its label names the app, the installers and the Windows execut
 organization is the publisher, its artwork becomes every app icon and its installer images
 decorate the Windows setup. A pack that names no `[updates] feed` ships with `feed = "none"`, no
 update feed at all, so the project's releases never replace the organization's build.
+
+tools/scripts/macos.sh and tools/scripts/authenticode.ps1 decide whether a build is signed
+(CONTRIBUTING.md); with their credentials set, cargo-packager signs what it makes.
 """
 
 # === Imports === #
@@ -282,7 +285,19 @@ def main() -> int:
     if "appimage" in packager_formats:
         prepare_apprun(arch_name(args.target))
     if packager_formats:
-        run(["cargo", "packager", "--config", str(config.resolve()), "--formats", ",".join(packager_formats)])
+        command = ["cargo", "packager", "--config", str(config.resolve()), "--formats", ",".join(packager_formats)]
+        if system == "macos" and os.environ.get("APPLE_SIGNING_IDENTITY"):
+            # Signing the main program seals the bundle around it, which codesign refuses while a program
+            # beside it has no signature. cargo-packager may sign it first, and later replaces these.
+            run(["codesign", "--force", "--sign", "-", *(str(release / name) for name in tools(system))])
+        if system == "windows" and os.environ.get("AZURE_CLIENT_ID"):
+            record = (WORK / "signed.txt").resolve()
+            run(command, {"SIGNING_RECORD": str(record)})
+            # NSIS goes on when it can't sign the uninstaller, which it signs as a .tmp file.
+            if "nsis" in packager_formats and ".tmp" not in {Path(line).suffix for line in record.read_text(encoding="utf-8").splitlines()}:
+                raise SystemExit("error: the uninstaller in the Windows setup is not signed")
+        else:
+            run(command)
     if "rpm" in formats:
         overwrite = rpm_overwrite(crate, pack)
         run(["cargo", "generate-rpm", "-p", str(CRATE_DIR), "--target", args.target, "-o", str(WORK), "--metadata-overwrite", str(overwrite)])
@@ -383,6 +398,10 @@ def packager_config(crate: dict, binary: str, version: str, target: str, release
         named.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(release / f"{CONSOLE}.exe", named)
         console = str(named.resolve())
+        if os.environ.get("AZURE_CLIENT_ID"):
+            # cargo-packager splits the command at spaces, so the checkout's path may hold none.
+            signer = Path("tools/scripts/authenticode.ps1").resolve().as_posix()
+            config["windows"] = {**config.get("windows", {}), "sign-command": f"pwsh -NoProfile -NonInteractive -File {signer} %1"}
         config["resources"].append({"src": console, "target": CONSOLE_PATH})
         config["nsis"] = {**config.get("nsis", {}), "preinstall-section": NSIS_PATH.replace("@CONSOLE@", console)}
         guid = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{config['identifier']}/{config['product-name']}/path")).upper()
@@ -406,11 +425,9 @@ def packager_config(crate: dict, binary: str, version: str, target: str, release
             "info-plist-path": str(macos / "Info.plist"),
             "entitlements": str(macos / "Entitlements.plist"),
         }
-    # macOS signing and notarization run only when the identity is set; cargo-packager reads the
-    # certificate and notarization credentials (APPLE_*) from the environment itself.
-    identity = os.environ.get("APPLE_SIGNING_IDENTITY")
-    if identity:
-        config.setdefault("macos", {})["signing-identity"] = identity
+        # cargo-packager signs only with an identity, and reads the other credentials from its environment.
+        if identity := os.environ.get("APPLE_SIGNING_IDENTITY"):
+            config["macos"]["signing-identity"] = identity
     WORK.mkdir(parents=True, exist_ok=True)
     path = WORK / "packager.json"
     path.write_text(json.dumps(config, indent=2))
@@ -502,8 +519,10 @@ def portable(release: Path, binary: str, stem: str, system: str) -> None:
             archive.add(WELCOME, f"{stem}/welcome")
             archive.add(WHATS_NEW, f"{stem}/whats-new")
         # The App Bundle Carries the Tools and the Organization Pack Too; the Archive Also Puts Them at the Top for the PATH.
+        # The Bundle's Own Copies Are the Signed Ones.
+        programs = app / "Contents/MacOS" if system == "macos" else release
         for name in tools():
-            archive.add(release / name, f"{stem}/{name}")
+            archive.add(programs / name, f"{stem}/{name}")
         archive.add(NOTICES, f"{stem}/notices")
 
 
