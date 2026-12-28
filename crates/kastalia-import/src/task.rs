@@ -57,23 +57,27 @@ pub struct Parsed {
 /// same on every import of the same block. Text without task syntax comes back unchanged.
 pub fn from_markdown(text: &str, source: &str) -> Parsed {
     let mut properties = Vec::new();
-    let mut lines: Vec<&str> = Vec::new();
+    let mut lines: Vec<String> = Vec::new();
     let mut in_logbook = false;
+    let mut ends = text.lines().filter(|line| line.trim().eq_ignore_ascii_case(":END:")).count();
     for line in text.lines() {
         let trimmed = line.trim();
         if in_logbook {
             if trimmed.eq_ignore_ascii_case(":END:") {
                 in_logbook = false;
+                ends -= 1;
             } else if let Some(clock) = trimmed.strip_prefix("CLOCK:").and_then(clock) {
                 properties.push(clock_entry(source, &clock));
             }
             continue;
         }
-        if trimmed.eq_ignore_ascii_case(":LOGBOOK:") {
+        // A Log That Never Ends Is Text, or Everything After It Would Be Lost.
+        if ends > 0 && trimmed.eq_ignore_ascii_case(":LOGBOOK:") {
             in_logbook = true;
             continue;
         }
-        let mut planned = false;
+        // The Line Without Its Stamps, Which Logseq Writes on Lines of Their Own but People Put Anywhere.
+        let mut left = line.to_owned();
         for (marker, key) in [("SCHEDULED:", SCHEDULED), ("DEADLINE:", DEADLINE)] {
             if let Some(at) = trimmed.find(marker)
                 && let Some(date) = stamp_date(&trimmed[at + marker.len()..])
@@ -88,11 +92,14 @@ pub fn from_markdown(text: &str, source: &str) -> Parsed {
                 {
                     properties.push(text_entry(REPEAT, &repeat.to_text()));
                 }
-                planned = true;
+                let stamp = left.find(marker).and_then(|at| Some((at, at + left[at..].find(['>', ']'])? + 1)));
+                if let Some((start, end)) = stamp {
+                    left.replace_range(start..end, "");
+                }
             }
         }
-        if !planned {
-            lines.push(line);
+        if left == line || !left.trim().is_empty() {
+            lines.push(left.trim_end().to_owned());
         }
     }
     let mut text = lines.join("\n");
@@ -260,6 +267,9 @@ mod tests {
         assert_eq!(value(&parsed, REPEAT), None);
         let repeating = from_markdown("TODO water plants\nSCHEDULED: <2024-01-05 Fri .+3d>", "abc");
         assert_eq!(value(&repeating, REPEAT), Some(".+3d"), "a stamp's repeater makes the task repeat");
+        let inline = from_markdown("TODO pay rent DEADLINE: <2024-01-05 Fri>\n:LOGBOOK:\nnever ended", "abc");
+        assert_eq!(inline.text, "pay rent\n:LOGBOOK:\nnever ended", "a stamp takes only itself out of the text");
+        assert_eq!(value(&inline, DEADLINE), Some("2024-01-05"));
     }
 
     #[test]
