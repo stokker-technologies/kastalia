@@ -84,6 +84,7 @@ mod plugins;
 mod policy;
 mod preview;
 mod problem;
+mod profile;
 mod publish;
 mod query;
 mod reader;

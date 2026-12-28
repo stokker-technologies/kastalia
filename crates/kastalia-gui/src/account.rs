@@ -497,18 +497,9 @@ impl Outliner {
                 this.account.attempt.error = Some(error);
                 return;
             }
-            let identity = Arc::new(identity);
             if replaces_key {
                 // Graphs That Are Not Synced Here Move to New Keys, Too.
-                let (address, identity) = (session.address(), Arc::clone(&identity));
-                let pins = this.account_pins(&session.url, &session.account);
-                if let Ok(runtime) = crate::service::runtime() {
-                    runtime.spawn(async move {
-                        if let Err(error) = sharing::settle_all(&address, &identity, &pins()).await {
-                            tracing::warn!(%error, "not every graph has a new key yet");
-                        }
-                    });
-                }
+                this.settle_graphs(&session.url, &session.account);
                 this.connect_peers(window, cx);
             }
             this.forget_server_list();
@@ -604,7 +595,7 @@ impl Outliner {
                     .child(this.account_choice(
                         outliner,
                         [
-                            ("Keep Graphs on This Device", "You can go on editing them, and log in again without a code.".into()),
+                            ("Keep Graphs on This Device", "You can go on editing them, and reconnect without a code.".into()),
                             ("Remove Graphs From This Device", "They stay on the server. Copies here go to the trash.".into()),
                         ],
                         |_, _, _| {},
@@ -674,6 +665,19 @@ impl Outliner {
         }
     }
 
+    /// Brings the member lists of the graphs the account owns up to date with its keys and its name, in
+    /// the background, also of those that are not synced here.
+    pub(crate) fn settle_graphs(&self, url: &str, account: &str) {
+        let Some(session) = self.account_session(url, account) else { return };
+        let Ok(runtime) = crate::service::runtime() else { return };
+        let pins = self.account_pins(url, account);
+        runtime.spawn(async move {
+            if let Err(error) = sharing::settle_all(&session.address(), &session.identity, &pins()).await {
+                tracing::warn!(%error, "not every graph has the account's new key or name yet");
+            }
+        });
+    }
+
     /// Stops syncing the account here and keeps its graphs, its keys and its sign-in, so logging in
     /// again takes one press.
     fn log_out(&mut self, url: &str, account: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -699,7 +703,7 @@ impl Outliner {
         self.save_registry();
         self.forget_server_list();
         self.connect_peers(window, cx);
-        self.inform(format!("Logged in to {} as {}.", session.server, session.name));
+        self.inform(format!("Connected to {} as {}.", session.server, session.name));
         self.sync_account(session.clone(), window, cx);
         self.check_account(session, window, cx);
         true
@@ -955,7 +959,7 @@ mod tests {
                 this.registry.sign_in(server);
                 this.registry.add_remote("Team", remote("old")).unwrap();
                 this.sync_servers(window, cx);
-                assert!(this.registry.server(URL, "old").unwrap().logged_out, "its place offers Log In");
+                assert!(this.registry.server(URL, "old").unwrap().logged_out, "its place offers Reconnect");
                 assert_eq!(this.forget_unreadable(URL, "new", window, cx), 1);
             })
         });

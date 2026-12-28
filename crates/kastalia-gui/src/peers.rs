@@ -443,11 +443,6 @@ impl Outliner {
         }
     }
 
-    /// The name others see for this person.
-    pub(crate) fn display_name(&self) -> String {
-        self.settings.name.clone().filter(|name| !name.trim().is_empty()).unwrap_or_else(system_user)
-    }
-
     /// The sharing state of the open graph for the top bar's pill, and per server link how long ago
     /// it last synced and what it exchanged, for the tooltip.
     pub(crate) fn sync_report(&self) -> Option<SyncReport> {
@@ -476,15 +471,4 @@ impl Outliner {
             .collect();
         Some(SyncReport { state, sections })
     }
-}
-
-/* === Private Functions === */
-
-/// The person's account name, as the system knows it.
-fn system_user() -> String {
-    std::env::var("USERNAME")
-        .or_else(|_| std::env::var("USER"))
-        .ok()
-        .filter(|name| !name.trim().is_empty())
-        .unwrap_or_else(|| "Someone".into())
 }

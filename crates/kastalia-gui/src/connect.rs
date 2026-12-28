@@ -53,7 +53,7 @@ const AWAIT_AGAIN: Duration = Duration::from_secs(60);
 const CHECK_EVERY: Duration = Duration::from_secs(5 * 60);
 
 /// What the app says when a server it was signed in to has no working sign-in for it.
-pub(crate) const SIGNED_OUT: &str = "This device is logged out of this server. Log in again on the Graphs page.";
+pub(crate) const SIGNED_OUT: &str = "This device is not connected to this server. Press Reconnect on the Graphs page.";
 
 /// What the app's own server is called wherever servers are listed.
 pub(crate) const THIS_DEVICE: &str = "This Device";
@@ -409,17 +409,14 @@ impl Outliner {
             account: identity.id.clone(),
             name: identity.profile(&signed_in.account).name,
             title: label,
+            named: self.settings.name.clone(),
             ..Server::default()
         };
         let earlier = self.secrets.get(&server.secret_key()).filter(|earlier| *earlier != signed_in.token);
         let kept = self.store_identity(&url, identity)?;
         self.secrets.set(&server.secret_key(), &signed_in.token).map_err(|error| format!("Cannot keep the sign-in: {error}"))?;
-        for remote in self.registry.graphs.iter_mut().flat_map(|graph| graph.remotes.iter_mut()) {
-            if remote.is_server() && remote.url == server.url && remote.account == server.account {
-                remote.name.clone_from(&server.name);
-            }
-        }
         self.registry.sign_in(server.clone());
+        self.registry.name_account(&url, &server.account, &server.name);
         self.save_registry();
         if kept == Saved::Session {
             self.status = Some(
@@ -462,6 +459,12 @@ impl Outliner {
         graphs
     }
 
+    /// The servers with an account here whose keys an older version kept; see [`Self::is_unreadable`].
+    pub(crate) fn upgraded_servers(&self) -> Vec<String> {
+        let servers = self.registry.servers.iter().filter(|server| self.is_unreadable(&server.url, &server.account));
+        servers.map(|server| server.url.clone()).collect()
+    }
+
     /// Whether an older version kept the keys of `account` in a form that opens nothing any more, so
     /// the person needs a new account there.
     pub(crate) fn is_unreadable(&self, url: &str, account: &str) -> bool {
@@ -486,7 +489,7 @@ impl Outliner {
     /// Joins the graph a share link opens with an account this device has on that server, and copies
     /// it here.
     pub(crate) fn accept_link(&mut self, session: ServerSession, link: ShareLink, window: &mut Window, cx: &mut Context<Self>) {
-        let (joined, name) = (session.clone(), self.display_name());
+        let (joined, name) = (session.clone(), session.name.clone());
         let joining = async move {
             let address = joined.address();
             let invitation = Invitation::read(&address, link.secret).await.map_err(refusal)?;
@@ -523,7 +526,7 @@ impl Outliner {
     }
 
     /// Marks the accounts whose sign-in or keys are gone from the keychain as logged out, so each
-    /// place offers Log In.
+    /// place offers Reconnect.
     fn note_logged_out(&mut self, cx: &mut Context<Self>) {
         let lost: Vec<(String, String)> = self
             .registry
@@ -531,8 +534,9 @@ impl Outliner {
             .filter(|server| self.account_session(&server.url, &server.account).is_none())
             .map(|server| (server.url.clone(), server.account.clone()))
             .collect();
-        let mut names = Vec::new();
+        let (mut names, mut upgraded) = (Vec::new(), true);
         for (url, account) in &lost {
+            upgraded &= self.is_unreadable(url, account);
             let Some(server) = self.registry.server_mut(url, account) else { continue };
             server.logged_out = true;
             names.push(server.label().to_owned());
@@ -541,12 +545,19 @@ impl Outliner {
             return;
         }
         self.save_registry();
-        self.status = Some(format!("Log in to {} again on the Graphs page. Until then, its graphs do not sync.", names.join(", ")).into());
+        let names = names.join(", ");
+        self.status = Some(
+            match upgraded {
+                true => format!("Your server {names} has to be connected again after the upgrade. Your graphs are still here. Press Reconnect on the Graphs page."),
+                false => format!("No longer connected to your server {names}. To sync again, press Reconnect on the Graphs page."),
+            }
+            .into(),
+        );
         cx.notify();
     }
 
     /// Takes in that the server signed this device out. The account's keys stay, so what is here is
-    /// not lost, and the Graphs page offers Log In.
+    /// not lost, and the Graphs page offers Reconnect.
     fn logged_out_by_server(&mut self, session: &ServerSession, window: &mut Window, cx: &mut Context<Self>) {
         let Some(server) = self.registry.server_mut(&session.url, &session.account) else { return };
         server.logged_out = true;
@@ -558,7 +569,9 @@ impl Outliner {
         self.drop_account(&session.url, &session.account);
         self.forget_server_list();
         self.connect_peers(window, cx);
-        self.status = Some(format!("{} logged this device out. Log in again on the Graphs page.", session.server).into());
+        self.status = Some(
+            format!("Your server {} disconnected this device. To sync again, press Reconnect on the Graphs page.", session.server).into(),
+        );
         cx.notify();
     }
 
@@ -569,14 +582,19 @@ impl Outliner {
     }
 
     /// Asks a server what changed on an account since this device last looked: follows its keys, and
-    /// says when a device was added.
+    /// says when a device was added. A name set here that the account does not have yet goes there first.
     pub(crate) fn check_account(&mut self, session: ServerSession, window: &mut Window, cx: &mut Context<Self>) {
         let asked = session.clone();
+        let naming = self.unsent_name(&session);
+        let called = naming.as_ref().map(|(_, name)| name.clone());
         let checking = async move {
             let address = asked.address();
             let checked = async {
                 let (account, newer) = account::refresh(&address, &asked.identity).await?;
                 let identity = newer.as_ref().unwrap_or(&asked.identity);
+                if let Some(name) = &called {
+                    account::rename(&address, identity, name).await?;
+                }
                 let devices = account::devices(&address, identity).await?;
                 let info = account::server_info(&address).await?;
                 let facts = Facts {
@@ -620,19 +638,29 @@ impl Outliner {
                     crate::server_settings::until(crate::server_settings::now(), crate::server_settings::ms(deleted_at))
                 ));
             }
-            let name = newer.as_ref().unwrap_or(&session.identity).profile(&account).name;
+            let (named, name) = match naming {
+                Some((setting, name)) => (Some(setting), name),
+                None => (None, newer.as_ref().unwrap_or(&session.identity).profile(&account).name),
+            };
             if let Some(identity) = &newer {
                 if let Err(error) = this.store_identity(&session.url, identity) {
                     this.status = Some(error.into());
                 }
                 this.connect_peers(window, cx);
             }
+            let renamed = this.registry.name_account(&session.url, &session.account, &name);
             let Some(server) = this.registry.server_mut(&session.url, &session.account) else { return };
             let known = std::mem::replace(&mut server.devices, devices.iter().map(|device| device.id.clone()).collect());
-            let changed = known != server.devices || server.name != name;
-            server.name = name;
+            let changed = renamed || named.is_some() || known != server.devices;
+            if let Some(setting) = &named {
+                server.named.clone_from(setting);
+            }
             if changed {
                 this.save_registry();
+            }
+            // The Graphs of the Account Carry Its Name in Their Member Lists.
+            if named.is_some() {
+                this.settle_graphs(&session.url, &session.account);
             }
             // The First Look Knows No Device Yet, So None of Them Is News.
             let mut added: Vec<String> = devices
@@ -828,7 +856,7 @@ impl Outliner {
         if name.is_empty() {
             return self.server_fail("Name the new graph.".into(), cx);
         }
-        let me = self.display_name();
+        let me = session.name.clone();
         let creating = async move {
             let id = kastalia_domain::NodeId::generate().to_string();
             sharing::publish(&session.address(), &session.identity, &id, &name, &me).await.map_err(refusal)?;
@@ -956,7 +984,7 @@ impl Outliner {
             return cx.notify();
         }
         let Some(session) = self.account_session(&remote.url, &remote.account) else {
-            self.status = Some(format!("This device is not logged in to {}.", remote.host()).into());
+            self.status = Some(format!("This device is not connected to {}.", remote.host()).into());
             return cx.notify();
         };
         if remote.graph.is_empty() {

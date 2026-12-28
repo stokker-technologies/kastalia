@@ -58,7 +58,7 @@ server can neither add a device of its own nor hand the new one a false key. A w
 code up; the new device then shows another. A code lasts five minutes, or until the new device stops
 showing it. Your other devices say afterwards that a device was added.
 
-A device that is logged out from another one says so, keeps its graphs and its keys, and offers Log In
+A device that is logged out from another one says so, keeps its graphs and its keys, and offers Reconnect
 on the Graphs page.
 
 ## When Something Goes Wrong
@@ -79,7 +79,7 @@ its keys; Report as Lost does.
 ## Logging Out
 
 Log Out asks what stays. **Keep** leaves the graphs and the keys on the device, nothing syncs, and
-logging in again needs no code. **Remove** takes both away, after a warning when something has not been
+reconnecting needs no code. **Remove** takes both away, after a warning when something has not been
 uploaded or no other device is signed in.
 
 ## App Lock
