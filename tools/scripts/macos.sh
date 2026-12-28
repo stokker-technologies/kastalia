@@ -62,7 +62,8 @@ for image in "$folder"/*.dmg; do
 
   mounted="$work/image"
   mkdir "$mounted"
-  hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mounted" "$image"
+  # An Image That Shows A License Asks To Accept It First.
+  PAGER=cat hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mounted" "$image" <<< Y > /dev/null
   for app in "$mounted"/*.app; do
     codesign --verify --deep --strict "$app"
     xcrun stapler validate "$app"

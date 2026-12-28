@@ -1,0 +1,37 @@
+name: Temporary / Try the Signing Key
+# Removed Once It Has Passed: Proves That STKR_SIGNING_KEY Belongs to the Public Key in publish.yml.
+'on':
+  push:
+    branches:
+    - dev
+    paths:
+    - .github/workflows/try-signing-key.yml
+permissions:
+  contents: read
+jobs:
+  sign:
+    name: Temporary / Signing Key
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+      with:
+        install: true
+        install_args: python aqua:jedisct1/minisign
+    - name: Write a File to Sign
+      run: |-
+        mkdir -p target/package
+        cd target/package
+        echo rehearsal > file
+        sha256sum file > SHA256SUMS
+    - name: Sign It and Check the Signature
+      run: |-
+        SIGNING_PUBLIC_KEY=$(sed -n 's/^  SIGNING_PUBLIC_KEY: //p' .github/workflows/publish.yml) mise run release:sign -- --tag rehearsal
+      env:
+        MISE_TASK_RUN_AUTO_INSTALL: 'false'
+        STKR_SIGNING_KEY: ${{ secrets.STKR_SIGNING_KEY }}
+        GH_TOKEN: ${{ github.token }}

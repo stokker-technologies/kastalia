@@ -14,14 +14,6 @@ jobs:
     timeout-minutes: 45
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    - name: How Gatekeeper Answers Here
-      run: |-
-        spctl --status || true
-        for app in "/Applications/Google Chrome.app" /Applications/Firefox.app; do
-          spctl --assess --type execute --verbose "$app" || echo "exit $?"
-          xcrun stapler validate "$app" || echo "exit $?"
-        done
-        cp /bin/ls /tmp/unsigned; codesign --force -s - /tmp/unsigned; spctl --assess --type execute --verbose /tmp/unsigned || echo "exit $?"
     - uses: ./.github/actions/setup
       with:
         tools: rust python cargo:cargo-packager github:EmbarkStudios/cargo-about
@@ -49,9 +41,7 @@ jobs:
         printf '#!/bin/bash\necho "stub spctl $*" >&2\n' > /tmp/stub-spctl/spctl
         chmod +x /tmp/stub/xcrun /tmp/stub-spctl/spctl
         package() { tools/scripts/macos.sh target/package mise run package -- --target universal-apple-darwin --skip-build --formats app,dmg; }
-        echo "=== none"; package; ls -la target/package
         export APPLE_CERTIFICATE="$(base64 -i /tmp/c.p12)" APPLE_CERTIFICATE_PASSWORD=secret APPLE_SIGNING_IDENTITY="Throwaway Kastalia"
-        echo "=== partial"; ! package
         export APPLE_API_KEY=ABC APPLE_API_ISSUER=issuer APPLE_API_PRIVATE_KEY="$(echo pem | base64)" APPLE_ID=
         P=$PATH
         echo "=== signed"; PATH=/tmp/stub:/tmp/stub-spctl:$P package
@@ -75,17 +65,6 @@ jobs:
         echo 'fn main(){}' > p.rs
         for name in kastalia kastalia-cli kastalia-serve kastalia-mcp kastalia-update-helper; do rustc p.rs -o $release/$name.exe; done
         rm -f p.rs $release/*.pdb
-    - name: Unsigned
-      shell: pwsh
-      env:
-        MISE_TASK_RUN_AUTO_INSTALL: 'false'
-        AZURE_CLIENT_ID: ''
-      run: |-
-        tools/scripts/authenticode.ps1 (Get-ChildItem target/x86_64-pc-windows-msvc/release/*.exe).FullName
-        mise run package -- --target x86_64-pc-windows-msvc --skip-build --formats nsis,wix
-        if ($LASTEXITCODE) { exit $LASTEXITCODE }
-        tools/scripts/authenticode.ps1 (Get-ChildItem target/package/*.exe, target/package/*.msi).FullName
-        Get-ChildItem target/package
     - name: Signed With a Stand-In for Azure
       shell: pwsh
       env:
@@ -114,7 +93,7 @@ jobs:
           }
         }
         '@ | Set-Content "$module/ArtifactSigning.psm1"
-        New-ModuleManifest -Path "$module/ArtifactSigning.psd1" -RootModule ArtifactSigning.psm1 -FunctionsToExport Invoke-ArtifactSigning
+        New-ModuleManifest -Path "$module/ArtifactSigning.psd1" -RootModule ArtifactSigning.psm1 -ModuleVersion 0.1.24 -FunctionsToExport Invoke-ArtifactSigning
         tools/scripts/authenticode.ps1 (Get-ChildItem target/x86_64-pc-windows-msvc/release/*.exe).FullName
         mise run package -- --target x86_64-pc-windows-msvc --skip-build --formats nsis,wix
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
