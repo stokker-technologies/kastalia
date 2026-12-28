@@ -19,12 +19,16 @@ folders, so the graphs and settings of an installed Kastalia are never touched.
 
     python tools/scripts/showcase.py seed [--reset]
     python tools/scripts/showcase.py dev [--reset]
-    python tools/scripts/showcase.py screenshots [--only <scene>] [--themes light,dark]
+    python tools/scripts/showcase.py screenshots [--only <scene>] [--themes light,dark] [--check]
+
+`docs/screenshots` holds the pictures of the latest release: every scene in every theme, and
+`manifest.json`, which says what each shows and when and from which revision it was taken. A whole run
+replaces the set once every picture is there; a run of some scenes or themes leaves its pictures in
+`target/showcase/pictures`, to look at. `--check` compares the committed set with its manifest.
 
 Screenshots drive the debug app through gpui-kit's driver (the `driver` feature). The driver saves
-screenshots itself on macOS and Linux; on Windows the window is captured with `PrintWindow`, and on
-Linux without a display the app runs in Xvfb and falls back to ImageMagick's `import` when the
-driver cannot render offscreen.
+screenshots itself on macOS; on Windows the window is captured with `PrintWindow`, and on Linux with
+ImageMagick's `import`, in Xvfb when there is no display.
 """
 
 # === Imports === #
@@ -53,13 +57,16 @@ ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "assets" / "showcase"
 TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
 WORK = TARGET / "showcase"
-IMAGES = ROOT / "docs" / "images"
+SCREENSHOTS = ROOT / "docs" / "screenshots"
+MANIFEST = "manifest.json"
 
 # The day the showcase's dates are written for; seeding moves them all by today minus this.
 ANCHOR = datetime.date(2026, 12, 17)
 
 GRAPH = "showcase"
 SIZE = (1440, 900)
+# Pixels per logical pixel in Xvfb; a real display has its own.
+SCALE = 1.5
 THEMES = {"light": "Light", "dark": "Dark"}
 
 # What the dev watcher watches, as before the showcase.
@@ -95,7 +102,7 @@ class Scene:
 
     Besides driver commands, a step can be `@agent`, which has the agent append to today's journal
     through `kastalia mcp`, or `@pdf`, which presses Export in the open Export Pages dialog and
-    renders the PDF's first page as `pdf-page.png`. Clicks at coordinates are window-local logical
+    renders the PDF's first page as the picture `pdf-page`. Clicks at coordinates are window-local logical
     pixels for the window size in `SIZE` and the showcase content as written.
     """
 
@@ -118,16 +125,17 @@ def page(title: str) -> tuple[str, ...]:
     return ("key escape", "key secondary-k", "wait 400", f"type {title}", "wait 600", "key enter", "wait 1000")
 
 
+# The first page of the PDF the `export` scene writes, a picture besides the scenes'.
+PRINTED = "pdf-page"
+
 # A drawing board at the window's size instead of the screen's, its content fitted.
 BOARD = ("wait 1500", f"resize {SIZE[0]} {SIZE[1]}", "wait 800", "click id:fit", "wait 500")
 
 SCENES = (
     Scene("journals", ("key escape", "key alt-1"), crop=(335, 95, 1340, 827)),
     Scene("project", page("Parnassus Stations")),
-    Scene("math", page("Fourier Transform"), crop=(335, 220, 1340, 815)),
-    Scene("formatting", page("Formatting"), crop=(335, 220, 1340, 815)),
-    Scene("callouts", page("Field Guide"), crop=(335, 240, 1340, 570)),
-    Scene("drawing", page("Delphi Trip")),
+    Scene("math", page("Fourier Transform"), crop=(335, 220, 1340, 800)),
+    Scene("callouts", page("Field Guide"), crop=(335, 219, 1340, 512)),
     # The drawing block sits at the middle of the Delphi Trip page; clicking it opens its tools. A board
     # fills the screen, so it goes back to the window's size to look the same on every display.
     Scene(
@@ -155,16 +163,13 @@ SCENES = (
         ("@pdf",),
         crop=(500, 90, 940, 648),
     ),
-    Scene("telemetry", page("Telemetry")),
-    # A table query and a list query, then the table query edited: its source above, live results below.
-    Scene("queries", page("Open Work"), crop=(335, 95, 1340, 854)),
+    # The table query edited: its source above, live results below.
     Scene(
         "query-editing",
         (*page("Open Work"), "move 700 280", "wait 400", "click id:edit-source nth=0", "wait 800"),
         ("key escape",),
         crop=(335, 190, 1340, 691),
     ),
-    Scene("tag", page("book"), crop=(335, 95, 1340, 435)),
     Scene("tasks", ("key escape", "key alt-6"), crop=(335, 95, 1340, 726)),
     Scene("pages", ("key escape", "key alt-2")),
     Scene("graph", ("key escape", "key alt-5")),
@@ -178,9 +183,9 @@ SCENES = (
             "click id:annotate",
             *BOARD,
             "click id:circle",
-            "drag 955 285 to 1090 382",
+            "drag 936 274 to 1070 370",
             "click id:move-up-right",
-            "drag 800 178 to 958 290",
+            "drag 790 172 to 938 279",
             "click id:text-size",
             "wait 300",
             "click label:Large",
@@ -192,7 +197,7 @@ SCENES = (
             "click 300 860",
         ),
         ("key escape", "key escape"),
-        crop=(287, 0, 1386, 590),
+        crop=(287, 0, 1360, 575),
     ),
     # The panel opens first: with it closed, the first edit shows a notice.
     Scene(
@@ -205,14 +210,13 @@ SCENES = (
         "server",
         ("key escape", "key alt-1", "wait 500", "key secondary-,", "wait 800", "click label:Server"),
         ("key escape",),
-        crop=(510, 150, 1130, 640),
+        crop=(510, 150, 1130, 684),
     ),
-    # The query language's one-line form in All Pages and the Tasks view; after the others, as the lines stay filled.
     Scene(
-        "pages-filter",
-        ("key escape", "key alt-2", "wait 500", "click 840 181", "type #book rating: sort rating desc", "wait 800"),
+        "commands",
+        (*page("Parnassus Stations"), "key secondary-shift-p", "wait 500", "type go", "wait 500"),
+        ("key escape",),
     ),
-    Scene("tasks-filter", ("key escape", "key alt-6", "wait 500", "click 840 216", "type priority: high", "wait 800")),
     # Two highlights in the PDF: each is a selection, then a color from the menu at its end. Go to Note opens
     # the page they were filed on, where a block goes under the second. Last, as the
     # PDF stays open.
@@ -220,7 +224,7 @@ SCENES = (
         "reader",
         (
             *page("Rime on Anemometers"),
-            "click 640 329",
+            "click id:file-0",
             "wait 2000",
             "drag 883 213 to 1198 213 steps=20",
             "wait 600",
@@ -387,21 +391,65 @@ def dev(arguments: argparse.Namespace) -> None:
 
 
 def screenshots(arguments: argparse.Namespace) -> None:
+    """Takes the pictures, or checks the committed ones, and replaces the set when all of them worked."""
+    if arguments.check:
+        problems = differences()
+        if problems:
+            sys.exit("\n".join(["showcase: docs/screenshots and its manifest disagree:", *problems]))
+        return
+    names = arguments.only.split(",") if arguments.only else [scene.name for scene in SCENES]
+    themes = arguments.themes.split(",") if arguments.themes else list(THEMES)
+    if unknown := set(names) - {scene.name for scene in SCENES}:
+        sys.exit(f"showcase: no scene {', '.join(unknown)}; scenes: {', '.join(scene.name for scene in SCENES)}")
+    if unknown := set(themes) - set(THEMES):
+        sys.exit(f"showcase: no theme {', '.join(unknown)}; themes: {', '.join(THEMES)}")
     executable = build(["driver"])
-    scenes = [scene for scene in SCENES if not arguments.only or scene.name in arguments.only.split(",")]
-    if not scenes:
-        sys.exit(f"showcase: no scene named {arguments.only}; scenes: {', '.join(scene.name for scene in SCENES)}")
-    output = Path(arguments.output).resolve()
-    output.mkdir(parents=True, exist_ok=True)
+    scenes = [scene for scene in SCENES if scene.name in names]
+    output = WORK / "pictures"
+    shutil.rmtree(output, ignore_errors=True)
+    output.mkdir(parents=True)
+    pictures: list[dict] = []
     with display():
-        for theme in arguments.themes.split(","):
-            if theme not in THEMES:
-                sys.exit(f"showcase: unknown theme {theme}; themes: {', '.join(THEMES)}")
+        for theme in themes:
             profile = Profile(WORK / "screenshots" / theme)
             shutil.rmtree(profile.folder, ignore_errors=True)
             profile.settings(THEMES[theme], agents=(AGENT,))
             profile.seed(executable, reset=True)
-            photograph(executable, profile, scenes, theme, output)
+            pictures += photograph(executable, profile, scenes, theme, output)
+    if arguments.only or arguments.themes:
+        return
+    (output / MANIFEST).write_text(json.dumps(pictures, indent=2) + "\n", encoding="utf-8", newline="\n")
+    shutil.rmtree(SCREENSHOTS, ignore_errors=True)
+    shutil.copytree(output, SCREENSHOTS)
+    print(f"showcase: replaced {shown(SCREENSHOTS)}")
+
+
+def differences() -> list[str]:
+    """Where the committed pictures and their manifest disagree, one line each."""
+    try:
+        manifest = json.loads((SCREENSHOTS / MANIFEST).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        return [f"{MANIFEST}: {error}"]
+    problems = []
+    listed = {picture["image"]: picture for picture in manifest}
+    present = {path.name for path in SCREENSHOTS.iterdir()} - {MANIFEST}
+    themed = {f"{picture['scene']}-{theme}.png" for picture in manifest for theme in THEMES}
+    for image in sorted(themed | listed.keys() | present):
+        if image not in present:
+            problems.append(f"{image}: missing")
+        elif image not in listed:
+            problems.append(f"{image}: not in {MANIFEST}")
+        else:
+            picture = listed[image]
+            if image != f"{picture['scene']}-{picture['theme']}.png":
+                problems.append(f"{image}: listed as another scene or theme")
+            if picture["size"] != png_size(SCREENSHOTS / image):
+                problems.append(f"{image}: not the size listed")
+            if not re.fullmatch(r"[0-9a-f]{40}", picture["revision"]):
+                problems.append(f"{image}: no full revision")
+            if datetime.datetime.fromisoformat(picture["captured_at"]).tzinfo is None:
+                problems.append(f"{image}: no time zone")
+    return problems
 
 
 # === Driving the App === #
@@ -446,18 +494,37 @@ class Driver:
             self.process.kill()
 
 
-def photograph(executable: Path, profile: Profile, scenes: list[Scene], theme: str, output: Path) -> None:
+def photograph(executable: Path, profile: Profile, scenes: list[Scene], theme: str, output: Path) -> list[dict]:
+    """Takes `scenes` in `theme` and returns their manifest entries. A step that fails ends the run."""
+    revision = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, stdout=subprocess.PIPE, text=True, check=True)
+    pictures = []
+
+    def record(name: str, path: Path) -> None:
+        pictures.append(
+            {
+                "scene": name,
+                "theme": theme,
+                "image": path.name,
+                "size": png_size(path),
+                "revision": revision.stdout.strip(),
+                "captured_at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+            }
+        )
+        print(f"showcase: wrote {shown(path)}")
+
     driver = Driver(executable, profile)
 
     def run(scene: Scene, step: str) -> None:
         if step == "@agent":
             agent(executable, profile)
         elif step == "@pdf":
-            export_pdf(driver, profile, output)
+            path = output / f"{PRINTED}-{theme}.png"
+            export_pdf(driver, profile, path)
+            record(PRINTED, path)
         else:
             reply = driver.send(step)
             if not reply.get("ok"):
-                print(f"showcase: {scene.name}: {step!r} failed: {reply}", file=sys.stderr)
+                sys.exit(f"showcase: {scene.name}: {step!r} failed: {reply}")
 
     try:
         driver.send("wait 3000")
@@ -473,11 +540,12 @@ def photograph(executable: Path, profile: Profile, scenes: list[Scene], theme: s
             capture(driver, path)
             if scene.crop:
                 crop(path, scene.crop)
-            print(f"showcase: wrote {shown(path)}")
+            record(scene.name, path)
             for step in scene.after:
                 run(scene, step)
     finally:
         driver.close()
+    return pictures
 
 
 def shown(path: Path) -> Path:
@@ -516,13 +584,15 @@ def agent(executable: Path, profile: Profile) -> None:
         {"id": 2, "method": "tools/call", "params": {"name": "append_blocks", "arguments": {"blocks": AGENT_BLOCKS}}}
     )
     if answer.get("error") or answer.get("result", {}).get("isError"):
-        print(f"showcase: the agent's edit failed: {answer}", file=sys.stderr)
+        sys.exit(f"showcase: the agent's edit failed: {answer}")
     process.stdin.close()
     process.wait(timeout=20)
 
 
-def export_pdf(driver: Driver, profile: Profile, output: Path) -> None:
-    """Presses Export in the open dialog, waits for the PDF and renders its first page."""
+def export_pdf(driver: Driver, profile: Profile, image: Path) -> None:
+    """Presses Export in the open dialog, waits for the PDF and renders its first page as `image`."""
+    import pypdfium2
+
     pdf = profile.folder / "export.pdf"
     pdf.unlink(missing_ok=True)
     driver.send("key enter")
@@ -531,48 +601,21 @@ def export_pdf(driver: Driver, profile: Profile, output: Path) -> None:
             break
         driver.send("wait 500")
     else:
-        print("showcase: the export wrote no PDF", file=sys.stderr)
-        return
+        sys.exit("showcase: the export wrote no PDF")
     driver.send("wait 1000")
-    image = output / "pdf-page.png"
-    if shutil.which("pdftoppm"):
-        subprocess.run(
-            [
-                "pdftoppm",
-                "-png",
-                "-r",
-                "110",
-                "-f",
-                "1",
-                "-l",
-                "1",
-                "-singlefile",
-                str(pdf),
-                str(image.with_suffix("")),
-            ],
-            check=True,
-        )
-    elif shutil.which("mutool"):
-        subprocess.run(["mutool", "draw", "-r", "110", "-o", str(image), str(pdf), "1"], check=True)
-    else:
-        import pypdfium2
-
-        pypdfium2.PdfDocument(pdf)[0].render(scale=110 / 72).to_pil().save(image, optimize=True)
-    print(f"showcase: wrote {shown(image)}")
+    pypdfium2.PdfDocument(pdf)[0].render(scale=110 / 72).to_pil().save(image, optimize=True)
 
 
 def capture(driver: Driver, path: Path) -> None:
     """Saves the app's window as a PNG at `path`."""
     if sys.platform == "win32":
         window_png(driver.process.pid, path)
-        return
-    reply = driver.send(f"screenshot {path}")
-    if reply.get("ok"):
-        return
-    if sys.platform.startswith("linux") and shutil.which("import"):
-        subprocess.run(["import", "-window", "root", str(path)], check=True)
-        return
-    sys.exit(f"showcase: cannot take a screenshot: {reply}")
+    elif sys.platform == "darwin":
+        reply = driver.send(f"screenshot {path}")
+        if not reply.get("ok"):
+            sys.exit(f"showcase: cannot take a screenshot: {reply}")
+    else:
+        subprocess.run(["import", "-window", "Kastalia", str(path)], check=True)
 
 
 def crop(path: Path, box: tuple[int, int, int, int]) -> None:
@@ -585,6 +628,12 @@ def crop(path: Path, box: tuple[int, int, int, int]) -> None:
     part.save(path, optimize=True)
 
 
+def png_size(path: Path) -> dict[str, int]:
+    """The size in the header of the PNG at `path`."""
+    width, height = struct.unpack(">II", path.read_bytes()[16:24])
+    return {"width": width, "height": height}
+
+
 class display:
     """Starts Xvfb sized to the window when Linux has no display, for as long as the block runs."""
 
@@ -594,8 +643,10 @@ class display:
             if not shutil.which("Xvfb"):
                 sys.exit("showcase: no display; install Xvfb or run under a desktop session")
             os.environ["DISPLAY"] = ":99"
+            os.environ["GPUI_X11_SCALE_FACTOR"] = str(SCALE)
+            # Larger Than the Window, Which GPUI Does Not Open at the Very Edge.
             self.server = subprocess.Popen(
-                ["Xvfb", ":99", "-screen", "0", f"{SIZE[0]}x{SIZE[1]}x24"],
+                ["Xvfb", ":99", "-screen", "0", f"{round(SIZE[0] * SCALE) + 100}x{round(SIZE[1] * SCALE) + 100}x24"],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
@@ -708,10 +759,10 @@ def main() -> None:
     ]:
         command = commands.add_parser(name, help=help)
         command.add_argument("--reset", action="store_true", help="Rebuild the showcase graph from its source")
-    shots = commands.add_parser("screenshots", help="Photograph the showcase graph for the README")
-    shots.add_argument("--only", help="Comma-separated scenes to take")
-    shots.add_argument("--themes", default="light,dark", help="Comma-separated themes: light, dark")
-    shots.add_argument("--output", default=str(IMAGES), help="Folder for the PNGs")
+    shots = commands.add_parser("screenshots", help="Photograph the showcase graph into docs/screenshots")
+    shots.add_argument("--only", help="Comma-separated scenes to try, without replacing the set")
+    shots.add_argument("--themes", help="Comma-separated themes to try, light or dark, without replacing the set")
+    shots.add_argument("--check", action="store_true", help="Check the committed set instead")
     arguments = parser.parse_args()
     {"seed": seed, "dev": dev, "screenshots": screenshots}[arguments.command](arguments)
 

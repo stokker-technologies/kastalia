@@ -29,7 +29,7 @@ Work on a Conventional Commit task branch from `dev`. `mise tasks` lists the ent
 | `mise run test` | Run unit, integration and headless GUI tests |
 | `mise run run` | Run the desktop application |
 | `mise run dev` | Run it on the showcase graph, or the graph last opened there, rebuilding and restarting when sources change (`--reset` reseeds) |
-| `mise run screenshots` | Photograph the showcase graph in light and dark into `docs/images` |
+| `mise run screenshots` | Photograph the showcase graph in light and dark into `docs/screenshots`, as each release does |
 | `mise run serve <graph>` | Serve a graph to the SDKs without the app |
 | `mise run sdk:python:test` | Test the Python SDK against `kastalia serve` |
 | `mise run docs:serve` | Preview the documentation site |
@@ -99,6 +99,10 @@ Kastalia outline with drawings, diagrams and small pictures or GIFs, which the a
 start after updating. Add it to the release pull request, or to `dev` before merging it; a release
 without one falls back to the latest page. [assets/whats-new/README.md](assets/whats-new/README.md)
 describes the format.
+
+Once a release is published, Publish photographs the showcase graph at its tag and opens a pull request
+that brings the new `docs/screenshots` to `dev`. If that fails, `dev` keeps the pictures it has. A scene is
+a few lines in `tools/scripts/showcase.py`; try one with `mise run screenshots --only <scene>`.
 
 ## Reporting Issues
 
