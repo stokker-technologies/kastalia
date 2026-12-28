@@ -148,17 +148,24 @@ pub fn since(releases: Vec<Release>, seen: Option<&Version>, current: &Version) 
     shown
 }
 
-/// One outline with the What's New page: a heading per release, newest first, over its page's blocks.
+/// One outline with the What's New page: a heading per release, newest first, over its page's blocks,
+/// with an empty block between two releases, which the page draws as a blank line.
 pub fn compose(releases: &[Release]) -> Outline {
-    let blocks = releases
-        .iter()
-        .map(|release| Block {
+    let mut blocks = Vec::new();
+    for release in releases {
+        if !blocks.is_empty() {
+            blocks.push(Block {
+                source: format!("whats-new/{}/above", release.version),
+                ..Block::default()
+            });
+        }
+        blocks.push(Block {
             source: format!("whats-new/{}", release.version),
             content: format!("== {} {}", crate::pack::label(), release.version),
             children: release.page.blocks.iter().map(|block| resourced(block, &release.version)).collect(),
             ..Block::default()
-        })
-        .collect();
+        });
+    }
     Outline {
         pages: vec![Page {
             source: "whats-new".to_owned(),
@@ -249,9 +256,9 @@ mod tests {
         let page = &outline.pages[0];
         assert_eq!(page.title, TITLE);
         let headings: Vec<&str> = page.blocks.iter().map(|block| block.content.as_str()).collect();
-        assert_eq!(headings, ["== Kastalia 0.1.9", "== Kastalia 0.1.8"]);
+        assert_eq!(headings, ["== Kastalia 0.1.9", "", "== Kastalia 0.1.8"], "a blank line parts two releases");
         assert_eq!(page.blocks[0].children[0].content, "In 0.1.9");
-        assert_ne!(page.blocks[0].children[0].source, page.blocks[1].children[0].source, "each release's blocks are its own");
+        assert_ne!(page.blocks[0].children[0].source, page.blocks[2].children[0].source, "each release's blocks are its own");
     }
 
     #[::core::prelude::v1::test]
@@ -276,8 +283,8 @@ mod tests {
         let releases = read(&folder);
         let target = tempfile::tempdir().unwrap();
         let (workspace, page) = crate::builtin::build(&target.path().join("whats-new"), TITLE, &compose(&releases)).unwrap();
-        let headings = workspace.read(|graph| graph.node(page).map(|node| node.children.len()).unwrap_or_default());
-        assert_eq!(headings, releases.len());
+        let blocks = workspace.read(|graph| graph.node(page).map(|node| node.children.len()).unwrap_or_default());
+        assert_eq!(blocks, releases.len() * 2 - 1, "a heading per release and a blank line between two");
     }
 
     #[gpui_kit::test]
