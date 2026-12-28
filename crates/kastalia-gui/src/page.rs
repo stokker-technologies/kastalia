@@ -223,16 +223,10 @@ impl Outliner {
                     .on_click(cx.listener(|this, _, window, cx| this.history(false, window, cx))),
             )
             .when_some(self.sync_report(), |bar, report| {
-                bar.child(
-                    crate::sync_status::pill(report.state, &palette)
-                        .id("sync-status")
-                        .mx_1()
-                        .tooltip(move |window, cx| {
-                            let report = report.clone();
-                            Tooltip::element(move |_, cx| crate::sync_status::render(&report, &crate::theme::Palette::get(cx)))
-                                .build(window, cx)
-                        }),
-                )
+                bar.child(crate::sync_status::pill(report.state, &palette).id("sync-status").mx_1().tooltip(move |window, cx| {
+                    let report = report.clone();
+                    Tooltip::element(move |_, cx| crate::sync_status::render(&report, &crate::theme::Palette::get(cx))).build(window, cx)
+                }))
             })
             .when_some(self.update_badge(), |bar, badge| {
                 bar.child(
