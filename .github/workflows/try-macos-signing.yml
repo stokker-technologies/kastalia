@@ -57,3 +57,13 @@ jobs:
         codesign --verify --deep --strict --verbose Kastalia.app; codesign -dvv kastalia-mcp; codesign -d --entitlements - Kastalia.app; codesign -dvv Kastalia.app; cd -
         echo "=== refused"; ! DMG_STATUS=Invalid PATH=/tmp/stub:/tmp/stub-spctl:$P package
         echo "=== not trusted by Gatekeeper"; ! PATH=/tmp/stub:$P package
+  environment:
+    strategy:
+      matrix:
+        include:
+        - platform: one
+        - platform: two
+    runs-on: ubuntu-24.04
+    environment: ${{ matrix.environment }}
+    steps:
+    - run: echo "ran without an environment"
