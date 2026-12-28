@@ -4,5 +4,10 @@
 <dict>
     <key>com.apple.security.device.audio-input</key>
     <true/>
+    <!-- Plugins are WebAssembly compiled as they load, which the hardened runtime refuses without these. -->
+    <key>com.apple.security.cs.allow-jit</key>
+    <true/>
+    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+    <true/>
 </dict>
 </plist>

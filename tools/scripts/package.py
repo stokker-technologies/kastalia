@@ -406,11 +406,11 @@ def packager_config(crate: dict, binary: str, version: str, target: str, release
             "info-plist-path": str(macos / "Info.plist"),
             "entitlements": str(macos / "Entitlements.plist"),
         }
-    # macOS signing and notarization run only when the identity is set; cargo-packager reads the
-    # certificate and notarization credentials (APPLE_*) from the environment itself.
-    identity = os.environ.get("APPLE_SIGNING_IDENTITY")
-    if identity:
-        config.setdefault("macos", {})["signing-identity"] = identity
+        # Without a certificate the app gets an ad hoc signature, "-": Apple Silicon calls a downloaded
+        # app without any signature damaged, and offers no way to open it. cargo-packager reads the
+        # certificate and notarization credentials (APPLE_*) from the environment itself, and only
+        # notarizes when they are set.
+        config["macos"]["signing-identity"] = os.environ.get("APPLE_SIGNING_IDENTITY") or "-"
     WORK.mkdir(parents=True, exist_ok=True)
     path = WORK / "packager.json"
     path.write_text(json.dumps(config, indent=2))
@@ -495,6 +495,7 @@ def portable(release: Path, binary: str, stem: str, system: str) -> None:
     with tarfile.open(PACKAGE / f"{stem}.tar.gz", "w:gz") as archive:
         if system == "macos":
             app = next(WORK.rglob("*.app"))
+            run(["codesign", "--verify", "--deep", "--strict", "--verbose=2", str(app)])
             archive.add(app, f"{stem}/{app.name}")
         else:
             archive.add(release / binary, f"{stem}/{binary}")
