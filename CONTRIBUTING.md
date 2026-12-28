@@ -102,6 +102,13 @@ where releases run. With a public key but no secret, nothing is tagged or publis
 ships unsigned. CI rehearses with a throwaway key: `mise run release:sign --rehearse` (Linux only). App updates have
 [a key of their own](docs/updates.md#release-signing).
 
+The macOS build is signed with the Developer ID certificate and notarized with an App Store Connect team key
+once all of these secrets exist: `APPLE_CERTIFICATE` (the `.p12` in base64), `APPLE_CERTIFICATE_PASSWORD`,
+`APPLE_SIGNING_IDENTITY`, `APPLE_API_KEY` (the key's id), `APPLE_API_ISSUER` and `APPLE_API_PRIVATE_KEY` (the
+`.p8` in base64). It then checks the app and the DMG as a Mac would. With only some of them, or when Apple
+refuses the build, packaging fails and nothing is released; with none, the build is unsigned. Windows signs its
+programs, and then the installers made from them, once the `AZURE_*` secrets exist.
+
 Each release also gets a **What's New** page: `assets/whats-new/pages/<version>.md`, written as a
 Kastalia outline with drawings, diagrams and small pictures or GIFs, which the app shows on the first
 start after updating. Add it to `dev` before merging the release pull request, which every refresh writes

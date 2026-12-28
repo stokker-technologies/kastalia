@@ -23,9 +23,12 @@ jobs:
         done
         cp /bin/ls /tmp/unsigned; codesign --force -s - /tmp/unsigned; spctl --assess --type execute --verbose /tmp/unsigned || echo "exit $?"
     - uses: ./.github/actions/setup
+      with:
+        tools: rust python cargo:cargo-packager github:EmbarkStudios/cargo-about
     - name: Package Small Programs With a Throwaway Certificate
       run: |-
         set -x
+        export MISE_TASK_RUN_AUTO_INSTALL=false
         release=target/universal-apple-darwin/release; mkdir -p $release
         echo 'int main(void){return 0;}' > /tmp/p.c
         for name in kastalia kastalia-cli kastalia-serve kastalia-mcp; do cc -arch arm64 -arch x86_64 /tmp/p.c -o $release/$name; done
@@ -46,7 +49,6 @@ jobs:
         printf '#!/bin/bash\necho "stub spctl $*" >&2\n' > /tmp/stub-spctl/spctl
         chmod +x /tmp/stub/xcrun /tmp/stub-spctl/spctl
         package() { mise run package -- --target universal-apple-darwin --skip-build --formats app,dmg; }
-        echo "=== none"; package; ls -la target/package
         export APPLE_CERTIFICATE="$(base64 -i /tmp/c.p12)" APPLE_CERTIFICATE_PASSWORD=secret APPLE_SIGNING_IDENTITY="Throwaway Kastalia"
         echo "=== partial"; ! package
         export APPLE_API_KEY=ABC APPLE_API_ISSUER=issuer APPLE_API_PRIVATE_KEY="$(echo pem | base64)" APPLE_ID=
@@ -57,13 +59,3 @@ jobs:
         codesign --verify --deep --strict --verbose Kastalia.app; codesign -dvv kastalia-mcp; codesign -d --entitlements - Kastalia.app; codesign -dvv Kastalia.app; cd -
         echo "=== refused"; ! DMG_STATUS=Invalid PATH=/tmp/stub:/tmp/stub-spctl:$P package
         echo "=== not trusted by Gatekeeper"; ! PATH=/tmp/stub:$P package
-  environment:
-    strategy:
-      matrix:
-        include:
-        - platform: one
-        - platform: two
-    runs-on: ubuntu-24.04
-    environment: ${{ matrix.environment }}
-    steps:
-    - run: echo "ran without an environment"

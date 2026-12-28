@@ -23,7 +23,7 @@ decorate the Windows setup. A pack that names no `[updates] feed` ships with `fe
 update feed at all, so the project's releases never replace the organization's build.
 
 macOS builds are signed, notarized and stapled when the environment holds every APPLE_* credential
-(docs/updates.md); a part of them, or anything Apple refuses, stops the build.
+(CONTRIBUTING.md, Releases); a part of them, or anything Apple refuses, stops the build.
 """
 
 # === Imports === #
@@ -297,6 +297,9 @@ def main() -> int:
     if packager_formats:
         package = ["cargo", "packager", "--config", str(config.resolve()), "--formats", ",".join(packager_formats)]
         if credentials:
+            # Signing the main program seals the bundle around it, which codesign refuses while a program
+            # beside it has no signature. cargo-packager may sign it first, and then replaces these.
+            run(["codesign", "--force", "--sign", "-", *(str(release / name) for name in tools(system))])
             package_signed(package, credentials)
         else:
             run(package)
