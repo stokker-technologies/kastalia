@@ -14,25 +14,28 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [ubuntu:22.04, debian:12, ubuntu:24.04]
+        include:
+        - {name: deb12-old-vulkan, image: 'debian:12', mode: vulkan}
+        - {name: deb12-gl-only, image: 'debian:12', mode: gl}
+        - {name: deb12-new-mesa, image: 'debian:12', mode: backports}
+        - {name: ubuntu24-alsa, image: 'ubuntu:24.04', mode: vulkan}
+    name: ${{ matrix.name }}
     container: ${{ matrix.image }}
     steps:
     - shell: bash {0}
       run: |
-        if command -v dnf >/dev/null; then
-          dnf install -y -q curl xorg-x11-server-Xvfb ImageMagick mesa-vulkan-drivers $BASE/v0.1.12/kastalia-0.1.12-linux-x86_64.rpm 2>&1 | tail -4
-        else
-          export DEBIAN_FRONTEND=noninteractive; apt-get update -qq; apt-get install -y -qq curl ca-certificates xvfb imagemagick mesa-vulkan-drivers vulkan-tools procps x11-utils openbox dbus-x11 >/dev/null 2>&1
-          curl -sSLfo k.deb $BASE/v0.1.12/kastalia-0.1.12-linux-x86_64.deb; apt-get install -y -qq ./k.deb 2>&1 | tail -4
-        fi
-        echo "missing libraries: $(ldd /usr/bin/kastalia | grep -c 'not found')"; kastalia --version
+        export DEBIAN_FRONTEND=noninteractive; apt-get update -qq; apt-get install -y -qq curl ca-certificates xvfb imagemagick vulkan-tools procps x11-utils openbox dbus-x11 libgl1-mesa-dri libegl1 >/dev/null 2>&1
+        case ${{ matrix.mode }} in
+          vulkan) apt-get install -y -qq mesa-vulkan-drivers >/dev/null 2>&1;;
+          gl) apt-get remove -y -qq mesa-vulkan-drivers >/dev/null 2>&1;;
+          backports) echo 'deb http://deb.debian.org/debian bookworm-backports main' > /etc/apt/sources.list.d/b.list; apt-get update -qq; apt-get install -y -qq -t bookworm-backports mesa-vulkan-drivers libgl1-mesa-dri libegl-mesa0 2>&1 | tail -2;;
+        esac
+        curl -sSLfo k.deb $BASE/v0.1.12/kastalia-0.1.12-linux-x86_64.deb
+        [ ${{ matrix.name }} = ubuntu24-alsa ] && apt-get install -y -qq libasound2t64 2>&1 | tail -1
+        apt-get install -y -qq --no-install-recommends ./k.deb 2>&1 | tail -1; kastalia --version
         export HOME=/root DISPLAY=:9 XDG_RUNTIME_DIR=/tmp/run; mkdir -p -m 700 /tmp/run
         Xvfb :9 -screen 0 1200x800x24 >/dev/null 2>&1 & sleep 3; openbox & sleep 1
         vulkaninfo --summary 2>&1 | grep -iE "deviceName|driverInfo|apiVersion|error" | head
-        for n in plain gl; do
-          [ $n = gl ] && export WGPU_BACKEND=gl
-          RUST_BACKTRACE=1 kastalia > app.log 2>&1 & sleep 25
-          import -window root s.png; convert s.png -quality 60 s.jpg; ps aux | grep '[k]astalia$'; xwininfo -root -tree | grep -i kastalia
-          echo "SHOT $n $(base64 -w0 s.jpg)"; tail -15 app.log; tail -30 $(find /root/.local/share -name kastalia.log) | cut -c1-300
-          pkill -x kastalia; sleep 2
-        done; exit 0
+        RUST_LOG=info,wgpu=info,gpui=debug kastalia > app.log 2>&1 & sleep 22
+        import -window root s.png; convert s.png -quality 60 s.jpg
+        echo "SHOT ${{ matrix.name }} $(base64 -w0 s.jpg)"; tail -60 app.log | cut -c1-400; exit 0
