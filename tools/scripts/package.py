@@ -22,23 +22,20 @@ organization is the publisher, its artwork becomes every app icon and its instal
 decorate the Windows setup. A pack that names no `[updates] feed` ships with `feed = "none"`, no
 update feed at all, so the project's releases never replace the organization's build.
 
-macOS builds are signed, notarized and stapled when the environment holds every APPLE_* credential
-(CONTRIBUTING.md, Releases); a part of them, or anything Apple refuses, stops the build.
+tools/scripts/macos.sh and tools/scripts/authenticode.ps1 decide whether a build is signed
+(CONTRIBUTING.md); with their credentials set, cargo-packager signs what it makes.
 """
 
 # === Imports === #
 
 # Standard Library Imports
 import argparse
-import base64
-import binascii
 import json
 import os
 import shutil
 import subprocess
 import sys
 import tarfile
-import tempfile
 import tomllib
 import urllib.request
 import uuid
@@ -133,12 +130,6 @@ FORMATS = {"windows": ["nsis", "wix"], "macos": ["app", "dmg"], "linux": ["deb",
 ENDINGS = {"nsis": "-setup.exe", "wix": ".msi", "dmg": ".dmg", "deb": ".deb", "appimage": ".AppImage", "rpm": ".rpm", "app": None}
 # The AppImage entry point cargo-packager copies into the AppDir.
 APPRUN_URL = "https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-{arch}"
-# The certificate as a base64 .p12, its password and name, and the App Store Connect team key that
-# notarizes: its id, its issuer and the .p8 file in base64.
-APPLE_CREDENTIALS = [
-    "APPLE_CERTIFICATE", "APPLE_CERTIFICATE_PASSWORD", "APPLE_SIGNING_IDENTITY",
-    "APPLE_API_KEY", "APPLE_API_ISSUER", "APPLE_API_PRIVATE_KEY",
-]
 # Paths in the packager metadata that are relative to the crate.
 PATH_KEYS = ["license-file", "icons"]
 
@@ -276,7 +267,6 @@ def main() -> int:
     binary = next(t["name"] for t in crate["targets"] if "bin" in t["kind"])
     version = crate["version"]
     system = os_name(args.target)
-    credentials = apple_credentials() if system == "macos" else {}
     release = Path(metadata["target_directory"]) / args.target / "release"
 
     if not args.skip_build:
@@ -290,19 +280,24 @@ def main() -> int:
     unknown = sorted(set(formats) - set(ENDINGS))
     if unknown:
         raise SystemExit(f"error: unknown installer formats: {', '.join(unknown)}")
-    config = packager_config(crate, binary, version, args.target, release, pack, credentials.get("APPLE_SIGNING_IDENTITY"))
+    config = packager_config(crate, binary, version, args.target, release, pack)
     packager_formats = [f for f in formats if f != "rpm"]
     if "appimage" in packager_formats:
         prepare_apprun(arch_name(args.target))
     if packager_formats:
-        package = ["cargo", "packager", "--config", str(config.resolve()), "--formats", ",".join(packager_formats)]
-        if credentials:
+        command = ["cargo", "packager", "--config", str(config.resolve()), "--formats", ",".join(packager_formats)]
+        if system == "macos" and os.environ.get("APPLE_SIGNING_IDENTITY"):
             # Signing the main program seals the bundle around it, which codesign refuses while a program
-            # beside it has no signature. cargo-packager may sign it first, and then replaces these.
+            # beside it has no signature. cargo-packager may sign it first, and later replaces these.
             run(["codesign", "--force", "--sign", "-", *(str(release / name) for name in tools(system))])
-            package_signed(package, credentials)
+        if system == "windows" and os.environ.get("AZURE_CLIENT_ID"):
+            record = (WORK / "signed.txt").resolve()
+            run(command, {"SIGNING_RECORD": str(record)})
+            # NSIS goes on when it can't sign the uninstaller, which it signs as a .tmp file.
+            if "nsis" in packager_formats and ".tmp" not in {Path(line).suffix for line in record.read_text(encoding="utf-8").splitlines()}:
+                raise SystemExit("error: the uninstaller in the Windows setup is not signed")
         else:
-            run(package)
+            run(command)
     if "rpm" in formats:
         overwrite = rpm_overwrite(crate, pack)
         run(["cargo", "generate-rpm", "-p", str(CRATE_DIR), "--target", args.target, "-o", str(WORK), "--metadata-overwrite", str(overwrite)])
@@ -379,56 +374,7 @@ def stage_notices() -> None:
     ])
 
 
-def apple_credentials() -> dict[str, str]:
-    """Take the macOS signing credentials out of the environment, so only signing sees them; empty when
-    none is set, and refused when only some are."""
-    found = {name: os.environ.pop(name, "") for name in APPLE_CREDENTIALS}
-    missing = [name for name, value in found.items() if not value]
-    if len(missing) == len(found):
-        return {}
-    if missing:
-        raise SystemExit(f"error: macOS signing also needs {', '.join(missing)}")
-    return found
-
-
-def package_signed(package: list[str], credentials: dict[str, str]) -> None:
-    """Package with cargo-packager, which signs the app and the DMG but notarizes only the app, then
-    notarize the DMG and check both the way a Mac does."""
-    with tempfile.TemporaryDirectory() as folder:
-        key = Path(folder, "notary.p8")
-        key.touch(mode=0o600)
-        try:
-            key.write_bytes(base64.b64decode("".join(credentials["APPLE_API_PRIVATE_KEY"].split()), validate=True))
-        except binascii.Error as error:
-            raise SystemExit("error: APPLE_API_PRIVATE_KEY is not the .p8 file in base64") from error
-        environment = {name: value for name, value in credentials.items() if name != "APPLE_API_PRIVATE_KEY"}
-        run(package, {**environment, "APPLE_API_KEY_PATH": str(key)})
-        for dmg in WORK.glob("*.dmg"):
-            notarize(dmg, ["--key", str(key), "--key-id", credentials["APPLE_API_KEY"], "--issuer", credentials["APPLE_API_ISSUER"]])
-    for app in WORK.glob("*.app"):
-        run(["codesign", "--verify", "--deep", "--strict", "--verbose", str(app)])
-        run(["xcrun", "stapler", "validate", str(app)])
-        run(["spctl", "--assess", "--type", "execute", "--verbose", str(app)])
-    for dmg in WORK.glob("*.dmg"):
-        run(["codesign", "--verify", "--strict", "--verbose", str(dmg)])
-        run(["xcrun", "stapler", "validate", str(dmg)])
-        run(["spctl", "--assess", "--type", "open", "--context", "context:primary-signature", "--verbose", str(dmg)])
-
-
-def notarize(dmg: Path, account: list[str]) -> None:
-    """Have Apple check `dmg` and staple the ticket to it, so it opens without a connection."""
-    print(f"notarizing {dmg}", flush=True)
-    submit = ["xcrun", "notarytool", "submit", str(dmg), *account, "--wait", "--output-format", "json"]
-    answer = subprocess.run(submit, check=True, stdout=subprocess.PIPE, text=True).stdout
-    submission = json.loads(answer)
-    # notarytool succeeds for a refused submission too.
-    if submission["status"] != "Accepted":
-        subprocess.run(["xcrun", "notarytool", "log", submission["id"], *account], check=False)
-        raise SystemExit(f"error: Apple did not notarize {dmg.name}: {submission['status']}")
-    run(["xcrun", "stapler", "staple", str(dmg)])
-
-
-def packager_config(crate: dict, binary: str, version: str, target: str, release: Path, pack: Pack, identity: str | None) -> Path:
+def packager_config(crate: dict, binary: str, version: str, target: str, release: Path, pack: Pack) -> Path:
     """Write the cargo-packager configuration: the crate's metadata plus what only the build knows."""
     config = dict(crate["metadata"]["packager"])
     if pack.branded:
@@ -452,6 +398,10 @@ def packager_config(crate: dict, binary: str, version: str, target: str, release
         named.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(release / f"{CONSOLE}.exe", named)
         console = str(named.resolve())
+        if os.environ.get("AZURE_CLIENT_ID"):
+            # cargo-packager splits the command at spaces, so the checkout's path may hold none.
+            signer = Path("tools/scripts/authenticode.ps1").resolve().as_posix()
+            config["windows"] = {**config.get("windows", {}), "sign-command": f"pwsh -NoProfile -NonInteractive -File {signer} %1"}
         config["resources"].append({"src": console, "target": CONSOLE_PATH})
         config["nsis"] = {**config.get("nsis", {}), "preinstall-section": NSIS_PATH.replace("@CONSOLE@", console)}
         guid = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{config['identifier']}/{config['product-name']}/path")).upper()
@@ -476,7 +426,7 @@ def packager_config(crate: dict, binary: str, version: str, target: str, release
             "entitlements": str(macos / "Entitlements.plist"),
         }
         # cargo-packager signs only with an identity, and reads the other credentials from its environment.
-        if identity:
+        if identity := os.environ.get("APPLE_SIGNING_IDENTITY"):
             config["macos"]["signing-identity"] = identity
     WORK.mkdir(parents=True, exist_ok=True)
     path = WORK / "packager.json"
