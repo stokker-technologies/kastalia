@@ -85,8 +85,9 @@ next version is git-cliff's patch bump. Merging that pull request is the release
 merge also builds, tests and packages every platform from that exact commit (`package.yml`), and only when all
 of it is green does Release tag the commit, fast-forward `main` to it and publish those packages (`publish.yml`).
 
-When that validation fails, nothing is tagged or published. Re-run its failed jobs, or merge a fix into `dev`:
-the next green push opens a pull request for the same version again.
+When that validation fails, nothing is tagged or published. Re-run its failed jobs, which is enough when Apple
+or a runner was only slow, or merge a fix into `dev`: the next green push opens a pull request for the same
+version again.
 
 The organization's GitHub App (variable `STKR_BOT_CLIENT_ID`, secret `STKR_BOT_PRIVATE_KEY`) opens the
 release and update pull requests, so CI validates them like any other. It also tags the release, moves `main`

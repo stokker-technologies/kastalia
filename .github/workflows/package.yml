@@ -36,7 +36,8 @@ jobs:
           runner: macos-15
           target: universal-apple-darwin
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    # Windows and macOS Take About 90 Minutes Unsigned, and Apple Answers Two Notarizations in Its Own Time.
+    timeout-minutes: 180
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:

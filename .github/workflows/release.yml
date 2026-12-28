@@ -106,6 +106,8 @@ jobs:
       packages: write
       id-token: write
       attestations: write
+  # Both Uploads Below Wait for All of publish.yml, Its Check of the Published Signature Included. When That
+  # Check Fails for a Passing Reason, Re-Running the Failed Jobs Continues Here.
   # PyPI Trusts This Workflow and Environment by Name, So No Token Is Stored. The Job Waits for the
   # Variable, Because the First Upload Fails Until PyPI Knows Them (docs/architecture.md).
   python:
