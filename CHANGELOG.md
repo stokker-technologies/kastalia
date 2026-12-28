@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.13] - 2026-12-28
+
+
+### Added
+
+- Publish the Rust crates to crates.io (#361)
+
 ## [0.1.12] - 2026-12-28
 
 
