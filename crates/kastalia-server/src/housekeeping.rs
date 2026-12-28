@@ -34,6 +34,11 @@ const OLD: &str = "old";
 /// How long both stay.
 const KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
+/* === Type Aliases === */
+
+/// Reads from a folder's name when it was put there; `None` for a name the server did not give.
+type PutAt = fn(&str) -> Option<i64>;
+
 /* === Structs === */
 
 /// The bytes in the data folder, by what they are for.
@@ -64,7 +69,7 @@ pub(crate) fn old_folder(data: &Path, version: i64, now: i64) -> PathBuf {
 /// before `now`. What cannot be deleted waits for the next time.
 pub(crate) fn sweep(data: &Path, now: i64) {
     let kept = i64::try_from(KEPT.as_millis()).unwrap_or(i64::MAX);
-    let places: [(&str, fn(&str) -> Option<i64>); 2] = [(DELETED, removed_at), (OLD, set_aside_at)];
+    let places: [(&str, PutAt); 2] = [(DELETED, removed_at), (OLD, set_aside_at)];
     for (place, put_at) in places {
         let Ok(entries) = std::fs::read_dir(data.join(place)) else { continue };
         for entry in entries.flatten() {
