@@ -1,0 +1,33 @@
+name: Release Linux Check
+on:
+  push:
+    branches: [test/release-install]
+    paths: [.github/workflows/release-linux.yml]
+permissions:
+  contents: read
+env:
+  BASE: https://github.com/stokker-technologies/kastalia/releases/download
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [ubuntu:22.04, debian:12, fedora:latest]
+    container: ${{ matrix.image }}
+    steps:
+    - shell: bash {0}
+      run: |
+        if command -v dnf >/dev/null; then
+          dnf install -y -q curl xorg-x11-server-Xvfb ImageMagick mesa-vulkan-drivers $BASE/v0.1.12/kastalia-0.1.12-linux-x86_64.rpm 2>&1 | tail -4
+        else
+          export DEBIAN_FRONTEND=noninteractive; apt-get update -qq; apt-get install -y -qq curl ca-certificates xvfb imagemagick mesa-vulkan-drivers >/dev/null 2>&1
+          curl -sSLfo k.deb $BASE/v0.1.12/kastalia-0.1.12-linux-x86_64.deb; apt-get install -y -qq ./k.deb 2>&1 | tail -4
+        fi
+        echo "missing libraries: $(ldd /usr/bin/kastalia | grep -c 'not found')"; kastalia --version
+        export HOME=/root DISPLAY=:9
+        Xvfb :9 -screen 0 1200x800x24 >/dev/null 2>&1 & sleep 3
+        timeout 60 kastalia > app.log 2>&1 & sleep 30
+        import -window root s.png; convert s.png -quality 60 s.jpg; pgrep -a kastalia
+        echo "SHOT linux $(base64 -w0 s.jpg)"; tail -5 app.log; exit 0
