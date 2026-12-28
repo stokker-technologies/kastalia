@@ -13,6 +13,13 @@ Download the [latest release](https://github.com/stokker-technologies/kastalia/r
 The Windows setup, the macOS app and the AppImage [update themselves](updates.md). Every file is
 attested, so you can [verify a download](../SECURITY.md#verifying-releases).
 
+Kastalia has no Apple or Microsoft certificate yet, so the system warns you the first time:
+
+- **Windows** shows "Windows protected your PC". Choose **More info**, then **Run anyway**.
+- **macOS** says it can't check the app. Close that message, then choose **Open Anyway** in **System
+  Settings > Privacy & Security**.
+- **Linux** needs glibc 2.35 or newer, such as Ubuntu 22.04, Debian 12 or a current Fedora.
+
 ## Write Your First Page
 
 The first start opens a tour and asks where graphs should live. Stay local; a
