@@ -15,7 +15,7 @@ name = "kastalia"
 version = "0.1.12"
 description = "Read and edit Kastalia graphs from Python through the graph service of the app or kastalia serve."
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.15.3"
 license = "Apache-2.0"
 keywords = ["outliner", "notes", "graph", "sdk", "grpc"]
 classifiers = [
@@ -23,16 +23,16 @@ classifiers = [
   "Operating System :: OS Independent",
   "Typing :: Typed",
 ]
-dependencies = ["grpcio>=1.86.0,<2", "protobuf>=7.35.1,<8"]
+dependencies = ["grpcio>=1.86.1,<2", "protobuf>=7.37.1,<8"]
 
 [project.urls]
 Source = "https://github.com/stokker-technologies/kastalia"
 Documentation = "https://github.com/stokker-technologies/kastalia/blob/dev/docs/sdk.md"
 
 [dependency-groups]
-test = ["pytest==9.1.1"]
-generate = ["grpcio-tools==1.86.0"]
-dev = ["ruff==0.17.0"]
+test = ["pytest==9.2.0"]
+generate = ["grpcio-tools==1.86.1"]
+dev = ["ruff==0.17.8"]
 
 # Adds the `kastalia` Program to the Wheels a Release Builds.
 [tool.hatch.build.hooks.custom]

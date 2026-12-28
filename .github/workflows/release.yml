@@ -34,7 +34,7 @@ jobs:
     if: >-
       github.ref == 'refs/heads/dev' && (github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success'))
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     outputs:
       mode: ${{ steps.mode.outputs.mode }}
@@ -47,7 +47,7 @@ jobs:
         ref: ${{ env.HEAD_SHA }}
         fetch-depth: 0
         persist-credentials: false
-    - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+    - uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
       with:
         install: true
         install_args: python git-cliff
@@ -63,14 +63,14 @@ jobs:
     name: Release / Prepare
     needs: [mode]
     if: needs.mode.outputs.mode == 'prepare'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         ref: ${{ needs.mode.outputs.sha }}
         fetch-depth: 0
-    - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+    - uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
       with:
         install: true
         install_args: python rust git-cliff
@@ -112,7 +112,7 @@ jobs:
     name: Release / Python Package
     needs: [mode, publish]
     if: vars.PYPI_PUBLISH == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     environment: release
     steps:
@@ -136,7 +136,7 @@ jobs:
     name: Release / Rust Crates
     needs: [mode, publish]
     if: vars.CRATES_PUBLISH == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     environment: release
     env:
@@ -146,7 +146,7 @@ jobs:
       with:
         ref: ${{ needs.mode.outputs.sha }}
         persist-credentials: false
-    - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+    - uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
       with:
         install: true
         install_args: python rust
