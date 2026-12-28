@@ -7,13 +7,14 @@
 # ***
 
 
-"""Drives a release the way dokime and harmos do: a release review, then a tag from CI.
+"""Drives a release the way dokime and harmos do: a release review, then a tag from CI, then its pictures.
 
 mode     Decide what a green dev validation (or a manual run) should do: open or refresh the
          release review, tag a merged review, or nothing.
 prepare  Move every version carrier to the next version, write CHANGELOG.md, and open or refresh
          the release/v<version> pull request into dev.
 tag      Tag the merged release review, fast-forward main to it and delete the review branch.
+screenshots  Open a pull request that brings the pictures just taken of the release to dev.
 
 The next version is the current one until it is tagged, then git-cliff's bumped version, which
 tools/config/cliff.toml keeps to patch bumps while the project is in early development.
@@ -44,6 +45,7 @@ from pathlib import Path
 # === Constants === #
 
 BRANCH = "release/"
+SCREENSHOTS = "docs/screenshots"
 CLIFF = "tools/config/cliff.toml"
 VALIDATION = "ci.yml"
 # Files that carry the version besides Cargo.toml, each with the pattern its version line follows.
@@ -66,7 +68,7 @@ class Refusal(Exception):
 def main() -> int:
     """Run one release step."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("step", choices=["mode", "prepare", "tag"])
+    parser.add_argument("step", choices=["mode", "prepare", "tag", "screenshots"])
     parser.add_argument("--sha", help="The revision to tag; the merged release review")
     args = parser.parse_args()
     try:
@@ -76,6 +78,8 @@ def main() -> int:
             write_outputs(outputs)
         elif args.step == "prepare":
             prepare()
+        elif args.step == "screenshots":
+            screenshots()
         else:
             tag(args.sha or git("rev-parse", "HEAD"))
     except Refusal as refusal:
@@ -144,27 +148,48 @@ def prepare() -> None:
         raise Refusal(f"Prepare Release: dev moved while {name} was prepared; the newer revision prepares the review")
     if not git("diff", "--cached", "--name-only"):
         raise Refusal(f"Prepare Release: {name} changes no version carrier and no changelog")
-    commit(branch, base, f"chore(release): prepare {name}")
+    title = f"chore(release): prepare {name}"
+    commit(branch, base, title)
+    review(branch, title, release_body(name))
+
+
+def screenshots() -> None:
+    """Bring the pictures taken at the checked-out release to dev in a pull request of their own."""
+    name = f"v{workspace_version()}"
+    git("fetch", "--quiet", "origin", "refs/heads/dev")
+    base = git("rev-parse", "FETCH_HEAD")
+    # The pictures stay in the working tree while the index moves to dev, so they are the only change.
+    git("reset", "--quiet", base)
+    git("add", "--all", SCREENSHOTS)
+    branch = f"chore/screenshots-{name}"
+    title = f"chore(release): show {name} in the screenshots"
+    commit(branch, base, title)
+    review(branch, title, f"The pictures in `{SCREENSHOTS}`, taken again from {name}.")
+
+
+def review(branch: str, title: str, body: str) -> None:
+    """Open the pull request from `branch` into dev, or refresh the text of the open one."""
     repository = os.environ["GITHUB_REPOSITORY"]
     owner = repository.split("/")[0]
     existing = api(f"repos/{repository}/pulls?state=open&base=dev&head={owner}:{branch}")
-    body = release_body(name)
     if existing:
         number = existing[0]["number"]
         api(f"repos/{repository}/pulls/{number}", method="PATCH", fields={"body": body})
-        print(f"{name}: refreshed release review #{number}", flush=True)
+        print(f"{title}: refreshed #{number}", flush=True)
     else:
-        review = api(f"repos/{repository}/pulls", method="POST", fields={
-            "title": f"chore(release): prepare {name}", "head": branch, "base": "dev", "body": body,
+        opened = api(f"repos/{repository}/pulls", method="POST", fields={
+            "title": title, "head": branch, "base": "dev", "body": body,
         })
-        print(f"{name}: opened release review #{review['number']}", flush=True)
+        print(f"{title}: opened #{opened['number']}", flush=True)
 
 
 def commit(branch: str, base: str, title: str) -> None:
     """Commit the staged changes on `base` through GitHub, which signs the commit, and point `branch` at it."""
     repository = os.environ["GITHUB_REPOSITORY"]
-    paths = [path for path in git("diff", "--cached", "--name-only", "-z").split("\0") if path]
-    additions = [{"path": path, "contents": base64.b64encode(Path(path).read_bytes()).decode("ascii")} for path in paths]
+    paths = [Path(path) for path in git("diff", "--cached", "--no-renames", "--name-only", "-z").split("\0") if path]
+    additions = [{"path": path.as_posix(), "contents": base64.b64encode(path.read_bytes()).decode("ascii")}
+                 for path in paths if path.exists()]
+    deletions = [{"path": path.as_posix()} for path in paths if not path.exists()]
     # The commit is made on a scratch branch: resetting the review's branch to dev first would close the review.
     scratch = f"{branch}-prepare"
     set_branch(scratch, base)
@@ -176,7 +201,7 @@ def commit(branch: str, base: str, title: str) -> None:
                 "branch": {"repositoryNameWithOwner": repository, "branchName": scratch},
                 "expectedHeadOid": base,
                 "message": {"headline": title},
-                "fileChanges": {"additions": additions},
+                "fileChanges": {"additions": additions, "deletions": deletions},
             }},
         })
         created = response["data"]["createCommitOnBranch"]["commit"]

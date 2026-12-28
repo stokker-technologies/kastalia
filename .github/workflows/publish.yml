@@ -237,6 +237,38 @@ jobs:
     permissions:
       contents: read
       packages: write
+  # Pictures of What Was Just Released. A Failure Here Blocks Nothing: dev Keeps the Set It Has.
+  screenshots:
+    name: Publish / Screenshots
+    needs: [publish]
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      MISE_TASK_RUN_AUTO_INSTALL: 'false'
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ env.TAG }}
+        # A Release Token Lets the Pull Request's Own Validation Run; the Job Token Still Opens It.
+        token: ${{ secrets.RELEASE_TOKEN || github.token }}
+    - uses: ./.github/actions/setup
+      with:
+        tools: rust python
+    - name: Install uv
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        version: 0.14.0
+        enable-cache: false
+    - name: Install a Virtual Display and a Software Renderer
+      run: sudo apt-get install -yq --no-install-recommends xvfb mesa-vulkan-drivers imagemagick
+    - run: mise run screenshots
+    - run: mise run release:screenshots
+      env:
+        GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
   publish:
     name: Publish / GitHub Release
     needs: [build, server_image]

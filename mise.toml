@@ -212,6 +212,11 @@ description = "Tag the Merged Release Review and Fast-Forward main"
 usage = 'flag "--sha <revision>" help="The Merged Release Review to Tag"'
 run = "python tools/scripts/release.py tag{% if usage.sha %} --sha {{usage.sha}}{% endif %}"
 
+[tasks."release:screenshots"]
+hide = true
+description = "Open the Pull Request That Brings the Release's Pictures to dev"
+run = "python tools/scripts/release.py screenshots"
+
 [tasks.run]
 description = "Run the Desktop Application"
 run = "cargo run --locked -p kastalia-gui --"
@@ -222,12 +227,14 @@ usage = 'flag "--reset" help="Rebuild the Showcase Graph From assets/showcase Fi
 run = "python tools/scripts/showcase.py dev{% if usage.reset %} --reset{% endif %}"
 
 [tasks.screenshots]
-description = "Photograph the Showcase Graph in Light and Dark for the README"
+hide = true
+description = "Photograph the Showcase Graph in Light and Dark Into docs/screenshots"
 usage = """
-flag "--only <scenes>" help="Comma-Separated Scenes, Such as journals,project"
-flag "--themes <themes>" default="light,dark" help="Comma-Separated Themes: light, dark"
+flag "--only <scenes>" help="Comma-Separated Scenes to Try, Such as journals,project, Without Replacing the Set"
+flag "--themes <themes>" help="Comma-Separated Themes to Try, light or dark, Without Replacing the Set"
+flag "--check" help="Check the Committed Set Instead"
 """
-run = "uv run --script tools/scripts/showcase.py screenshots --themes {{usage.themes}}{% if usage.only %} --only {{usage.only}}{% endif %}"
+run = "uv run --script tools/scripts/showcase.py screenshots{% if usage.only %} --only {{usage.only}}{% endif %}{% if usage.themes %} --themes {{usage.themes}}{% endif %}{% if usage.check %} --check{% endif %}"
 
 [tasks.housekeeping]
 hide = true
