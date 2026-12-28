@@ -26,6 +26,10 @@
   <a href="#coming-from-logseq">Coming from Logseq?</a>
 </p>
 
+> [!WARNING]
+> **Kastalia is an alpha.** I use it daily, but data loss may occur. Keep a
+> [backup of your notes](docs/usage.md#backups).
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/project-dark.png">
   <img src="docs/screenshots/project-light.png" alt="A project page with properties, a D2 diagram, goals and decisions">
