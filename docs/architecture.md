@@ -629,7 +629,7 @@ through a file beside each graph rather than a fixed port, so several graphs can
 
 PyPI gets the wheels of each release once the repository variable `PYPI_PUBLISH` is `true`. Before that, add a pending
 trusted publisher on pypi.org for the project `kastalia`: owner `stokker-technologies`, repository `kastalia`,
-workflow `release.yml`, environment `pypi`.
+workflow `release.yml`, environment `release`.
 
 ### Publishing to crates.io
 
@@ -644,7 +644,7 @@ runs it on every push to dev, so also before a release is tagged.
 
 crates.io accepts a trusted publisher only for a crate it already has. So the first upload takes an API token, in the
 secret `CARGO_REGISTRY_TOKEN`. Afterwards, add the trusted publisher to each crate (owner `stokker-technologies`,
-repository `kastalia`, workflow `release.yml`, environment `crates-io`), then delete the secret and the token.
+repository `kastalia`, workflow `release.yml`, environment `release`), then delete the secret and the token.
 
 ### Next Steps
 

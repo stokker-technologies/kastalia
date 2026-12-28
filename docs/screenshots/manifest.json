@@ -7,8 +7,8 @@
       "width": 1508,
       "height": 1098
     },
-    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
-    "captured_at": "2026-12-28T04:56:04+00:00"
+    "revision": "c888113ca4b85abb0456e9da8fbd52a3b0f50b83",
+    "captured_at": "2026-12-28T08:31:00+00:00"
   },
   {
     "scene": "project",
@@ -18,8 +18,8 @@
       "width": 2160,
       "height": 1350
     },
-    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
-    "captured_at": "2026-12-28T04:56:11+00:00"
+    "revision": "c888113ca4b85abb0456e9da8fbd52a3b0f50b83",
+    "captured_at": "2026-12-28T08:31:07+00:00"
   },
   {
     "scene": "math",
@@ -29,8 +29,8 @@
       "width": 1508,
       "height": 870
     },
-    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
-    "captured_at": "2026-12-28T04:56:17+00:00"
+    "revision": "c888113ca4b85abb0456e9da8fbd52a3b0f50b83",
+    "captured_at": "2026-12-28T08:31:13+00:00"
   },
   {
     "scene": "callouts",
@@ -40,8 +40,8 @@
       "width": 1508,
       "height": 440
     },
-    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
-    "captured_at": "2026-12-28T04:56:23+00:00"
+    "revision": "c888113ca4b85abb0456e9da8fbd52a3b0f50b83",
+    "captured_at": "2026-12-28T08:31:19+00:00"
   },
   {
     "scene": "whiteboard",
@@ -51,8 +51,8 @@
       "width": 2160,
       "height": 1155
     },
-    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
-    "captured_at": "2026-12-28T04:56:34+00:00"
+    "revision": "c888113ca4b85abb0456e9da8fbd52a3b0f50b83",
+    "captured_at": "2026-12-28T08:31:30+00:00"
   },
   {
     "scene": "d2",
@@ -62,8 +62,8 @@
       "width": 1417,
       "height": 743
     },
-    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
-    "captured_at": "2026-12-28T04:56:40+00:00"
+    "revision": "c888113ca4b85abb0456e9da8fbd52a3b0f50b83",
+    "captured_at": "2026-12-28T08:31:37+00:00"
   },
   {
     "scene": "export",
@@ -73,8 +73,8 @@
       "width": 660,
       "height": 837
     },
-    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
-    "captured_at": "2026-12-28T04:56:51+00:00"
+    "revision": "c888113ca4b85abb0456e9da8fbd52a3b0f50b83",
+    "captured_at": "2026-12-28T08:31:47+00:00"
   },
   {
     "scene": "pdf-page",
@@ -84,8 +84,8 @@
       "width": 910,
       "height": 1287
     },
-    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
-    "captured_at": "2026-12-28T04:56:54+00:00"
+    "revision": "c888113ca4b85abb0456e9da8fbd52a3b0f50b83",
+    "captured_at": "2026-12-28T08:31:50+00:00"
   },
   {
     "scene": "query-editing",
@@ -95,8 +95,8 @@
       "width": 1508,
       "height": 751
     },
-    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
-    "captured_at": "2026-12-28T04:57:02+00:00"
+    "revision": "c888113ca4b85abb0456e9da8fbd52a3b0f50b83",
+    "captured_at": "2026-12-28T08:31:58+00:00"
   },
   {
     "scene": "tasks",
@@ -106,8 +106,8 @@
       "width": 1508,
       "height": 947
     },
-    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
-    "captured_at": "2026-12-28T04:57:06+00:00"
+    "revision": "c888113ca4b85abb0456e9da8fbd52a3b0f50b83",
+    "captured_at": "2026-12-28T08:32:02+00:00"
   },
   {
     "scene": "pages",
@@ -117,8 +117,8 @@
       "width": 2160,
       "height": 1350
     },
-    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
-    "captured_at": "2026-12-28T04:57:09+00:00"
+    "revision": "c888113ca4b85abb0456e9da8fbd52a3b0f50b83",
+    "captured_at": "2026-12-28T08:32:06+00:00"
   },
   {
     "scene": "graph",
@@ -128,8 +128,8 @@
       "width": 2160,
       "height": 1350
     },
-    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
-    "captured_at": "2026-12-28T04:57:12+00:00"
+    "revision": "c888113ca4b85abb0456e9da8fbd52a3b0f50b83",
+    "captured_at": "2026-12-28T08:32:09+00:00"
   },
   {
     "scene": "annotate",
@@ -139,8 +139,8 @@
       "width": 1610,
       "height": 862
     },
-    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
-    "captured_at": "2026-12-28T04:57:26+00:00"
+    "revision": "c888113ca4b85abb0456e9da8fbd52a3b0f50b83",
+    "captured_at": "2026-12-28T08:32:23+00:00"
   },
   {
     "scene": "agents",
@@ -150,8 +150,8 @@
       "width": 1755,
       "height": 922
     },
-    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
-    "captured_at": "2026-12-28T04:57:31+00:00"
+    "revision": "c888113ca4b85abb0456e9da8fbd52a3b0f50b83",
+    "captured_at": "2026-12-28T08:32:28+00:00"
   },
   {
     "scene": "server",
@@ -161,8 +161,8 @@
       "width": 930,
       "height": 801
     },
-    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
-    "captured_at": "2026-12-28T04:57:37+00:00"
+    "revision": "c888113ca4b85abb0456e9da8fbd52a3b0f50b83",
+    "captured_at": "2026-12-28T08:32:34+00:00"
   },
   {
     "scene": "commands",
@@ -172,8 +172,8 @@
       "width": 2160,
       "height": 1350
     },
-    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
-    "captured_at": "2026-12-28T04:57:45+00:00"
+    "revision": "c888113ca4b85abb0456e9da8fbd52a3b0f50b83",
+    "captured_at": "2026-12-28T08:32:42+00:00"
   },
   {
     "scene": "reader",
@@ -183,8 +183,8 @@
       "width": 2160,
       "height": 1350
     },
-    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
-    "captured_at": "2026-12-28T04:58:03+00:00"
+    "revision": "c888113ca4b85abb0456e9da8fbd52a3b0f50b83",
+    "captured_at": "2026-12-28T08:33:00+00:00"
   },
   {
     "scene": "journals",
@@ -194,8 +194,8 @@
       "width": 1508,
       "height": 1098
     },
-    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
-    "captured_at": "2026-12-28T04:58:12+00:00"
+    "revision": "c888113ca4b85abb0456e9da8fbd52a3b0f50b83",
+    "captured_at": "2026-12-28T08:33:09+00:00"
   },
   {
     "scene": "project",
@@ -205,8 +205,8 @@
       "width": 2160,
       "height": 1350
     },
-    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
-    "captured_at": "2026-12-28T04:58:18+00:00"
+    "revision": "c888113ca4b85abb0456e9da8fbd52a3b0f50b83",
+    "captured_at": "2026-12-28T08:33:15+00:00"
   },
   {
     "scene": "math",
@@ -216,8 +216,8 @@
       "width": 1508,
       "height": 870
     },
-    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
-    "captured_at": "2026-12-28T04:58:25+00:00"
+    "revision": "c888113ca4b85abb0456e9da8fbd52a3b0f50b83",
+    "captured_at": "2026-12-28T08:33:22+00:00"
   },
   {
     "scene": "callouts",
@@ -227,8 +227,8 @@
       "width": 1508,
       "height": 440
     },
-    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
-    "captured_at": "2026-12-28T04:58:31+00:00"
+    "revision": "c888113ca4b85abb0456e9da8fbd52a3b0f50b83",
+    "captured_at": "2026-12-28T08:33:28+00:00"
   },
   {
     "scene": "whiteboard",
@@ -238,8 +238,8 @@
       "width": 2160,
       "height": 1155
     },
-    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
-    "captured_at": "2026-12-28T04:58:41+00:00"
+    "revision": "c888113ca4b85abb0456e9da8fbd52a3b0f50b83",
+    "captured_at": "2026-12-28T08:33:39+00:00"
   },
   {
     "scene": "d2",
@@ -249,8 +249,8 @@
       "width": 1417,
       "height": 743
     },
-    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
-    "captured_at": "2026-12-28T04:58:48+00:00"
+    "revision": "c888113ca4b85abb0456e9da8fbd52a3b0f50b83",
+    "captured_at": "2026-12-28T08:33:46+00:00"
   },
   {
     "scene": "export",
@@ -260,8 +260,8 @@
       "width": 660,
       "height": 837
     },
-    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
-    "captured_at": "2026-12-28T04:58:58+00:00"
+    "revision": "c888113ca4b85abb0456e9da8fbd52a3b0f50b83",
+    "captured_at": "2026-12-28T08:33:56+00:00"
   },
   {
     "scene": "pdf-page",
@@ -271,8 +271,8 @@
       "width": 910,
       "height": 1287
     },
-    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
-    "captured_at": "2026-12-28T04:59:01+00:00"
+    "revision": "c888113ca4b85abb0456e9da8fbd52a3b0f50b83",
+    "captured_at": "2026-12-28T08:33:59+00:00"
   },
   {
     "scene": "query-editing",
@@ -282,8 +282,8 @@
       "width": 1508,
       "height": 751
     },
-    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
-    "captured_at": "2026-12-28T04:59:09+00:00"
+    "revision": "c888113ca4b85abb0456e9da8fbd52a3b0f50b83",
+    "captured_at": "2026-12-28T08:34:07+00:00"
   },
   {
     "scene": "tasks",
@@ -293,8 +293,8 @@
       "width": 1508,
       "height": 947
     },
-    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
-    "captured_at": "2026-12-28T04:59:13+00:00"
+    "revision": "c888113ca4b85abb0456e9da8fbd52a3b0f50b83",
+    "captured_at": "2026-12-28T08:34:11+00:00"
   },
   {
     "scene": "pages",
@@ -304,8 +304,8 @@
       "width": 2160,
       "height": 1350
     },
-    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
-    "captured_at": "2026-12-28T04:59:16+00:00"
+    "revision": "c888113ca4b85abb0456e9da8fbd52a3b0f50b83",
+    "captured_at": "2026-12-28T08:34:14+00:00"
   },
   {
     "scene": "graph",
@@ -315,8 +315,8 @@
       "width": 2160,
       "height": 1350
     },
-    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
-    "captured_at": "2026-12-28T04:59:20+00:00"
+    "revision": "c888113ca4b85abb0456e9da8fbd52a3b0f50b83",
+    "captured_at": "2026-12-28T08:34:18+00:00"
   },
   {
     "scene": "annotate",
@@ -326,8 +326,8 @@
       "width": 1610,
       "height": 862
     },
-    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
-    "captured_at": "2026-12-28T04:59:34+00:00"
+    "revision": "c888113ca4b85abb0456e9da8fbd52a3b0f50b83",
+    "captured_at": "2026-12-28T08:34:32+00:00"
   },
   {
     "scene": "agents",
@@ -337,8 +337,8 @@
       "width": 1755,
       "height": 922
     },
-    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
-    "captured_at": "2026-12-28T04:59:38+00:00"
+    "revision": "c888113ca4b85abb0456e9da8fbd52a3b0f50b83",
+    "captured_at": "2026-12-28T08:34:37+00:00"
   },
   {
     "scene": "server",
@@ -348,8 +348,8 @@
       "width": 930,
       "height": 801
     },
-    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
-    "captured_at": "2026-12-28T04:59:44+00:00"
+    "revision": "c888113ca4b85abb0456e9da8fbd52a3b0f50b83",
+    "captured_at": "2026-12-28T08:34:43+00:00"
   },
   {
     "scene": "commands",
@@ -359,8 +359,8 @@
       "width": 2160,
       "height": 1350
     },
-    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
-    "captured_at": "2026-12-28T04:59:52+00:00"
+    "revision": "c888113ca4b85abb0456e9da8fbd52a3b0f50b83",
+    "captured_at": "2026-12-28T08:34:51+00:00"
   },
   {
     "scene": "reader",
@@ -370,7 +370,7 @@
       "width": 2160,
       "height": 1350
     },
-    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
-    "captured_at": "2026-12-28T05:00:10+00:00"
+    "revision": "c888113ca4b85abb0456e9da8fbd52a3b0f50b83",
+    "captured_at": "2026-12-28T08:35:09+00:00"
   }
 ]
