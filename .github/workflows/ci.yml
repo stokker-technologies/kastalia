@@ -37,9 +37,13 @@ jobs:
       uses: ./.github/actions/setup
       with:
         build-cache: check
-        tools: rust go python aqua:bufbuild/buf go:github.com/rhysd/actionlint/cmd/actionlint github:bnjbvr/cargo-machete aqua:EmbarkStudios/cargo-deny
+        tools: >-
+          rust go python aqua:bufbuild/buf go:github.com/rhysd/actionlint/cmd/actionlint github:bnjbvr/cargo-machete aqua:EmbarkStudios/cargo-deny
+          aqua:jedisct1/minisign
     - name: Check Formatting, Lint and Generated Bindings
       run: mise run check
+    - name: Rehearse Signing a Release
+      run: mise run release:sign -- --rehearse
     # A Release Is Tagged Only After dev Passes, So a Crate That crates.io Could Not Take Stops It Here.
     - name: Try Publishing the Rust Crates
       if: github.event_name != 'pull_request'
