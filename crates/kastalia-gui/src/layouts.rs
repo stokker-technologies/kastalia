@@ -9,6 +9,9 @@
 
 // Column and grid layouts: a block written as `#columns(2)` or `#grid(columns: 3)` lays its child
 // blocks out side by side, one column or cell each, every one an ordinary block edited in place.
+// The boxes stand in place of the layout block's text, level with its bullet, the one that stays in
+// sight: its label shows while the pointer is on the block, and a column's own bullet while the
+// pointer is in the column.
 // Columns wrap under each other once the page is too narrow for them, at any text size.
 
 /* === Modules === */
@@ -25,7 +28,9 @@ use gpui_kit::*;
 
 // Local Imports
 use crate::app::{Caret, Outliner, key};
-use crate::components::{INDENT, h_stack, icon, indent_guides, v_stack};
+use crate::components::{CELL_GROUP, h_stack, icon, v_stack};
+use crate::dragdrop::DraggedBlocks;
+use crate::files::Row;
 use crate::theme::{line_px, ui};
 use kastalia_domain::NodeId;
 use kastalia_domain::edits::{ImportedBlock, PasteBlocks};
@@ -54,16 +59,16 @@ impl Outliner {
         })
     }
 
-    /// A layout block `depth` levels deep and the rows under it, `rows` being its subtree as the
-    /// outline lists it: the block's own row, then its children side by side, each with its own
-    /// subtree nested inside it.
-    pub(crate) fn render_layout(
-        &self, id: NodeId, depth: usize, (kind, tracks): (LayoutKind, usize), rows: &[(NodeId, usize)], hosts: &[NodeId],
-        cx: &mut Context<Self>,
+    /// The columns or cells of the layout block of `row`, side by side in place of its text, each
+    /// holding one of its children with that child's own subtree. The layout's label sits on the top
+    /// edge, or the bottom one in a column, while the pointer is on the block, taking no line of its own.
+    pub(crate) fn render_columns(
+        &self, row: &Row, (kind, tracks): (LayoutKind, usize), hosts: &[NodeId], cx: &mut Context<Self>,
     ) -> AnyElement {
+        let (id, depth) = (row.block, row.depth);
         let palette = self.palette;
         let mut cells: Vec<Vec<(NodeId, usize)>> = Vec::new();
-        for &(child, level) in rows {
+        for &(child, level) in &row.inside {
             if level == depth + 1 || cells.is_empty() {
                 cells.push(Vec::new());
             }
@@ -76,19 +81,31 @@ impl Outliner {
             LayoutKind::Grid => CELL_MIN,
         };
         let share = relative(1. / tracks as f32);
-        let head = self.render_block_in(id, depth, hosts, cx);
         let cells: Vec<_> = cells
             .into_iter()
             .map(|cell| {
                 let lead = cell[0].0;
+                let mut rows = self.rows(&cell);
+                if let Some(first) = rows.first_mut() {
+                    first.cell = true;
+                }
                 // The Gutter Is Padding Inside Each Share, So the Shares Add Up to the Full Width.
                 div()
                     .id(("cell", key(lead)))
+                    .group(CELL_GROUP)
                     .flex_basis(share)
                     .min_w(ui(min))
                     .when(kind == LayoutKind::Columns, |cell| cell.flex_grow(1.))
                     .flex_shrink_0()
                     .p(ui(GUTTER / 2.))
+                    // Blocks Drop on the Blocks in a Column, Not on the Space Below Them; Files Dropped There
+                    // Go to the Column's Block.
+                    .on_drag_move(cx.listener(|this, event: &DragMoveEvent<DraggedBlocks>, _, cx| {
+                        if event.bounds.contains(&event.event.position) && this.drop_target.take().is_some() {
+                            cx.notify();
+                        }
+                    }))
+                    .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| this.attach_paths(lead, paths.paths(), window, cx)))
                     .child(
                         v_stack()
                             .h_full()
@@ -97,28 +114,44 @@ impl Outliner {
                             .rounded_md()
                             .border_1()
                             .border_color(palette.rule.opacity(0.7))
-                            .children(self.render_rows(cell, hosts, cx)),
+                            .children(rows.iter().map(|row| self.render_block_in(row, hosts, cx))),
                     )
             })
             .collect();
-        v_stack()
+        let label = (self.editing != Some(id)).then(|| {
+            div()
+                .absolute()
+                // A Layout Standing in a Column Has the Outer Layout's Label Over Its Top Edge.
+                .map(|label| if row.cell { label.bottom(ui(-6.)) } else { label.top(ui(-6.)) })
+                .right(ui(8.))
+                .px_1p5()
+                .rounded_md()
+                .bg(palette.ground)
+                .border_1()
+                .border_color(palette.rule)
+                .opacity(0.)
+                .group_hover("block", |label| label.opacity(1.))
+                // It Hangs Over the Block's Edge, Where the Pointer Is on the Label Alone.
+                .hover(|label| label.opacity(1.))
+                .child(self.render_layout_label(id, kind, tracks, true, cx))
+        });
+        // The Outer Gutters Hang Over the Edges, So the Boxes Line Up With the Text of Other Blocks.
+        let overhang = ui(-GUTTER / 2.);
+        div()
             .id(("layout", key(id)))
+            .relative()
             .w_full()
-            .child(head)
-            .child(
-                div()
-                    .relative()
-                    .w_full()
-                    .pl(px((depth + 1) as f32 * INDENT - GUTTER / 2.))
-                    .children(indent_guides(depth + 1, &palette))
-                    .child(div().flex().flex_row().flex_wrap().w_full().items_stretch().children(cells)),
-            )
+            .child(div().flex().flex_row().flex_wrap().items_stretch().mt(overhang).ml(overhang).mr(overhang).children(cells))
+            .children(label)
             .into_any_element()
     }
 
-    /// What a layout block shows at rest: what it lays out and how, and a button adding a column
-    /// or cell. A press elsewhere edits the call.
-    pub(crate) fn render_layout_head(&self, id: NodeId, kind: LayoutKind, tracks: usize, cx: &mut Context<Self>) -> AnyElement {
+    /// What a layout block says about itself: what it lays out and how, and a button adding a column
+    /// or cell. A press elsewhere edits the call. It is the block's text when there are no columns to
+    /// show, and the small label `floating` on their edge when there are.
+    pub(crate) fn render_layout_label(
+        &self, id: NodeId, kind: LayoutKind, tracks: usize, floating: bool, cx: &mut Context<Self>,
+    ) -> AnyElement {
         let palette = self.palette;
         let (glyph, what, add) = match kind {
             LayoutKind::Columns => ("columns-2", format!("{tracks} Columns"), "Add Column"),
@@ -126,8 +159,9 @@ impl Outliner {
         };
         h_stack()
             .id(("layout-head", key(id)))
+            .test_support()
             .group("layout-head")
-            .h(line_px(cx))
+            .map(|label| if floating { label.h(ui(18.)) } else { label.h(line_px(cx)) })
             .gap_1p5()
             .text_size(ui(12.))
             .text_color(palette.faint)
@@ -142,8 +176,7 @@ impl Outliner {
                     .px_1()
                     .rounded_sm()
                     .cursor_pointer()
-                    .invisible()
-                    .group_hover("layout-head", |add| add.visible())
+                    .when(!floating, |add| add.invisible().group_hover("layout-head", |add| add.visible()))
                     .hover(move |add| add.bg(palette.plate).text_color(palette.ink))
                     .child(icon("plus", palette.muted, 12.))
                     .child(add)
