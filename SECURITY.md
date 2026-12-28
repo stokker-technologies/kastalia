@@ -23,3 +23,11 @@ provenance attestation. Check a download with:
 ```sh
 gh attestation verify <file> --repo stokker-technologies/kastalia
 ```
+
+From 0.1.13 on, `SHA256SUMS` is also signed with [minisign](https://jedisct1.github.io/minisign/). With it,
+`SHA256SUMS.minisig` and your download in one folder:
+
+```sh
+minisign -Vm SHA256SUMS -P RWRe8Q6mgoOQfRrmgCHjIKyCuz7rWG8PdnPiffl/XED88VzbGDWEo1f0 \
+  && sha256sum --check --ignore-missing SHA256SUMS
+```

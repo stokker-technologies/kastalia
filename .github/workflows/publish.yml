@@ -27,11 +27,17 @@ env:
   TAG: ${{ inputs.tag }}
   # The Product Name in Release Titles.
   PRODUCT: Kastalia
+  # The Key Line of the Public Key That Checks SHA256SUMS.minisig. While It Is Empty, Releases Ship Unsigned.
+  SIGNING_PUBLIC_KEY: RWRe8Q6mgoOQfRrmgCHjIKyCuz7rWG8PdnPiffl/XED88VzbGDWEo1f0
 jobs:
   publish:
     name: Publish / GitHub Release
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    # Holds the Signing Key, Which Only the Signing Step Reads.
+    environment: release
+    outputs:
+      signed: ${{ steps.sign.outputs.signed }}
     permissions:
       actions: read
       contents: read
@@ -47,17 +53,13 @@ jobs:
     - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
       with:
         install: true
-        install_args: python
+        install_args: python aqua:jedisct1/minisign
     - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         name: release
         path: target
         run-id: ${{ inputs.run }}
         github-token: ${{ github.token }}
-    - name: Attest Every Release Asset
-      uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-      with:
-        subject-checksums: target/package/SHA256SUMS
     # The Organization's App Tags and Publishes Releases, So No Personal Account Shows as Publisher.
     - name: Create the App Token
       id: app
@@ -68,6 +70,18 @@ jobs:
         permission-contents: write
         # GitHub Refuses a Tag Whose Workflow Files Differ From dev's Without This.
         permission-workflows: write
+    # A Declared Public Key Without Its Secret Stops the Release Here, Before Anything Is Tagged.
+    - id: sign
+      name: Sign the Checksums
+      run: mise run release:sign -- --tag "$TAG"
+      env:
+        STKR_SIGNING_KEY: ${{ secrets.STKR_SIGNING_KEY }}
+        # Only the App Sees Drafts, Where a Run That Stopped Left Its Signature.
+        GH_TOKEN: ${{ steps.app.outputs.token }}
+    - name: Attest Every Release Asset
+      uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      with:
+        subject-checksums: target/package/SHA256SUMS
     # Each Step From Here On Can Run Again.
     - name: Tag the Release and Fast-Forward main
       run: mise run release:tag -- --sha "$SHA"
@@ -103,6 +117,29 @@ jobs:
           || { echo "::error::Finalize Release: the draft's assets differ from the staged files; verify $TAG manually"; exit 1; }
         draft=$(gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false -f make_latest=true --jq '.draft')
         test "$draft" = false
+  # A Job of Its Own, So It Can Run Again: a Published Release Never Changes.
+  verify:
+    name: Publish / Signature
+    needs: [publish]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ env.SHA }}
+        persist-credentials: false
+    - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+      if: needs.publish.outputs.signed == 'true'
+      with:
+        install: true
+        install_args: python aqua:jedisct1/minisign
+    - name: Check the Published Checksums and Their Signature
+      if: needs.publish.outputs.signed == 'true'
+      run: mise run release:verify -- --tag "$TAG"
+      env:
+        GH_TOKEN: ${{ github.token }}
+    permissions:
+      contents: read
   # After the Release Is Out, So the Documentation's `latest` Never Describes a Version Nobody Can Download.
   docs:
     name: Publish

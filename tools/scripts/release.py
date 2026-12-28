@@ -13,7 +13,10 @@ mode     Decide what a green dev validation (or a manual run) should do: open or
          release review, publish a merged one that dev's validation packaged, or nothing.
 prepare  Move every version carrier to the next version, write CHANGELOG.md, and open or refresh
          the release/v<version> pull request into dev.
+sign     Sign the packaged SHA256SUMS with minisign, or rehearse it with a throwaway key. Without a
+         declared public key the release ships unsigned.
 tag      Tag the merged release review and fast-forward main to it.
+verify   Check the signature and digests of the published release.
 crates   Upload the public crates to crates.io, or try it without uploading.
 screenshots  Commit the pictures just taken to the open release review.
 
@@ -27,11 +30,14 @@ tools/config/cliff.toml keeps to patch bumps while the project is in early devel
 import argparse
 import base64
 import datetime
+import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
+import time
 import tomllib
 import urllib.error
 import urllib.request
@@ -53,6 +59,11 @@ SCREENSHOTS = "docs/screenshots"
 CLIFF = "tools/config/cliff.toml"
 VALIDATION = "ci.yml"
 CRATES_INDEX = "https://index.crates.io"
+PACKAGE = "target/package"
+SUMS = "SHA256SUMS"
+SIGNATURE = f"{SUMS}.minisig"
+# The key line of a minisign public key file, without its comment.
+PUBLIC_KEY = r"RW[A-Za-z0-9+/]{54}"
 # Files that carry the version besides Cargo.toml, each with the pattern its version line follows.
 CARRIERS = {
     "sdk/python/pyproject.toml": r'(?m)^(version = ")[^"]+(")',
@@ -73,8 +84,10 @@ class Refusal(Exception):
 def main() -> int:
     """Run one release step."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("step", choices=["mode", "prepare", "tag", "crates", "screenshots"])
+    parser.add_argument("step", choices=["mode", "prepare", "sign", "tag", "verify", "crates", "screenshots"])
     parser.add_argument("--sha", help="The revision to tag; the merged release review")
+    parser.add_argument("--tag", default="", help="The release's tag, which its signature names")
+    parser.add_argument("--rehearse", action="store_true", help="Sign a throwaway file with a throwaway key")
     parser.add_argument("--dry-run", action="store_true", help="Package and build the crates without uploading them")
     args = parser.parse_args()
     try:
@@ -84,6 +97,15 @@ def main() -> int:
             write_outputs(outputs)
         elif args.step == "prepare":
             prepare()
+        elif args.step == "sign" and args.rehearse:
+            rehearse_signing()
+        elif args.step == "sign":
+            public_key, secret = declared_key(), os.environ.get("STKR_SIGNING_KEY", "").strip()
+            uploaded = uploaded_signature(args.tag) if public_key else ""
+            signed = sign(Path(PACKAGE), args.tag, public_key, secret, uploaded)
+            write_outputs({"signed": str(signed).lower()})
+        elif args.step == "verify":
+            verify(args.tag, declared_key())
         elif args.step == "crates":
             crates(args.dry_run)
         elif args.step == "screenshots":
@@ -293,6 +315,118 @@ def tag(sha: str) -> None:
         api(f"repos/{repository}/git/refs", method="POST", fields={"ref": f"refs/tags/{name}", "sha": created["sha"]})
     api(f"repos/{repository}/git/refs/heads/main", method="PATCH", fields={"sha": sha, "force": False})
     print(f"{name}: tagged at {sha[:7]}; main fast-forwarded", flush=True)
+
+
+def sign(package: Path, name: str, public_key: str, secret: str, uploaded: str = "") -> bool:
+    """Sign the SHA256SUMS in `package` and check the result; False when no public key asks for it.
+
+    minisign writes a different signature each time, so one already uploaded stays while it still fits.
+    """
+    if not public_key:
+        print("no public key is declared, so this release ships unsigned", flush=True)
+        return False
+    if not name:
+        raise Refusal("Sign Release: name the release with --tag")
+    if not secret:
+        raise Refusal("Sign Release: a public key is declared, but the release environment has no STKR_SIGNING_KEY")
+    for file, digest in checksums(package).items():
+        with (package / file).open("rb") as content:
+            if hashlib.file_digest(content, "sha256").hexdigest() != digest:
+                raise Refusal(f"Sign Release: {file} differs from its line in {SUMS}")
+    if uploaded:
+        (package / SIGNATURE).write_text(uploaded, encoding="utf-8")
+        try:
+            check_signature(package, public_key)
+        except Refusal:
+            print(f"{name}: the uploaded signature is of other files", flush=True)
+        else:
+            print(f"{name}: kept the uploaded signature", flush=True)
+            return True
+    with tempfile.TemporaryDirectory() as folder:
+        key = Path(folder, "release.key")
+        key.touch(mode=0o600)
+        key.write_text(f"untrusted comment: minisign secret key\n{secret}\n", encoding="utf-8")
+        run(["minisign", "-S", "-W", "-s", str(key), "-m", str(package / SUMS), "-x", str(package / SIGNATURE),
+             "-t", f"kastalia {name}"], capture=True)
+    check_signature(package, public_key)
+    print(f"{name}: signed {SUMS}", flush=True)
+    return True
+
+
+def uploaded_signature(name: str) -> str:
+    """The signature an earlier run uploaded to the release `name`, a draft included, or an empty string."""
+    repository = os.environ["GITHUB_REPOSITORY"]
+    for release in api(f"repos/{repository}/releases?per_page=100"):
+        for asset in release["assets"] if release["tag_name"] == name else []:
+            if asset["name"] == SIGNATURE:
+                return run(["gh", "api", "-H", "Accept: application/octet-stream",
+                            f"repos/{repository}/releases/assets/{asset['id']}"], capture=True)
+    return ""
+
+
+def rehearse_signing() -> None:
+    """Sign and check a throwaway file with a throwaway key, and make sure a changed list is refused."""
+    with tempfile.TemporaryDirectory() as folder:
+        package, key, public = Path(folder, "package"), Path(folder, "secret"), Path(folder, "public")
+        package.mkdir()
+        (package / "file").write_bytes(b"rehearsal")
+        (package / SUMS).write_text(f"{hashlib.sha256(b'rehearsal').hexdigest()}  file\n", encoding="utf-8")
+        run(["minisign", "-G", "-E", "-W", "-s", str(key), "-p", str(public)], capture=True)
+        public_key, secret = (file.read_text(encoding="utf-8").splitlines()[1] for file in (public, key))
+        sign(package, "rehearsal", public_key, secret)
+        (package / SUMS).write_text(f"{'0' * 64}  file\n", encoding="utf-8")
+        try:
+            check_signature(package, public_key)
+        except Refusal:
+            return
+        raise Refusal(f"Rehearse Signing: minisign accepted a changed {SUMS}")
+
+
+def verify(name: str, public_key: str) -> None:
+    """Check the published release `name`: the signature of its SHA256SUMS, and GitHub's digest of every file."""
+    if not public_key:
+        raise Refusal("Verify Release: no public key is declared")
+    repository = os.environ["GITHUB_REPOSITORY"]
+    with tempfile.TemporaryDirectory() as folder:
+        for attempt in range(5):
+            try:
+                run(["gh", "release", "download", name, "--repo", repository, "--dir", folder, "--clobber",
+                     "--pattern", SUMS, "--pattern", SIGNATURE], capture=True)
+                break
+            except Refusal:
+                # GitHub can take a moment to serve what was just published.
+                if attempt == 4:
+                    raise
+                time.sleep(15)
+        check_signature(Path(folder), public_key)
+        listed = checksums(Path(folder))
+    assets = api(f"repos/{repository}/releases/tags/{name}")["assets"]
+    served = {asset["name"]: (asset["digest"] or "").removeprefix("sha256:") for asset in assets
+              if asset["name"] not in (SUMS, SIGNATURE)}
+    differing = sorted(file for file in listed.keys() | served.keys() if listed.get(file) != served.get(file))
+    if differing:
+        raise Refusal(f"Verify Release: {name} serves files that differ from its {SUMS}: {', '.join(differing)}")
+    print(f"{name}: {SUMS} is signed and matches the {len(served)} published files", flush=True)
+
+
+def check_signature(package: Path, public_key: str) -> None:
+    """Refuse a SHA256SUMS in `package` that its signature does not cover."""
+    run(["minisign", "-V", "-q", "-P", public_key, "-m", str(package / SUMS), "-x", str(package / SIGNATURE)], capture=True)
+
+
+def declared_key() -> str:
+    """The public key publish.yml declares, or an empty string."""
+    key = os.environ.get("SIGNING_PUBLIC_KEY", "").strip()
+    if key and not re.fullmatch(PUBLIC_KEY, key):
+        raise Refusal("Signing Key: SIGNING_PUBLIC_KEY is not the key line of a minisign public key file")
+    return key
+
+
+def checksums(package: Path) -> dict[str, str]:
+    """The digest of each file the SHA256SUMS in `package` lists."""
+    lines = (package / SUMS).read_text(encoding="utf-8").splitlines()
+    # After the digest come a space and one more character, a space or `*`.
+    return {line[66:]: line[:64] for line in lines}
 
 
 def crates(dry_run: bool) -> None:

@@ -8,10 +8,10 @@
  */
 
 // The Server page of Settings: which server it shows, how the server is reached, the account there, who
-// and what is on it, and how long it keeps history. This Device, the server built into the app, comes first in
-// the list and is read over the same API as a server this device signed in to. Lists can run to
-// hundreds of entries, so they are searched, filtered by kind and drawn as a virtual list: only the
-// rows in view are built.
+// and what is on it, what takes up space there, and how long it keeps history. This Device, the server
+// built into the app, comes first in the list and is read over the same API as a server this device
+// signed in to. Lists can run to hundreds of entries, so they are searched, filtered by kind and drawn as
+// a virtual list: only the rows in view are built.
 
 /* === Modules === */
 
@@ -39,6 +39,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kastalia_engine::sync::sharing::{self, Change, OpenLink, Person, Pins, Shared};
 use kastalia_engine::sync::{Role, account, graphs_on, login};
+use kastalia_protocol::server::v2::GetStorageResponse;
 use kastalia_server::plans;
 
 // Local Imports
@@ -99,6 +100,9 @@ pub(crate) struct ServerSettings {
     listing: Listing,
     loaded: Option<(Shown, Kind)>,
 
+    /// What takes up space on a server, and the server it was read from.
+    storage: Option<(Shown, Storage)>,
+
     /// The entry whose Revoke was pressed once and waits for a second press.
     arming: Option<String>,
     scroll: UniformListScrollHandle,
@@ -139,6 +143,17 @@ enum Listing {
     Idle,
     Loading,
     Ready(Rc<Vec<Entry>>),
+    Failed(String),
+}
+
+/// What is known about the space a server takes up.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Storage {
+    Loading,
+    Ready(GetStorageResponse),
+
+    /// The server is from before it could say.
+    Unknown,
     Failed(String),
 }
 
@@ -201,9 +216,13 @@ impl Source {
                     let here = crate::service::is_this_device(&self.session.url);
                     let graphs = graphs_on(&self.session.address(), &self.session.identity).await.map_err(refusal)?;
                     let entry = |graph: kastalia_engine::sync::ServerGraph| Entry {
-                        detail: match here {
-                            true => "On this device".to_owned(),
-                            false => format!("{} · created {}", role_name(graph.role), crate::updates::ago(now, ms(graph.created_at))),
+                        detail: {
+                            let about = match here {
+                                true => "On this device".to_owned(),
+                                false => format!("{} · created {}", role_name(graph.role), crate::updates::ago(now, ms(graph.created_at))),
+                            };
+                            // This Device's Server Counts Only the Graph That Is Open.
+                            if graph.size == 0 { about } else { format!("{about} · {}", plans::show_size(graph.size)) }
                         },
                         id: graph.id,
                         title: graph.name,
@@ -286,6 +305,7 @@ impl ServerSettings {
             chosen: None,
             listing: Listing::Idle,
             loaded: None,
+            storage: None,
             arming: None,
             scroll: UniformListScrollHandle::new(),
         }
@@ -364,12 +384,37 @@ impl Outliner {
     /// was made.
     pub(crate) fn forget_server_list(&mut self) {
         self.server_settings.loaded = None;
+        self.server_settings.storage = None;
     }
 
     /// Loads the shown list again.
     fn reload_server_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.forget_server_list();
+        self.server_settings.loaded = None;
         self.load_server_list(window, cx);
+    }
+
+    /// What is known about the space the shown server takes up; `None` before it was asked.
+    fn storage(&self, shown: &Shown) -> Option<&Storage> {
+        self.server_settings.storage.as_ref().filter(|(of, _)| of == shown).map(|(_, storage)| storage)
+    }
+
+    /// Asks the shown server what takes up space there, unless it was asked already.
+    fn load_storage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(shown) = self.shown().filter(|shown| self.storage(shown).is_none()) else { return };
+        let Some(source) = self.server_source() else { return };
+        self.server_settings.storage = Some((shown.clone(), Storage::Loading));
+        let asking = async move { Ok(account::storage(&source.session.address()).await.map_err(refusal)) };
+        self.server_call(true, asking, window, cx, move |this, answer: Result<_, String>, _, _| {
+            if this.storage(&shown).is_some() {
+                let storage = match answer {
+                    Ok(Some(storage)) => Storage::Ready(storage),
+                    Ok(None) => Storage::Unknown,
+                    Err(error) => Storage::Failed(error),
+                };
+                this.server_settings.storage = Some((shown, storage));
+            }
+        });
+        cx.notify();
     }
 
     /// Revokes an entry on the second press of its Revoke button.
@@ -470,17 +515,26 @@ pub(crate) fn settings_page(entity: &Entity<Outliner>, cx: &App) -> SettingPage 
         .keywords(["account", "signed in", "this device", "this pc", "local host", "add server", "sign in"])
     };
     let page = page.group(SettingGroup::new().item(server.item()));
-    let page = match shown {
+    let page = match &shown {
         Shown::ThisDevice => page.group(access(this)),
-        Shown::Account(url, account) => page.group(account_group(entity, this, &url, &account)),
+        Shown::Account(url, account) => page.group(account_group(entity, this, url, account)),
     };
-    page.group(
+    let page = page.group(
         SettingGroup::new()
             .title("Directory")
             .description("Your graphs on this server, the people you share them with and open share links.")
             .item(directory(entity)),
-    )
-    .group(data())
+    );
+    // Only Whoever Runs a Server May See What It Keeps.
+    let runs_it = match &shown {
+        Shown::ThisDevice => true,
+        Shown::Account(url, account) => {
+            let facts = this.server.facts.get(&(url.clone(), account.clone()));
+            facts.is_some_and(|facts| facts.operator) && this.account_session(url, account).is_some()
+        }
+    };
+    let page = if runs_it { page.group(storage(entity, this, &shown)) } else { page };
+    page.group(data())
 }
 
 /* === Private Functions === */
@@ -666,6 +720,62 @@ fn account_group(entity: &Entity<Outliner>, this: &Outliner, url: &str, account:
         .items((!on_a_device).then(|| delete.item()))
 }
 
+/// What takes up space on the server shown, and when it goes by itself.
+fn storage(entity: &Entity<Outliner>, this: &Outliner, shown: &Shown) -> SettingGroup {
+    let group = SettingGroup::new().title("Storage").description("What takes up space in the server's data folder.");
+    let says = |text: String| {
+        let outliner = entity.downgrade();
+        Row::new("Space Used", move |window, cx| {
+            // Asked Once the Row Is Drawn, So a Server Nobody Looks at Is Not Asked.
+            let asked = outliner.upgrade().is_none_or(|entity| {
+                let this = entity.read(cx);
+                this.shown().is_none_or(|shown| this.storage(&shown).is_some())
+            });
+            if !asked {
+                let outliner = outliner.clone();
+                window.defer(cx, move |window, cx| {
+                    outliner.update(cx, |this, cx| this.load_storage(window, cx)).ok();
+                });
+            }
+            div()
+        })
+        .description(text)
+        .keywords(["storage", "space", "size", "disk"])
+        .item()
+    };
+    let used = match this.storage(shown) {
+        None | Some(Storage::Loading) => return group.item(says("Loading…".to_owned())),
+        Some(Storage::Unknown) => {
+            return group.item(says("This server is too old to say. Update it to see what takes up space.".to_owned()));
+        }
+        Some(Storage::Failed(error)) => return group.item(says(error.clone())),
+        Some(Storage::Ready(used)) => *used,
+    };
+    storage_rows(&used, *shown == Shown::ThisDevice).into_iter().fold(group, |group, (title, bytes, description)| {
+        let size = plans::show_size(bytes);
+        let row = Row::new(title, move |_, cx| div().text_size(ui(13.)).text_color(Palette::get(cx).muted).child(size.clone()));
+        group.item(row.description(description).keywords(["storage", "space", "size", "disk", "clean up"]).item())
+    })
+}
+
+/// The rows of the Storage group: a title, the bytes and what they are. Removed graphs are listed even
+/// when there are none, so people know what happens to them.
+fn storage_rows(used: &GetStorageResponse, this_device: bool) -> Vec<(&'static str, u64, &'static str)> {
+    let graphs = match this_device {
+        true => "The sealed copies of the graphs you share from this device.",
+        false => "Everyone's graphs on this server, with their files.",
+    };
+    let rows = [
+        ("Graphs", used.graphs, graphs),
+        ("Removed Graphs", used.removed, "Deleted for good 30 days after they were removed from the server."),
+        ("Data From Older Versions", used.old, "Set aside by an upgrade that could not carry it over, and deleted for good 30 days later."),
+        ("Backups", used.backups, "The server's own backups, kept as its settings say."),
+        ("Everything Else", used.other, "Such as the account database."),
+    ];
+    let always = |title: &str| matches!(title, "Graphs" | "Removed Graphs");
+    rows.into_iter().filter(|(title, bytes, _)| *bytes > 0 || always(title)).collect()
+}
+
 /// What the server keeps: arrives with history settings, so it is shown but not yet editable.
 fn data() -> SettingGroup {
     let later = |title: &'static str, value: &'static str, description: &'static str| {
@@ -733,7 +843,12 @@ fn directory(entity: &Entity<Outliner>) -> SettingItem {
             let outliner = entity.downgrade();
             Button::new("server-refresh").icon(Icon::empty().path("icons/refresh-cw.svg")).ghost().small().tooltip("Refresh").on_click(
                 move |_, window, cx| {
-                    outliner.update(cx, |this, cx| this.reload_server_list(window, cx)).ok();
+                    outliner
+                        .update(cx, |this, cx| {
+                            this.forget_server_list();
+                            this.load_server_list(window, cx);
+                        })
+                        .ok();
                 },
             )
         };
@@ -933,6 +1048,20 @@ mod tests {
         assert!(laptop.matches("laptop"));
         assert!(laptop.matches("DANA days"));
         assert!(!laptop.matches("dana phone"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn storage_lists_what_takes_up_space_and_always_says_what_happens_to_removed_graphs() {
+        let titles = |used: GetStorageResponse| storage_rows(&used, false).into_iter().map(|(title, ..)| title).collect::<Vec<_>>();
+        assert_eq!(titles(GetStorageResponse::default()), ["Graphs", "Removed Graphs"]);
+        let used = GetStorageResponse {
+            graphs: 1,
+            removed: 1,
+            old: 1,
+            backups: 1,
+            other: 1,
+        };
+        assert_eq!(titles(used), ["Graphs", "Removed Graphs", "Data From Older Versions", "Backups", "Everything Else"]);
     }
 
     #[::core::prelude::v1::test]

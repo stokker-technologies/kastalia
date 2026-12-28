@@ -94,6 +94,14 @@ and publishes the GitHub release. The app needs Contents, Pull requests and Work
 list of who may push `main`, and one on the bypass list of the ruleset that protects `v*` tags. Publish stages the GitHub release as a
 draft and publishes it once its assets match what the run built, as dokime does.
 
+Publish signs `SHA256SUMS` with [minisign](https://jedisct1.github.io/minisign/) and then checks the published
+files against it. `SIGNING_PUBLIC_KEY` in `publish.yml` holds the public key's second line, which the README and
+[SECURITY.md](SECURITY.md#verifying-releases) show too. The secret `STKR_SIGNING_KEY` in the `release`
+environment holds the secret key's second line, created without a password. That environment has to admit `dev`,
+where releases run. With a public key but no secret, nothing is tagged or published; with neither, a release
+ships unsigned. CI rehearses with a throwaway key: `mise run release:sign --rehearse` (Linux only). App updates have
+[a key of their own](docs/updates.md#release-signing).
+
 Each release also gets a **What's New** page: `assets/whats-new/pages/<version>.md`, written as a
 Kastalia outline with drawings, diagrams and small pictures or GIFs, which the app shows on the first
 start after updating. Add it to `dev` before merging the release pull request, which every refresh writes
