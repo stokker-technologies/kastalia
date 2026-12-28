@@ -3,7 +3,7 @@
 Kastalia is a native, local-first outliner. You write in blocks that nest, link and carry properties,
 and print the result like a book.
 
-![A project page with properties, a D2 diagram, goals and decisions](images/project-light.png)
+![A project page with properties, a D2 diagram, goals and decisions](screenshots/project-light.png)
 
 - **Outline** with journals, `[[links]]`, `#tags`, references and embeds, edited in place.
   [Using Kastalia](usage.md)

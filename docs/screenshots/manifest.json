@@ -1,0 +1,376 @@
+[
+  {
+    "scene": "journals",
+    "theme": "light",
+    "image": "journals-light.png",
+    "size": {
+      "width": 1508,
+      "height": 1098
+    },
+    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
+    "captured_at": "2026-12-28T04:56:04+00:00"
+  },
+  {
+    "scene": "project",
+    "theme": "light",
+    "image": "project-light.png",
+    "size": {
+      "width": 2160,
+      "height": 1350
+    },
+    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
+    "captured_at": "2026-12-28T04:56:11+00:00"
+  },
+  {
+    "scene": "math",
+    "theme": "light",
+    "image": "math-light.png",
+    "size": {
+      "width": 1508,
+      "height": 870
+    },
+    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
+    "captured_at": "2026-12-28T04:56:17+00:00"
+  },
+  {
+    "scene": "callouts",
+    "theme": "light",
+    "image": "callouts-light.png",
+    "size": {
+      "width": 1508,
+      "height": 440
+    },
+    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
+    "captured_at": "2026-12-28T04:56:23+00:00"
+  },
+  {
+    "scene": "whiteboard",
+    "theme": "light",
+    "image": "whiteboard-light.png",
+    "size": {
+      "width": 2160,
+      "height": 1155
+    },
+    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
+    "captured_at": "2026-12-28T04:56:34+00:00"
+  },
+  {
+    "scene": "d2",
+    "theme": "light",
+    "image": "d2-light.png",
+    "size": {
+      "width": 1417,
+      "height": 743
+    },
+    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
+    "captured_at": "2026-12-28T04:56:40+00:00"
+  },
+  {
+    "scene": "export",
+    "theme": "light",
+    "image": "export-light.png",
+    "size": {
+      "width": 660,
+      "height": 837
+    },
+    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
+    "captured_at": "2026-12-28T04:56:51+00:00"
+  },
+  {
+    "scene": "pdf-page",
+    "theme": "light",
+    "image": "pdf-page-light.png",
+    "size": {
+      "width": 910,
+      "height": 1287
+    },
+    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
+    "captured_at": "2026-12-28T04:56:54+00:00"
+  },
+  {
+    "scene": "query-editing",
+    "theme": "light",
+    "image": "query-editing-light.png",
+    "size": {
+      "width": 1508,
+      "height": 751
+    },
+    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
+    "captured_at": "2026-12-28T04:57:02+00:00"
+  },
+  {
+    "scene": "tasks",
+    "theme": "light",
+    "image": "tasks-light.png",
+    "size": {
+      "width": 1508,
+      "height": 947
+    },
+    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
+    "captured_at": "2026-12-28T04:57:06+00:00"
+  },
+  {
+    "scene": "pages",
+    "theme": "light",
+    "image": "pages-light.png",
+    "size": {
+      "width": 2160,
+      "height": 1350
+    },
+    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
+    "captured_at": "2026-12-28T04:57:09+00:00"
+  },
+  {
+    "scene": "graph",
+    "theme": "light",
+    "image": "graph-light.png",
+    "size": {
+      "width": 2160,
+      "height": 1350
+    },
+    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
+    "captured_at": "2026-12-28T04:57:12+00:00"
+  },
+  {
+    "scene": "annotate",
+    "theme": "light",
+    "image": "annotate-light.png",
+    "size": {
+      "width": 1610,
+      "height": 862
+    },
+    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
+    "captured_at": "2026-12-28T04:57:26+00:00"
+  },
+  {
+    "scene": "agents",
+    "theme": "light",
+    "image": "agents-light.png",
+    "size": {
+      "width": 1755,
+      "height": 922
+    },
+    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
+    "captured_at": "2026-12-28T04:57:31+00:00"
+  },
+  {
+    "scene": "server",
+    "theme": "light",
+    "image": "server-light.png",
+    "size": {
+      "width": 930,
+      "height": 801
+    },
+    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
+    "captured_at": "2026-12-28T04:57:37+00:00"
+  },
+  {
+    "scene": "commands",
+    "theme": "light",
+    "image": "commands-light.png",
+    "size": {
+      "width": 2160,
+      "height": 1350
+    },
+    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
+    "captured_at": "2026-12-28T04:57:45+00:00"
+  },
+  {
+    "scene": "reader",
+    "theme": "light",
+    "image": "reader-light.png",
+    "size": {
+      "width": 2160,
+      "height": 1350
+    },
+    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
+    "captured_at": "2026-12-28T04:58:03+00:00"
+  },
+  {
+    "scene": "journals",
+    "theme": "dark",
+    "image": "journals-dark.png",
+    "size": {
+      "width": 1508,
+      "height": 1098
+    },
+    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
+    "captured_at": "2026-12-28T04:58:12+00:00"
+  },
+  {
+    "scene": "project",
+    "theme": "dark",
+    "image": "project-dark.png",
+    "size": {
+      "width": 2160,
+      "height": 1350
+    },
+    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
+    "captured_at": "2026-12-28T04:58:18+00:00"
+  },
+  {
+    "scene": "math",
+    "theme": "dark",
+    "image": "math-dark.png",
+    "size": {
+      "width": 1508,
+      "height": 870
+    },
+    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
+    "captured_at": "2026-12-28T04:58:25+00:00"
+  },
+  {
+    "scene": "callouts",
+    "theme": "dark",
+    "image": "callouts-dark.png",
+    "size": {
+      "width": 1508,
+      "height": 440
+    },
+    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
+    "captured_at": "2026-12-28T04:58:31+00:00"
+  },
+  {
+    "scene": "whiteboard",
+    "theme": "dark",
+    "image": "whiteboard-dark.png",
+    "size": {
+      "width": 2160,
+      "height": 1155
+    },
+    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
+    "captured_at": "2026-12-28T04:58:41+00:00"
+  },
+  {
+    "scene": "d2",
+    "theme": "dark",
+    "image": "d2-dark.png",
+    "size": {
+      "width": 1417,
+      "height": 743
+    },
+    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
+    "captured_at": "2026-12-28T04:58:48+00:00"
+  },
+  {
+    "scene": "export",
+    "theme": "dark",
+    "image": "export-dark.png",
+    "size": {
+      "width": 660,
+      "height": 837
+    },
+    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
+    "captured_at": "2026-12-28T04:58:58+00:00"
+  },
+  {
+    "scene": "pdf-page",
+    "theme": "dark",
+    "image": "pdf-page-dark.png",
+    "size": {
+      "width": 910,
+      "height": 1287
+    },
+    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
+    "captured_at": "2026-12-28T04:59:01+00:00"
+  },
+  {
+    "scene": "query-editing",
+    "theme": "dark",
+    "image": "query-editing-dark.png",
+    "size": {
+      "width": 1508,
+      "height": 751
+    },
+    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
+    "captured_at": "2026-12-28T04:59:09+00:00"
+  },
+  {
+    "scene": "tasks",
+    "theme": "dark",
+    "image": "tasks-dark.png",
+    "size": {
+      "width": 1508,
+      "height": 947
+    },
+    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
+    "captured_at": "2026-12-28T04:59:13+00:00"
+  },
+  {
+    "scene": "pages",
+    "theme": "dark",
+    "image": "pages-dark.png",
+    "size": {
+      "width": 2160,
+      "height": 1350
+    },
+    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
+    "captured_at": "2026-12-28T04:59:16+00:00"
+  },
+  {
+    "scene": "graph",
+    "theme": "dark",
+    "image": "graph-dark.png",
+    "size": {
+      "width": 2160,
+      "height": 1350
+    },
+    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
+    "captured_at": "2026-12-28T04:59:20+00:00"
+  },
+  {
+    "scene": "annotate",
+    "theme": "dark",
+    "image": "annotate-dark.png",
+    "size": {
+      "width": 1610,
+      "height": 862
+    },
+    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
+    "captured_at": "2026-12-28T04:59:34+00:00"
+  },
+  {
+    "scene": "agents",
+    "theme": "dark",
+    "image": "agents-dark.png",
+    "size": {
+      "width": 1755,
+      "height": 922
+    },
+    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
+    "captured_at": "2026-12-28T04:59:38+00:00"
+  },
+  {
+    "scene": "server",
+    "theme": "dark",
+    "image": "server-dark.png",
+    "size": {
+      "width": 930,
+      "height": 801
+    },
+    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
+    "captured_at": "2026-12-28T04:59:44+00:00"
+  },
+  {
+    "scene": "commands",
+    "theme": "dark",
+    "image": "commands-dark.png",
+    "size": {
+      "width": 2160,
+      "height": 1350
+    },
+    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
+    "captured_at": "2026-12-28T04:59:52+00:00"
+  },
+  {
+    "scene": "reader",
+    "theme": "dark",
+    "image": "reader-dark.png",
+    "size": {
+      "width": 2160,
+      "height": 1350
+    },
+    "revision": "ddf13c6afed7f8a02b6fb30e7b16773799331bb3",
+    "captured_at": "2026-12-28T05:00:10+00:00"
+  }
+]

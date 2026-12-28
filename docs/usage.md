@@ -29,6 +29,8 @@
 | `Alt+←` / `Alt+→` (or `Ctrl+[` / `Ctrl+]`, mouse back/forward) | Back / forward through the views you opened |
 | `Ctrl+/` | Keyboard Shortcuts sheet, also in Help |
 
+![The command palette, with every view under Go and its shortcut](screenshots/commands-light.png)
+
 Keybindings are editable: the config folder's `keybindings/default.toml` lists the shipped ones, a
 mix of Logseq and VS Code conventions, and a binding in `keybindings/user.toml` replaces the same
 keys, however they are written (`ctrl-k` replaces `secondary-k` on Windows; `""` turns one off). `secondary` means Ctrl on Windows and Linux and Cmd on macOS. Restart

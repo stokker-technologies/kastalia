@@ -18,7 +18,7 @@ attested, so you can [verify a download](../SECURITY.md#verifying-releases).
 The first start opens a tour and asks where graphs should live. Stay local; a
 [server](onboarding.md) can come later.
 
-![A journal day with a task, inline math, a live block reference and an embed](images/journals-light.png)
+![A journal day with a task, inline math, a live block reference and an embed](screenshots/journals-light.png)
 
 1. Press `Alt+1` for today's journal and type. `Enter` starts a new block, `Tab` and `Shift+Tab` indent
    and outdent it.
