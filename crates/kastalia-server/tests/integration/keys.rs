@@ -266,6 +266,26 @@ async fn an_account_taken_with_a_stolen_device_is_taken_back_with_its_phrase() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_name_reaches_the_graphs_the_person_shares() {
+    let data = tempfile::tempdir().unwrap();
+    let (running, setup) = start(data.path()).await;
+    let url = running.url.clone();
+    let (owner, _) = sign_up(&url, &setup, "dana").await;
+    let id = owner.graph("Notes").await;
+    let sam = sign_up_from(&url, &owner.share(id, Role::Editor, Some(1)).await, "Sam").await.unwrap();
+    owner.settle(id).await.unwrap();
+
+    account::rename(&owner.server, &owner.identity, "Dana Miller").await.unwrap();
+    sharing::settle_all(&owner.server, &owner.identity, &Pins::new()).await.unwrap();
+    assert_eq!(sam.people(id).await, [("Dana Miller".to_owned(), Role::Owner), ("Sam".to_owned(), Role::Editor)]);
+
+    // The Person's Other Devices Read the Name With the Account.
+    let (account, _) = account::refresh(&owner.server, &owner.identity).await.unwrap();
+    assert_eq!(owner.identity.profile(&account).name, "Dana Miller");
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_member_whose_keys_changed_without_their_phrase_waits_for_the_owner() {
     let data = tempfile::tempdir().unwrap();
     let (running, setup) = start(data.path()).await;

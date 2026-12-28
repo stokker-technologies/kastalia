@@ -50,6 +50,10 @@ as PDF or Markdown, and Graph as Markdown writes the whole graph as a folder Log
 open. Public Pages as Website writes a [website](#websites). File > New Graph, Open Graph and Manage Graphs add, open and forget graphs. Use Publish in Graphs to link a graph to another server.
 Each account's token stays in the system keychain.
 
+People you share graphs with see the name under Settings > Profile, which is your computer's user name
+until you set one. A new name also reaches the graphs you already share. Graphs that others shared with
+you keep the name you joined them with.
+
 Click the arrow beside a bullet to collapse or expand its children, and click a link to
 open its page; `Shift`-click opens it in the right sidebar. Type a title in the sidebar
 finder and press `Enter` to open or create that page. Add a page property as `key: value`

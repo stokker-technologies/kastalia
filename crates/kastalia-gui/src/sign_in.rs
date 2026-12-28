@@ -48,6 +48,9 @@ use crate::theme::{mono_family, ui};
 /// How the address of a server on someone's own device starts. It has no accounts to come back to.
 const TUNNEL: &str = "iroh:";
 
+/// What to know before connecting to a server again whose old accounts its new version does not read.
+const UPGRADED: &str = "The new version starts empty. The old data was set aside there, not deleted, and your graphs on this device are still here. Connect with a new setup code or invite, then publish them again. If another of your devices has done that already, connect with that one.";
+
 /* === Structs === */
 
 /// What the sign-in dialog shows and what its fields hold.
@@ -61,7 +64,11 @@ pub(crate) struct SignInForm {
     home: Home,
 
     /// Whether the person has an account on the server; `None` until they say so.
-    pub(crate) returning: Option<bool>,
+    returning: Option<bool>,
+
+    /// The servers this device has an account on whose keys an older version kept. Their new version
+    /// starts empty, so the person needs a new account there.
+    upgraded: Vec<String>,
 
     /// The server at hand, as its address and the name it gives itself.
     server: (String, String),
@@ -144,6 +151,7 @@ impl SignInForm {
             step: Step::Server,
             home: Home::default(),
             returning: None,
+            upgraded: Vec::new(),
             server: Default::default(),
             invitation: None,
             provider: String::new(),
@@ -197,6 +205,7 @@ impl Outliner {
         for field in [&form.code, &form.words] {
             field.update(cx, |input, cx| input.set_value("", window, cx));
         }
+        self.sign_in.upgraded = self.upgraded_servers();
         self.keep = None;
         self.server.error = None;
         self.server.busy = false;
@@ -396,8 +405,12 @@ impl Outliner {
             let outliner = outliner.clone();
             RadioGroup::vertical("used-before")
                 .selected_index(new_here.map(|new| usize::from(!new)))
-                .child(self.choice("server-new", "No, I Am New Here", "Enter the setup code or invite you were given."))
-                .child(self.choice("server-returning", "Yes, Bring My Graphs Here", "Get what you already have on this server."))
+                .child(self.choice("server-new", "With a Setup Code or Invite", "For your first device on this server."))
+                .child(self.choice(
+                    "server-returning",
+                    "With Another Device or My Recovery Phrase",
+                    "For an account you already have there. Your graphs on the server can then come to this device.",
+                ))
                 .on_click(move |index, window, cx| {
                     let returning = *index == 1;
                     outliner
@@ -417,8 +430,11 @@ impl Outliner {
             .child(label("Server Address or Share Link", &palette))
             .child(Input::new(&form.url).small())
             .child(div().text_size(ui(12.)).text_color(palette.faint).child(hint))
+            .when(form.upgraded.contains(&server_url(&typed)), |body| {
+                body.child(div().pt_2().child(label("This Server Was Upgraded", &palette))).child(div().text_size(ui(13.)).child(UPGRADED))
+            })
             .when(!on_a_device && !known, |body| {
-                body.child(div().pt_2().child(label("Have You Used This Server Before?", &palette))).child(question)
+                body.child(div().pt_2().child(label("How Do You Want to Connect?", &palette))).child(question)
             })
             .when(new_here == Some(true) && link.is_none(), |body| {
                 body.child(div().pt_2().child(label("Code", &palette))).child(Input::new(&form.code).small()).child(
@@ -531,10 +547,14 @@ impl Outliner {
             .children(start_again)
     }
 
-    /// Fills the address with a server the organization pack suggests.
+    /// Fills in the address of a server the organization pack suggests or this device knows. One it was
+    /// connected to has the person's account already, unless the server was upgraded since.
     pub(crate) fn use_server_preset(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.sign_in.attempt.error = None;
         let url = url.to_owned();
+        if self.registry.servers.iter().any(|server| server.url == url) {
+            self.sign_in.returning = Some(!self.sign_in.upgraded.contains(&url));
+        }
         self.sign_in.url.update(cx, |input, cx| input.set_value(url, window, cx));
         cx.notify();
     }
@@ -634,7 +654,7 @@ impl Outliner {
                 Some(false) => return this.show_sign_in_code(window, cx),
                 Some(true) if has_code || this.sign_in.invitation.is_some() => {}
                 Some(true) => return this.sign_in_fail("Enter the setup code or invite you were given.", cx),
-                None => return this.sign_in_fail("Say whether you have used this server before.", cx),
+                None => return this.sign_in_fail("Choose how you want to connect.", cx),
             }
             // Someone's Own Device Keeps No Locked Keys, So There Is No Phrase to Keep.
             if info.device {
@@ -859,6 +879,39 @@ mod tests {
     fn the_hint_names_the_resolved_address() {
         assert_eq!(address_hint("sync.example.com"), "Connects to https://sync.example.com");
         assert!(address_hint("").contains("HTTPS"));
+    }
+
+    #[gpui_kit::test]
+    fn reconnecting_picks_the_way_that_fits_the_account(cx: &mut TestAppContext) {
+        let (window, outliner) = crate::app::tests::open(cx);
+        let data = tempfile::tempdir().unwrap();
+        outliner.update(cx, |this, _| {
+            this.data_dir = data.path().to_owned();
+            this.secrets.set(&kastalia_registry::identity_key("https://upgraded.example", "me"), "keys nobody can read").unwrap();
+            for url in ["https://upgraded.example", "https://lost.example"] {
+                this.registry.sign_in(kastalia_registry::Server {
+                    url: url.into(),
+                    account: "me".into(),
+                    logged_out: true,
+                    ..kastalia_registry::Server::default()
+                });
+            }
+        });
+        for (url, new_here) in
+            [("https://upgraded.example", Some(true)), ("https://lost.example", Some(false)), ("https://other.example", None)]
+        {
+            crate::app::tests::act(window, cx, |window, cx| {
+                outliner.update(cx, |this, cx| {
+                    this.open_add_server(window, cx);
+                    this.use_server_preset(url, window, cx);
+                })
+            });
+            outliner.read_with(cx, |this, cx| {
+                assert_eq!(this.is_new_here(cx), new_here, "{url}");
+                assert_eq!(this.sign_in.upgraded, ["https://upgraded.example"]);
+            });
+            crate::app::tests::act(window, cx, |window, cx| window.close_dialog(cx));
+        }
     }
 
     #[gpui_kit::test]

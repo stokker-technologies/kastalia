@@ -62,7 +62,7 @@ const BESIDE_WIDTH: f32 = 520.;
 
 /// The page list: each section's heading and its pages, in order.
 const SECTIONS: [(&str, &[Page]); 3] = [
-    ("General", &[Page::Appearance, Page::Editor, Page::Sidebar]),
+    ("General", &[Page::Appearance, Page::Editor, Page::Sidebar, Page::Profile]),
     ("Content", &[Page::Spelling, Page::Typst, Page::Voice]),
     ("System", &[Page::Graphs, Page::Server, Page::Security, Page::Plugins, Page::Updates]),
 ];
@@ -102,6 +102,7 @@ pub(crate) enum Page {
     Appearance,
     Editor,
     Sidebar,
+    Profile,
     Spelling,
     Typst,
     Voice,
@@ -127,6 +128,7 @@ impl Page {
             Self::Appearance => "Appearance",
             Self::Editor => "Editor",
             Self::Sidebar => "Sidebar",
+            Self::Profile => "Profile",
             Self::Spelling => "Spelling",
             Self::Typst => "Typst",
             Self::Voice => "Speech and Translation",
@@ -143,6 +145,7 @@ impl Page {
             Self::Appearance => appearance(entity),
             Self::Editor => editor(entity),
             Self::Sidebar => sidebar(entity),
+            Self::Profile => crate::profile::settings_page(entity, cx),
             Self::Spelling => crate::spelling::settings_page(entity),
             Self::Typst => typst(entity),
             Self::Voice => crate::voice::settings_page(entity, cx),
@@ -399,7 +402,9 @@ pub(crate) fn dropdown(id: &'static str, choices: Vec<(String, bool, Pick)>) -> 
 }
 
 /// Reads one value of the outliner, or `fallback` once it is gone.
-fn reader<T>(entity: &Entity<Outliner>, fallback: T, read: impl Fn(&Outliner, &App) -> T + 'static) -> impl Fn(&App) -> T + 'static
+pub(crate) fn reader<T>(
+    entity: &Entity<Outliner>, fallback: T, read: impl Fn(&Outliner, &App) -> T + 'static,
+) -> impl Fn(&App) -> T + 'static
 where
     T: Copy + 'static,
 {
@@ -408,7 +413,7 @@ where
 }
 
 /// Runs `run` on the outliner, if it is still open.
-fn writer(
+pub(crate) fn writer(
     entity: &Entity<Outliner>, run: impl Fn(&mut Outliner, &mut Window, &mut Context<Outliner>) + 'static,
 ) -> impl Fn(&mut Window, &mut App) + 'static {
     let outliner = entity.downgrade();

@@ -164,6 +164,8 @@ pub struct Outliner {
     settings_saved: Settings,
     settings_sent: usize,
     pub(crate) settings_error: Option<SharedString>,
+    /// The Name field of Settings.
+    pub(crate) name_input: Entity<InputState>,
     /// The Settings dialog's page and search, kept while the app runs so it reopens where it was left.
     pub(crate) settings_state: Entity<gpui_kit::component::setting::SettingsState>,
     pub(crate) themes: Vec<Named>,
@@ -449,6 +451,8 @@ impl Outliner {
         let mut settings =
             reader.or_else(|| config_dir.as_ref().map(|dir| Settings::load_personal(&dir.join("settings.toml")))).unwrap_or_default();
         crate::policy::get().apply(&mut settings);
+        let (name_input, naming) = crate::profile::name_input(&settings, window, cx);
+        subscriptions.push(naming);
         let pack = crate::pack::Pack::get(cx);
         let (themes, mut problems) =
             config_dir.as_ref().map_or_else(|| (pack.themes().to_vec(), Vec::new()), |dir| theme::discover(&dir.join("themes"), &pack));
@@ -499,6 +503,7 @@ impl Outliner {
             settings,
             settings_writer: (!is_reader).then(|| Self::settings_writer(window, cx)),
             settings_error: None,
+            name_input,
             settings_state,
             themes,
             palette: Palette::light(),
@@ -999,6 +1004,9 @@ impl Outliner {
         }
         if old.plugin_developer_mode != self.settings.plugin_developer_mode {
             self.restart_plugins(window, cx);
+        }
+        if old.name != self.settings.name {
+            self.name_changed(window, cx);
         }
         let approved = self.settings.agents.get(&self.graph_name);
         if approved != old.agents.get(&self.graph_name) {
@@ -2597,7 +2605,10 @@ pub(crate) mod tests {
         });
         outliner.read_with(cx, |this, _| {
             let error = this.share.attempt.error.as_deref().unwrap_or_default();
-            assert!(error.starts_with("Log in to this graph's server again"), "no token for the server, so nothing to ask: {error}")
+            assert!(
+                error.starts_with("This device is not connected to this graph's server"),
+                "no token for the server, so nothing to ask: {error}"
+            )
         });
     }
 
@@ -2620,7 +2631,7 @@ pub(crate) mod tests {
         act(window, cx, |window, cx| window.press("enter", cx));
         outliner.read_with(cx, |this, _| {
             let error = this.server.error.as_deref().unwrap_or_default();
-            assert!(error.starts_with("This device is logged out"), "Enter tried to publish: {error}")
+            assert!(error.starts_with("This device is not connected"), "Enter tried to publish: {error}")
         });
         act(window, cx, |window, cx| window.press("escape", cx));
         cx.update_window(window.into(), |_, window, cx| assert!(!window.has_active_dialog(cx), "Escape still closes it")).unwrap();
@@ -3032,7 +3043,7 @@ pub(crate) mod tests {
             assert_eq!(this.settings_state.read(cx).selected_index().page_ix, 0, "Settings opens on Appearance");
         });
         let state = outliner.read_with(cx, |this, _| this.settings_state.clone());
-        for page_ix in 0..7 {
+        for page_ix in 0..8 {
             state.update(cx, |state, cx| state.set_selected_index(SelectIndex { page_ix, group_ix: None }, cx));
             act(window, cx, |window, cx| {
                 use gpui_kit::component::WindowExt as _;
@@ -3043,11 +3054,11 @@ pub(crate) mod tests {
         act(window, cx, |window, cx| window.press("escape", cx));
         act(window, cx, |window, cx| window.press(&secondary(","), cx));
         outliner.read_with(cx, |this, cx| {
-            assert_eq!(this.settings_state.read(cx).selected_index().page_ix, 6, "Settings reopens on the page it was left on");
+            assert_eq!(this.settings_state.read(cx).selected_index().page_ix, 7, "Settings reopens on the page it was left on");
         });
         act(window, cx, |window, cx| state.update(cx, |state, cx| state.set_query("template", window, cx)));
         outliner.read_with(cx, |this, cx| {
-            assert_eq!(this.settings_state.read(cx).selected_index().page_ix, 4, "searching for template shows Typst");
+            assert_eq!(this.settings_state.read(cx).selected_index().page_ix, 5, "searching for template shows Typst");
         });
         act(window, cx, |window, cx| state.update(cx, |state, cx| state.set_query("", window, cx)));
     }

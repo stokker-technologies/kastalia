@@ -83,6 +83,11 @@ pub struct Server {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
 
+    /// The name in Settings when this device last gave the account its name, `None` for the default. A
+    /// different one there still has to be sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub named: Option<String>,
+
     /// The server's own name, as it introduces itself.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub title: String,
@@ -544,6 +549,20 @@ impl Registry {
             }
             None => self.servers.push(server),
         }
+    }
+
+    /// Keeps what the person of a server account is called, here and with each graph that syncs with it.
+    /// Whether anything changed.
+    pub fn name_account(&mut self, url: &str, account: &str, name: &str) -> bool {
+        let server = self.servers.iter_mut().filter(|server| server.url == url && server.account == account).map(|server| &mut server.name);
+        let remotes = self.graphs.iter_mut().flat_map(|graph| graph.remotes.iter_mut());
+        let remotes = remotes.filter(|remote| remote.is_server() && remote.url == url && remote.account == account);
+        let mut changed = false;
+        for kept in server.chain(remotes.map(|remote| &mut remote.name)).filter(|kept| *kept != name) {
+            name.clone_into(kept);
+            changed = true;
+        }
+        changed
     }
 
     /// Forgets a server account, and with it which of its graphs were stopped here.

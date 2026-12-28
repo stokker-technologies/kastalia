@@ -180,7 +180,7 @@ impl Outliner {
             crate::policy::get().server(&remote.url)?;
             let session = self
                 .account_session(&remote.url, &remote.account)
-                .ok_or("Log in to this graph's server again on the Graphs page first.")?;
+                .ok_or("This device is not connected to this graph's server. Press Reconnect on the Graphs page first.")?;
             return Ok(Some(Target {
                 public: Some(session.url.clone()),
                 session,

@@ -331,7 +331,7 @@ impl Outliner {
         }
         self.server_settings.loaded = wanted.clone();
         let Some(source) = self.server_source() else {
-            self.server_settings.listing = Listing::Failed("Log in to see what is on this server.".into());
+            self.server_settings.listing = Listing::Failed("Reconnect to see what is on this server.".into());
             return cx.notify();
         };
         self.server_settings.listing = Listing::Loading;
@@ -419,7 +419,7 @@ pub(crate) fn settings_page(entity: &Entity<Outliner>, cx: &App) -> SettingPage 
         let connect = {
             let outliner = entity.downgrade();
             Row::new("No Server", move |_, _| add_server_button(outliner.clone()))
-                .description("Log in to a server to publish graphs to it and to see its graphs and people here.")
+                .description("Connect to a server to publish graphs to it and to see its graphs and people here.")
                 .keywords(["server", "connect", "add server", "sign in", "log in"])
         };
         return page.group(SettingGroup::new().item(connect.item())).group(data());
@@ -550,13 +550,13 @@ fn account_group(entity: &Entity<Outliner>, this: &Outliner, url: &str, account:
         Row::new(title, move |_, _| dialog_button(id, text, &entity, key.clone(), open))
     };
     if this.account_session(url, account).is_none() {
-        let back = row("Log In", "server-log-in", "Log In", |this, url, account, window, cx| {
+        let back = row("Reconnect", "server-log-in", "Reconnect", |this, url, account, window, cx| {
             if !this.log_in_again(url, account, window, cx) {
                 this.open_add_server(window, cx);
                 this.use_server_preset(url, window, cx);
             }
         })
-        .description("This device is logged out, so this account's graphs do not sync here.")
+        .description("This device is not connected, so this account's graphs do not sync here.")
         .keywords(["sign in", "log in"]);
         let forget = row("Remove Server", "server-forget", "Remove…", Outliner::open_forget_account)
             .description("Graphs on this device stay, and can be published again.")

@@ -131,7 +131,7 @@ impl Outliner {
         };
         // A Closed Graph Gets Its Sync State Away From the Window; the Open One Through Its Workspace.
         let closed: Option<PathBuf> = (!graph.name.eq_ignore_ascii_case(&self.graph_name)).then(|| graph.path.clone());
-        let (server_name, me, publisher) = (graph.name.clone(), self.display_name(), session.clone());
+        let (server_name, me, publisher) = (graph.name.clone(), session.name.clone(), session.clone());
         let publishing = async move {
             let values = put_online(&publisher.address(), &publisher.identity, id, &server_name, &me).await.map_err(refusal)?;
             if let Some(database) = closed {
