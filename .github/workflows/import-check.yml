@@ -1,0 +1,29 @@
+name: Import Check
+on:
+  push:
+    branches: [test/release-install]
+permissions:
+  contents: read
+jobs:
+  import:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: 77345c9959e9fb6dc783ac197901b71cc845ca87
+        persist-credentials: false
+    - uses: ./.github/actions/setup
+      with:
+        build-cache: test
+        tools: rust
+    - run: cargo build --locked -p kastalia-cli --bin kastalia-cli
+    - shell: bash {0}
+      run: |
+        K=$PWD/target/debug/kastalia-cli; mkdir -p /tmp/w; cd /tmp/w
+        echo aW1wb3J0IHN5cyxvcyxyZSxzcWxpdGUzLGNvbGxlY3Rpb25zLHVuaWNvZGVkYXRhCnNyYyxkYixzaG93PXN5cy5hcmd2WzFdLHN5cy5hcmd2WzJdLGludChzeXMuYXJndlszXSkKYz1zcWxpdGUzLmNvbm5lY3QoZiJmaWxlOntkYn0/bW9kZT1ybyIsdXJpPVRydWUpCnRvaz1sYW1iZGEgczpyZS5maW5kYWxsKHIiW15cV19dKyIscy5sb3dlcigpKQpwYWdlcz17aTp0IGZvciBpLHQgaW4gYy5leGVjdXRlKCJzZWxlY3QgcC5pZCx0aXRsZSBmcm9tIHBhZ2VzIHAgam9pbiBub2RlcyBuIG9uIG4uaWQ9cC5pZCB3aGVyZSBkZWxldGVkX2F0IGlzIG51bGwiKX0KcGFyPXt9O3RleHQ9Y29sbGVjdGlvbnMuZGVmYXVsdGRpY3QobGlzdCkKcGFnZW9mPXt9CmZvciBpLHAscGEsdCBpbiBjLmV4ZWN1dGUoInNlbGVjdCBpZCxwYWdlLHBhcmVudCxjb250ZW50IGZyb20gYmxvY2tzIik6CiAgICBwYWdlb2ZbaV09cCBvciBwYTsgdGV4dFtwIG9yIHBhXS5hcHBlbmQodCkKZm9yIG4sayxtLHYgaW4gYy5leGVjdXRlKCJzZWxlY3Qgbm9kZSxrZXksbWVtYmVyLHZhbHVlX3RleHQgZnJvbSBwcm9wZXJ0aWVzIik6CiAgICB0ZXh0W3BhZ2VvZi5nZXQobixuKV0uYXBwZW5kKGYie2t9IHttfSB7diBvciAnJ30iKQpmb3IgbixuYW1lIGluIGMuZXhlY3V0ZSgic2VsZWN0IG5vZGUsbmFtZSBmcm9tIGZpbGVzIik6IHRleHRbcGFnZW9mLmdldChuLG4pXS5hcHBlbmQobmFtZSkKYnk9Y29sbGVjdGlvbnMuZGVmYXVsdGRpY3QobGlzdCkKZm9yIGksdCBpbiBwYWdlcy5pdGVtcygpOiBieVt0Lmxvd2VyKCldLmFwcGVuZChpKQpmaWxlcz1bXQpmb3IgZCxkcyxmcyBpbiBvcy53YWxrKHNyYyk6CiAgICBkc1s6XT1beCBmb3IgeCBpbiBkcyBpZiBub3QgeC5zdGFydHN3aXRoKCcuJykgYW5kIG5vdChkPT1zcmMgYW5kIHg9PSdsb2dzZXEnKV0KICAgIGZpbGVzKz0gW29zLnBhdGguam9pbihkLGYpIGZvciBmIGluIGZzIGlmIG5vdCBmLnN0YXJ0c3dpdGgoJy4nKV0KZXh0PWNvbGxlY3Rpb25zLkNvdW50ZXIob3MucGF0aC5zcGxpdGV4dChmKVsxXS5sb3dlcigpIGZvciBmIGluIGZpbGVzKTtwcmludCgiZXh0cyIsZXh0Lm1vc3RfY29tbW9uKDE0KSkKc3RvcmVkPWMuZXhlY3V0ZSgic2VsZWN0IGNvdW50KCopLGNvdW50KGRpc3RpbmN0IG5hbWUpIGZyb20gZmlsZXMiKS5mZXRjaG9uZSgpO3ByaW50KCJzdG9yZWQgZmlsZXMiLHN0b3JlZCkKaW1wb3J0IHVybGxpYi5wYXJzZSxkYXRldGltZQpkZWYgdGl0bGUoZixzKToKICAgIHN0PW9zLnBhdGguYmFzZW5hbWUoZikucnNwbGl0KCcuJywxKVswXQogICAgbT1yZS5tYXRjaChyJ14oXGR7NH0pWy1fXShcZFxkKVstX10oXGRcZCkkJyxzdCkKICAgIGlmIG06CiAgICAgICAgdHJ5OgogICAgICAgICAgICBkPWRhdGV0aW1lLmRhdGUoKm1hcChpbnQsbS5ncm91cHMoKSkpO249ZC5kYXk7c3VmPSd0aCcgaWYgMTE8PW48PTEzIGVsc2UgezE6J3N0JywyOiduZCcsMzoncmQnfS5nZXQobiUxMCwndGgnKQogICAgICAgICAgICByZXR1cm4gZiJ7ZDolYn0ge259e3N1Zn0sIHtkLnllYXJ9IgogICAgICAgIGV4Y2VwdCBWYWx1ZUVycm9yOiBwYXNzCiAgICBtPXJlLnNlYXJjaChyJyg/bSledGl0bGU6ezEsMn1bIF0qKC4rKSQnLHMuc3BsaXQoJ1xuLS0tJywxKVswXSBpZiBzLnN0YXJ0c3dpdGgoJy0tLScpIGVsc2UgJ1xuJy5qb2luKHMuc3BsaXQoJ1xuJylbOjhdKSkKICAgIGlmIG0gYW5kIG1bMV0uc3RyaXAoKTogcmV0dXJuIG1bMV0uc3RyaXAoKS5zdHJpcCgnIlwnJykKICAgIHJldHVybiB1cmxsaWIucGFyc2UudW5xdW90ZShzdC5yZXBsYWNlKCdfX18nLCcvJykpLnN0cmlwKCkKbWlzcz1jb2xsZWN0aW9ucy5Db3VudGVyKCk7dG90PTA7bG9zdD0wO25vcD1bXTtwZXI9W107bmFtZXM9Y29sbGVjdGlvbnMuQ291bnRlcigpCmZvciBmIGluIGZpbGVzOgogICAgaWYgbm90IGYubG93ZXIoKS5lbmRzd2l0aCgoJy5tZCcsJy5tYXJrZG93bicpKTogY29udGludWUKICAgIHM9b3BlbihmLGVycm9ycz0ncmVwbGFjZScpLnJlYWQoKTt0PXRpdGxlKGYscyk7bmFtZXNbdC5sb3dlcigpXSs9MQogICAgaWRzPWJ5LmdldCh0Lmxvd2VyKCkpIG9yIG5leHQoKHYgZm9yIGssdiBpbiBieS5pdGVtcygpIGlmIGsuZW5kc3dpdGgoIi8iK3QubG93ZXIoKSkgYW5kIG9zLnBhdGguYmFzZW5hbWUob3MucGF0aC5kaXJuYW1lKGYpKS5sb3dlcigpIGluIGspLE5vbmUpCiAgICBpZiBub3QgaWRzOiBub3AuYXBwZW5kKChmLHQpKTsgY29udGludWUKICAgIHdhbnQ9Y29sbGVjdGlvbnMuQ291bnRlcih0b2socykpO2hhdmU9Y29sbGVjdGlvbnMuQ291bnRlcih3IGZvciBpIGluIGlkcyBmb3IgeCBpbiB0ZXh0W2ldK1twYWdlc1tpXV0gZm9yIHcgaW4gdG9rKHgpKQogICAgbT13YW50LWhhdmU7dG90Kz1zdW0od2FudC52YWx1ZXMoKSk7bG9zdCs9c3VtKG0udmFsdWVzKCkpO21pc3MrPW0KICAgIGlmIG06IHBlci5hcHBlbmQoKHN1bShtLnZhbHVlcygpKSxzdW0od2FudC52YWx1ZXMoKSksb3MucGF0aC5yZWxwYXRoKGYsc3JjKSxkaWN0KG0ubW9zdF9jb21tb24oOCkpKSkKcHJpbnQoInBhZ2VzIixsZW4ocGFnZXMpLCJ3b3JkcyIsdG90LCJtaXNzaW5nIixsb3N0LCJub3BhZ2UiLGxlbihub3ApLG5vcFs6NV0pO3ByaW50KCJkdXAgdGl0bGVzIixzdW0oMSBmb3IgdiBpbiBuYW1lcy52YWx1ZXMoKSBpZiB2PjEpLFtrIGZvciBrLHYgaW4gbmFtZXMuaXRlbXMoKSBpZiB2PjFdWzoxMl0pCnByaW50KG1pc3MubW9zdF9jb21tb24oNTApKQpmb3IgcCBpbiBzb3J0ZWQocGVyLHJldmVyc2U9VHJ1ZSlbOnNob3ddOiBwcmludChwKQo= | base64 -d > cmp.py
+        clone() { git clone -q --depth 1 https://github.com/$1 $2; rm -rf $2/.git; }
+        clone logseq/docs ldocs & clone obsidianmd/obsidian-help ohelp & clone carducci/logseq-demo-graph ldemo & clone obsidian-community/obsidian-hub ohub & wait
+        one() { s=$(date +%s); HOME=/tmp/w/h-$1 timeout 2400 $K import $2 /tmp/w/g-$1 --create > $1.out 2>&1; echo "exit $? in $(($(date +%s)-s)) s" >> $1.out; python3 -I cmp.py $2 /tmp/w/g-$1/graph.db 12 > $1.cmp 2>&1; }
+        one ldocs ldocs & one ohelp ohelp & one ldemo ldemo & one ohub ohub & wait
+        for n in ldocs ohelp ldemo ohub; do echo "#### $n"; tail -25 $n.out | cut -c1-300; cut -c1-1500 $n.cmp; done; ls g-*; exit 0
