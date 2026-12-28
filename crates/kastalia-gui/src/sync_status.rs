@@ -60,7 +60,7 @@ pub(crate) enum State {
     Syncing,
     Connecting,
     Offline,
-    LoggedOut,
+    Disconnected,
     Refused,
 }
 
@@ -74,7 +74,7 @@ impl From<&Status> for State {
             Status::Online { pending: 0, .. } => Self::Synced,
             Status::Online { .. } => Self::Syncing,
             Status::Waiting { .. } => Self::Offline,
-            Status::SignIn => Self::LoggedOut,
+            Status::SignIn => Self::Disconnected,
         }
     }
 }
@@ -89,7 +89,7 @@ impl State {
             Self::Syncing => "Syncing".into(),
             Self::Connecting => "Connecting".into(),
             Self::Offline => "Offline".into(),
-            Self::LoggedOut => "Logged Out".into(),
+            Self::Disconnected => "Disconnected".into(),
             Self::Refused => "Refused".into(),
         }
     }
@@ -100,7 +100,7 @@ impl State {
             Self::Shared(_) => palette.callouts.info,
             Self::Synced => palette.callouts.success,
             Self::Syncing | Self::Connecting => palette.callouts.note,
-            Self::Offline | Self::LoggedOut => palette.callouts.warning,
+            Self::Offline | Self::Disconnected => palette.callouts.warning,
             Self::Refused => palette.danger,
         }
     }
@@ -279,7 +279,7 @@ mod tests {
         assert_eq!(label(&online(0)), "Synced");
         assert_eq!(label(&online(1200)), "Syncing");
         assert_eq!(label(&Status::Connecting), "Connecting");
-        assert_eq!(label(&Status::SignIn), "Logged Out");
+        assert_eq!(label(&Status::SignIn), "Disconnected");
         let offline = Status::Waiting {
             host_name: "notes.example.com".into(),
             reason: "connection refused".into(),
@@ -301,7 +301,7 @@ mod tests {
         let states = [State::Synced, State::Offline, State::Connecting];
         assert_eq!(states.into_iter().max(), Some(State::Offline));
         assert_eq!([State::Synced, State::Syncing].into_iter().max(), Some(State::Syncing));
-        assert_eq!([State::Refused, State::LoggedOut].into_iter().max(), Some(State::Refused));
+        assert_eq!([State::Refused, State::Disconnected].into_iter().max(), Some(State::Refused));
     }
 
     #[::core::prelude::v1::test]
