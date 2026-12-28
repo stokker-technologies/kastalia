@@ -5,13 +5,15 @@ app runs for the graph it has open, or that `kastalia serve` runs without the ap
 
 ## Install
 
-The SDK is not on crates.io yet; depend on it from this repository:
+The SDK is on crates.io from Kastalia 0.1.13 on:
 
-```toml
-[dependencies]
-kastalia = { git = "https://github.com/stokker-technologies/kastalia", branch = "dev" }
-tokio = { version = "1", features = ["macros", "rt"] }
+```sh
+cargo add kastalia
+cargo add tokio --features macros,rt
 ```
+
+This adds the SDK only. The application comes from the
+[releases](https://github.com/stokker-technologies/kastalia/releases).
 
 ## Quick Start
 

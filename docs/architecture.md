@@ -631,6 +631,21 @@ PyPI gets the wheels of each release once the repository variable `PYPI_PUBLISH`
 trusted publisher on pypi.org for the project `kastalia`: owner `stokker-technologies`, repository `kastalia`,
 workflow `release.yml`, environment `pypi`.
 
+### Publishing to crates.io
+
+crates.io gets three crates of each release once the repository variable `CRATES_PUBLISH` is `true`: the Rust SDK
+`kastalia`, the plugin SDK `kastalia-plugin`, and `kastalia-protocol`, which both need. Every other crate stays
+private (`publish = false` in the workspace), and a public crate names a private one only as a dev-dependency by path,
+which cargo leaves out of the package. The application is not on crates.io, so `cargo install kastalia` does not
+install it.
+
+`mise run release:crates -- --dry-run` packages the crates and builds them from their packages without uploading. CI
+runs it on release reviews and on every push to dev, before a release is tagged.
+
+crates.io accepts a trusted publisher only for a crate it already has. So the first upload takes an API token, in the
+secret `CARGO_REGISTRY_TOKEN`. Afterwards, add the trusted publisher to each crate (owner `stokker-technologies`,
+repository `kastalia`, workflow `release.yml`, environment `crates-io`), then delete the secret and the token.
+
 ### Next Steps
 
 - Plugins calling the service through Harmos operations.

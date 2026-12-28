@@ -213,6 +213,12 @@ description = "Tag the Merged Release Review and Fast-Forward main"
 usage = 'flag "--sha <revision>" help="The Merged Release Review to Tag"'
 run = "python tools/scripts/release.py tag{% if usage.sha %} --sha {{usage.sha}}{% endif %}"
 
+[tasks."release:crates"]
+hide = true
+description = "Upload the Public Crates to crates.io"
+usage = 'flag "--dry-run" help="Package and Build Them Without Uploading"'
+run = "python tools/scripts/release.py crates{% if usage.dry_run %} --dry-run{% endif %}"
+
 [tasks."release:screenshots"]
 hide = true
 description = "Open the Pull Request That Brings the Release's Pictures to dev"

@@ -45,7 +45,8 @@ kastalia-mcp = { path = "crates/kastalia-mcp" }
 kastalia-pdf = { path = "crates/kastalia-pdf" }
 kastalia-plugin = { path = "sdk/plugin-rust" }
 kastalia-plugins = { path = "crates/kastalia-plugins" }
-kastalia-protocol = { path = "crates/kastalia-protocol" }
+# Published With the SDKs, Which Name It on crates.io by This Version; release.py Moves It.
+kastalia-protocol = { version = "=0.1.12", path = "crates/kastalia-protocol" }
 kastalia-registry = { path = "crates/kastalia-registry" }
 kastalia-runtime = { path = "crates/kastalia-runtime" }
 kastalia-server = { path = "crates/kastalia-server" }
@@ -199,7 +200,7 @@ tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-th
 aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 # Blocking HTTPS for the Update Feed; 0.12 Because d2-rs Already Brings It Into the App. Mozilla's Roots Plus the System's.
 reqwest = { version = "0.12.28", default-features = false, features = ["blocking", "rustls-tls", "rustls-tls-native-roots"] }
-tonic = { version = "=0.14.11", default-features = false }
+tonic = { version = "0.14.11", default-features = false }
 tonic-web = { version = "=0.14.11", default-features = false }
 tonic-prost = { version = "0.14.11", default-features = false }
 tonic-prost-build = { version = "=0.14.11", default-features = false }

@@ -14,6 +14,7 @@ mode     Decide what a green dev validation (or a manual run) should do: open or
 prepare  Move every version carrier to the next version, write CHANGELOG.md, and open or refresh
          the release/v<version> pull request into dev.
 tag      Tag the merged release review, fast-forward main to it and delete the review branch.
+crates   Upload the public crates to crates.io, or try it without uploading.
 screenshots  Open a pull request that brings the pictures just taken of the release to dev.
 
 The next version is the current one until it is tagged, then git-cliff's bumped version, which
@@ -31,6 +32,8 @@ import re
 import subprocess
 import sys
 import tomllib
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 # Third Party Imports
@@ -48,6 +51,7 @@ BRANCH = "release/"
 SCREENSHOTS = "docs/screenshots"
 CLIFF = "tools/config/cliff.toml"
 VALIDATION = "ci.yml"
+CRATES_INDEX = "https://index.crates.io"
 # Files that carry the version besides Cargo.toml, each with the pattern its version line follows.
 CARRIERS = {
     "sdk/python/pyproject.toml": r'(?m)^(version = ")[^"]+(")',
@@ -68,8 +72,9 @@ class Refusal(Exception):
 def main() -> int:
     """Run one release step."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("step", choices=["mode", "prepare", "tag", "screenshots"])
+    parser.add_argument("step", choices=["mode", "prepare", "tag", "crates", "screenshots"])
     parser.add_argument("--sha", help="The revision to tag; the merged release review")
+    parser.add_argument("--dry-run", action="store_true", help="Package and build the crates without uploading them")
     args = parser.parse_args()
     try:
         if args.step == "mode":
@@ -78,6 +83,8 @@ def main() -> int:
             write_outputs(outputs)
         elif args.step == "prepare":
             prepare()
+        elif args.step == "crates":
+            crates(args.dry_run)
         elif args.step == "screenshots":
             screenshots()
         else:
@@ -242,6 +249,37 @@ def tag(sha: str) -> None:
         print(f"{branch}: deleted", flush=True)
 
 
+def crates(dry_run: bool) -> None:
+    """Upload the crates the workspace makes public, in the order cargo finds, or try it without uploading."""
+    if dry_run:
+        run(["cargo", "publish", "--workspace", "--locked", "--dry-run"])
+        return
+    metadata = json.loads(run(["cargo", "metadata", "--no-deps", "--locked", "--format-version", "1"], capture=True))
+    # cargo lists no registries for a private crate. It refuses a version that is already there, so a rerun
+    # after a partial upload names only the crates still missing.
+    missing = [package["name"] for package in metadata["packages"]
+               if package["publish"] != [] and not on_crates_io(package["name"], package["version"])]
+    if not missing:
+        print("every public crate is already on crates.io", flush=True)
+        return
+    # dev's validation built these crates from their packages, so no build script runs beside the token.
+    selected = [argument for name in missing for argument in ("--package", name)]
+    run(["cargo", "publish", "--locked", "--no-verify", *selected])
+
+
+def on_crates_io(name: str, version: str) -> bool:
+    """Whether crates.io lists this version of a crate, whose name has at least four letters."""
+    try:
+        with urllib.request.urlopen(f"{CRATES_INDEX}/{name[:2]}/{name[2:4]}/{name}", timeout=60) as response:
+            return any(json.loads(line)["vers"] == version for line in response.read().splitlines())
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return False
+        raise Refusal(f"Publish Crates: the crates.io index answered HTTP {error.code} for {name}") from error
+    except urllib.error.URLError as error:
+        raise Refusal(f"Publish Crates: the crates.io index did not answer for {name}: {error.reason}") from error
+
+
 def workspace_version() -> str:
     """The workspace version in the checked-out Cargo.toml."""
     return tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
@@ -256,8 +294,13 @@ def set_version(current: str, planned: str) -> None:
     """Move the workspace version and the other carriers."""
     if current == planned:
         return
-    carriers = {"Cargo.toml": r'(?m)^(version = ")' + re.escape(current) + '(")', **CARRIERS}
-    for carrier, pattern in carriers.items():
+    pinned = re.escape(current)
+    carriers = [
+        ("Cargo.toml", rf'(?m)^(version = "){pinned}(")'),
+        ("Cargo.toml", rf'(?m)^(kastalia-protocol = {{ version = "=){pinned}(")'),
+        *CARRIERS.items(),
+    ]
+    for carrier, pattern in carriers:
         file = Path(carrier)
         file.write_text(substitute(file, file.read_text(encoding="utf-8"), pattern, planned), encoding="utf-8")
 

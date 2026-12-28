@@ -9,8 +9,15 @@
 
 //! Typed Harmos guest bindings. Register only the dependencies the command needs.
 //! Use `Context::operation` directly or accept a `Host<Request>` to test against a mock.
+//!
+//! The README's example is compiled as a doctest, so it stays true.
 
 /* === Modules === */
+
+/// The README's example, compiled by `cargo test --doc`.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+pub struct ReadmeExample;
 
 /* === Re-Exports === */
 
