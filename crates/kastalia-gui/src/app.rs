@@ -2946,6 +2946,25 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_link_typed_with_its_brackets_has_no_brackets_left_over(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let (page, block) = outliner.update(cx, |this, _| {
+            let page = this.workspace.page("Typing").unwrap();
+            (page, this.workspace.read(|graph| graph.node(page).unwrap().children[0]))
+        });
+        act(window, cx, |window, cx| {
+            outliner.update(cx, |this, cx| {
+                this.open(page, window, cx);
+                this.edit(block, Caret::End, window, cx);
+            })
+        });
+        for typed in "See [[Beta]] and #[[Two Words]] now".chars() {
+            cx.simulate_input(window.into(), &typed.to_string());
+        }
+        outliner.read_with(cx, |this, cx| assert_eq!(this.editor.read(cx).value().to_string(), "See [[Beta]] and #tag(\"Two Words\") now"));
+    }
+
+    #[gpui_kit::test]
     fn back_and_forward_retrace_the_views_and_skip_deleted_pages(cx: &mut TestAppContext) {
         let (window, outliner) = open(cx);
         act(window, cx, |window, cx| window.press("alt-2", cx));
