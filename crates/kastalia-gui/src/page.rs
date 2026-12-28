@@ -224,14 +224,9 @@ impl Outliner {
             )
             .when_some(self.sync_report(), |bar, report| {
                 bar.child(
-                    div()
+                    crate::sync_status::pill(report.state, &palette)
                         .id("sync-status")
-                        .px_2()
-                        .text_size(ui(12.))
-                        .text_color(palette.muted)
-                        .max_w(px(360.))
-                        .truncate()
-                        .child(report.line.clone())
+                        .mx_1()
                         .tooltip(move |window, cx| {
                             let report = report.clone();
                             Tooltip::element(move |_, cx| crate::sync_status::render(&report, &crate::theme::Palette::get(cx)))

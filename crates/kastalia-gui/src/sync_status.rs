@@ -7,8 +7,8 @@
  * ***
  */
 
-// The sync state in the top bar: one short line saying how long ago the open graph last synced,
-// and a tooltip with what each server link has exchanged since the app opened.
+// The sync state in the top bar: a small pill, tinted by state and always as wide, and a tooltip
+// with when each server link last synced and what it has exchanged since the app opened.
 
 /* === Imports === */
 
@@ -26,15 +26,18 @@ use crate::theme::{Palette, ui};
 
 /* === Constants === */
 
-/// How often the line is redrawn, so "2 minutes ago" keeps up while nothing else changes.
+/// How often the report is redrawn, so "2 minutes ago" keeps up while nothing else changes.
 pub(crate) const REFRESH: Duration = Duration::from_secs(20);
+
+/// The pill's width at normal size, with room for the longest label.
+const PILL_WIDTH: f32 = 80.;
 
 /* === Structs === */
 
-/// The top bar's sync line and the tooltip behind it.
+/// The top bar's sync pill and the tooltip behind it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SyncReport {
-    pub line: String,
+    pub state: State,
     pub sections: Vec<Section>,
 }
 
@@ -45,17 +48,82 @@ pub(crate) struct Section {
     pub rows: Vec<(&'static str, String)>,
 }
 
+/* === Enums === */
+
+/// What the pill says. Ordered by how much it matters: with several links, the greatest shows.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) enum State {
+    /// Shared from this device, with this many others here.
+    Shared(usize),
+
+    Synced,
+    Syncing,
+    Connecting,
+    Offline,
+    LoggedOut,
+    Refused,
+}
+
+/* === Implementations === */
+
+impl From<&Status> for State {
+    fn from(status: &Status) -> Self {
+        match status {
+            Status::Connecting => Self::Connecting,
+            Status::Online { refusal: Some(_), .. } | Status::Refused { .. } => Self::Refused,
+            Status::Online { pending: 0, .. } => Self::Synced,
+            Status::Online { .. } => Self::Syncing,
+            Status::Waiting { .. } => Self::Offline,
+            Status::SignIn => Self::LoggedOut,
+        }
+    }
+}
+
+impl State {
+    /// The pill's text, short enough for its fixed width.
+    fn label(self) -> String {
+        match self {
+            Self::Shared(0) => "Shared".into(),
+            Self::Shared(others) => format!("Shared · {others}"),
+            Self::Synced => "Synced".into(),
+            Self::Syncing => "Syncing".into(),
+            Self::Connecting => "Connecting".into(),
+            Self::Offline => "Offline".into(),
+            Self::LoggedOut => "Logged Out".into(),
+            Self::Refused => "Refused".into(),
+        }
+    }
+
+    /// The color the pill is tinted with. Passing states stay gray, so that typing does not flash.
+    fn tone(self, palette: &Palette) -> Hsla {
+        match self {
+            Self::Shared(_) => palette.callouts.info,
+            Self::Synced => palette.callouts.success,
+            Self::Syncing | Self::Connecting => palette.callouts.note,
+            Self::Offline | Self::LoggedOut => palette.callouts.warning,
+            Self::Refused => palette.danger,
+        }
+    }
+}
+
 /* === Public Functions === */
 
-/// The short state of one link, with how long ago it last synced.
-pub(crate) fn line(status: &Status, stats: &Stats, now: SystemTime) -> String {
-    let last = stats.synced_at.map(|at| ago(now, at));
-    match (status, last) {
-        (Status::Online { pending: 0, refusal: None, .. }, Some(last)) => format!("Synced {last}"),
-        (Status::Waiting { .. }, Some(last)) => format!("Offline · Synced {last}"),
-        (Status::Connecting, Some(last)) => format!("Connecting · Synced {last}"),
-        _ => status.describe(),
-    }
+/// The pill: the state's label on a faint tint of its color.
+pub(crate) fn pill(state: State, palette: &Palette) -> Div {
+    let tone = state.tone(palette);
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .w(ui(PILL_WIDTH))
+        .h(ui(20.))
+        .rounded_full()
+        .bg(tone.opacity(0.12))
+        .text_size(ui(11.))
+        .text_color(palette.muted.blend(tone.opacity(0.5)))
+        .whitespace_nowrap()
+        .child(state.label())
 }
 
 /// The tooltip rows for one link.
@@ -115,8 +183,13 @@ pub(crate) fn section(title: Option<String>, status: &Status, stats: &Stats, rol
 
 /// The tooltip's body: a block of label and value rows per link.
 pub(crate) fn render(report: &SyncReport, palette: &Palette) -> AnyElement {
-    if report.sections.is_empty() {
-        return div().child(report.line.clone()).into_any_element();
+    if let State::Shared(others) = report.state {
+        let text = match others {
+            0 => "Shared From This Device".to_owned(),
+            1 => "Shared From This Device · 1 Other Here".to_owned(),
+            others => format!("Shared From This Device · {others} Others Here"),
+        };
+        return div().child(text).into_any_element();
     }
     let palette = *palette;
     div()
@@ -201,21 +274,34 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn the_line_says_how_long_ago_the_graph_last_synced() {
-        let now = UNIX_EPOCH + Duration::from_secs(1_000_000);
-        let stats = Stats {
-            synced_at: Some(now - Duration::from_secs(5 * 60)),
-            ..Stats::default()
-        };
-        assert_eq!(line(&online(0), &stats, now), "Synced 5 minutes ago");
-        assert_eq!(line(&online(2), &stats, now), "2 pending");
+    fn the_pill_names_each_state_in_a_word_or_two() {
+        let label = |status: &Status| State::from(status).label();
+        assert_eq!(label(&online(0)), "Synced");
+        assert_eq!(label(&online(1200)), "Syncing");
+        assert_eq!(label(&Status::Connecting), "Connecting");
+        assert_eq!(label(&Status::SignIn), "Logged Out");
         let offline = Status::Waiting {
             host_name: "notes.example.com".into(),
             reason: "connection refused".into(),
         };
-        assert_eq!(line(&offline, &stats, now), "Offline · Synced 5 minutes ago");
-        assert_eq!(line(&offline, &Stats::default(), now), "Offline");
-        assert_eq!(line(&online(0), &Stats::default(), now), "Synced");
+        assert_eq!(label(&offline), "Offline");
+        let refused = Status::Online {
+            host_name: "notes.example.com".into(),
+            role: Role::Viewer,
+            pending: 2,
+            refusal: Some("viewers cannot edit".into()),
+        };
+        assert_eq!(label(&refused), "Refused");
+        assert_eq!(State::Shared(0).label(), "Shared");
+        assert_eq!(State::Shared(3).label(), "Shared · 3");
+    }
+
+    #[::core::prelude::v1::test]
+    fn the_link_in_most_trouble_decides_the_pill() {
+        let states = [State::Synced, State::Offline, State::Connecting];
+        assert_eq!(states.into_iter().max(), Some(State::Offline));
+        assert_eq!([State::Synced, State::Syncing].into_iter().max(), Some(State::Syncing));
+        assert_eq!([State::Refused, State::LoggedOut].into_iter().max(), Some(State::Refused));
     }
 
     #[::core::prelude::v1::test]
