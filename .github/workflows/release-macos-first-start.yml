@@ -19,7 +19,7 @@ jobs:
         sw_vers -productVersion; spctl --status
         curl -sSLfo k.dmg https://github.com/stokker-technologies/kastalia/releases/download/v0.1.12/kastalia-0.1.12-macos-universal.dmg
         xattr -w com.apple.quarantine "0083;$(printf %x $(date +%s));Safari;$(uuidgen)" k.dmg
-        hdiutil attach -nobrowse -mountpoint /tmp/dmg k.dmg >/dev/null; ls /tmp/dmg
+        yes | PAGER=cat hdiutil attach -nobrowse -mountpoint /tmp/dmg k.dmg >/dev/null; ls /tmp/dmg
         cp -R /tmp/dmg/Kastalia.app /Applications/; xattr -w com.apple.quarantine "0083;$(printf %x $(date +%s));Safari;$(uuidgen)" /Applications/Kastalia.app
         lipo -archs /Applications/Kastalia.app/Contents/MacOS/kastalia; codesign -dvv /Applications/Kastalia.app 2>&1 | grep -E "flags|Signature|not signed"
         (perl -e 'alarm shift; exec @ARGV' 60 open /Applications/Kastalia.app; echo "open $?") & sleep 45; shot first; exit 0
