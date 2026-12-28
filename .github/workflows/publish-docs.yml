@@ -31,6 +31,7 @@ env:
 jobs:
   image:
     name: Docs Image
+    if: ${{ !startsWith(github.head_ref, 'release/v') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:

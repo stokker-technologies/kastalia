@@ -7,13 +7,13 @@
 # ***
 
 
-"""Drives a release the way dokime and harmos do: a release review, then a tag from CI, then its pictures.
+"""Drives a release: a release review, whose merge CI packages, then tags and publishes, then its pictures.
 
 mode     Decide what a green dev validation (or a manual run) should do: open or refresh the
-         release review, tag a merged review, or nothing.
+         release review, publish a merged one that dev's validation packaged, or nothing.
 prepare  Move every version carrier to the next version, write CHANGELOG.md, and open or refresh
          the release/v<version> pull request into dev.
-tag      Tag the merged release review, fast-forward main to it and delete the review branch.
+tag      Tag the merged release review and fast-forward main to it.
 crates   Upload the public crates to crates.io, or try it without uploading.
 screenshots  Open a pull request that brings the pictures just taken of the release to dev.
 
@@ -102,32 +102,33 @@ def mode() -> dict[str, str]:
     head = git("rev-parse", "HEAD")
     version = workspace_version()
     name = f"v{version}"
-    skip = {"mode": "skip", "sha": "", "version": version}
+    skip = {"mode": "skip", "sha": "", "version": version, "run": ""}
     if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch" and not validated(head):
         print(f"{head[:7]} has no green dev validation yet; run again once CI passes", flush=True)
         return skip
-    # A review prepared from an older revision would undo whatever dev gained since, such as a merged
-    # release review, so only the newest dev revision may prepare one. Tagging stays open to any run.
-    stale = not at_dev_tip(head)
     tagged = remote_tag(name)
-    if tagged:
-        # A tag whose run stopped before main fast-forwarded resumes there, and then publishes.
-        git("fetch", "--quiet", "origin", "+refs/heads/main:refs/remotes/origin/main")
-        if not ancestor(tagged, "origin/main"):
-            print(f"{name} is tagged but main has not reached it; resuming the release", flush=True)
-            return {"mode": "tag", "sha": tagged, "version": version}
+    if tagged and published(name):
         # Released: refresh the review of the next version when commits since warrant one.
         if bumped_version() == version:
             print(f"{name} is released and nothing since warrants a new version", flush=True)
             return skip
     else:
-        review = merged_review(name, head)
-        if review is not None:
-            return {"mode": "tag", "sha": review["merge_commit_sha"], "version": version}
-    if stale:
+        merge = tagged or merged_review(name, head)
+        validation = latest_validation(merge) if merge else None
+        if validation and validation["status"] != "completed":
+            print(f"dev's validation is still packaging {name} at {merge[:7]}; its end decides", flush=True)
+            return skip
+        if validation and validation["conclusion"] == "success":
+            return {"mode": "release", "sha": merge, "version": version, "run": str(validation["id"])}
+        if tagged:
+            raise Refusal(f"Release Mode: {name} is tagged but not published, and dev's validation of it is not green")
+        # No merged review, or one whose validation failed: the same version gets a review again.
+    # A review prepared from an older revision would undo whatever dev gained since, such as a merged
+    # release review, so only the newest dev revision may prepare one. Releasing stays open to any run.
+    if not at_dev_tip(head):
         print(f"{head[:7]} is no longer the tip of dev; the newest revision prepares the review", flush=True)
         return skip
-    return {"mode": "prepare", "sha": head, "version": version}
+    return {"mode": "prepare", "sha": head, "version": version, "run": ""}
 
 
 def prepare() -> None:
@@ -158,6 +159,7 @@ def prepare() -> None:
     title = f"chore(release): prepare {name}"
     commit(branch, base, title)
     review(branch, title, release_body(name))
+    close_older_reviews(branch)
 
 
 def screenshots() -> None:
@@ -188,6 +190,17 @@ def review(branch: str, title: str, body: str) -> None:
             "title": title, "head": branch, "base": "dev", "body": body,
         })
         print(f"{title}: opened #{opened['number']}", flush=True)
+
+
+def close_older_reviews(branch: str) -> None:
+    """Close the open release reviews of other versions, with their branches."""
+    repository = os.environ["GITHUB_REPOSITORY"]
+    for older in api(f"repos/{repository}/pulls?state=open&base=dev&per_page=100"):
+        head = older["head"]
+        if head["ref"].startswith(f"{BRANCH}v") and head["ref"] != branch and (head["repo"] or {}).get("full_name") == repository:
+            api(f"repos/{repository}/pulls/{older['number']}", method="PATCH", fields={"state": "closed"})
+            api(f"repos/{repository}/git/refs/heads/{head['ref']}", method="DELETE")
+            print(f"{head['ref']}: closed #{older['number']}", flush=True)
 
 
 def commit(branch: str, base: str, title: str) -> None:
@@ -229,8 +242,8 @@ def set_branch(branch: str, sha: str) -> None:
 
 
 def tag(sha: str) -> None:
-    """Tag the merged release review at `sha`, fast-forward main and delete the review branch."""
-    git("fetch", "--quiet", "--tags", "origin", "+refs/heads/main:refs/remotes/origin/main")
+    """Tag the merged release review at `sha` and fast-forward main to it; running it again changes nothing."""
+    git("fetch", "--quiet", "origin", "+refs/heads/main:refs/remotes/origin/main")
     version = tomllib.loads(git("show", f"{sha}:Cargo.toml"))["workspace"]["package"]["version"]
     name = f"v{version}"
     existing = remote_tag(name)
@@ -238,15 +251,14 @@ def tag(sha: str) -> None:
         raise Refusal(f"Tag Release: {name} already names {existing[:7]}; a release tag never moves")
     if not ancestor("origin/main", sha):
         raise Refusal(f"Tag Release: main is not an ancestor of {name}; main only fast-forwards to release tags")
+    repository = os.environ["GITHUB_REPOSITORY"]
     if not existing:
-        git("-c", "user.name=github-actions[bot]", "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com",
-            "tag", "-a", name, "-m", f"{os.environ.get('PRODUCT', 'Release')} {name}", sha)
-        git("push", "origin", f"refs/tags/{name}")
-    git("push", "origin", f"{sha}:refs/heads/main")
+        created = api(f"repos/{repository}/git/tags", method="POST", fields={
+            "tag": name, "message": f"{os.environ.get('PRODUCT', 'Release')} {name}", "object": sha, "type": "commit",
+        })
+        api(f"repos/{repository}/git/refs", method="POST", fields={"ref": f"refs/tags/{name}", "sha": created["sha"]})
+    api(f"repos/{repository}/git/refs/heads/main", method="PATCH", fields={"sha": sha, "force": False})
     print(f"{name}: tagged at {sha[:7]}; main fast-forwarded", flush=True)
-    branch = BRANCH + name
-    if subprocess.run(["git", "push", "origin", "--delete", branch], check=False).returncode == 0:
-        print(f"{branch}: deleted", flush=True)
 
 
 def crates(dry_run: bool) -> None:
@@ -313,20 +325,26 @@ def substitute(path: Path, text: str, pattern: str, version: str) -> str:
     return text
 
 
-def merged_review(name: str, head: str) -> dict | None:
-    """The merged release/<name> pull request into dev whose merge commit `head` contains."""
+def merged_review(name: str, head: str) -> str:
+    """The newest merge of a release/<name> pull request that `head` contains, or an empty string."""
     repository = os.environ["GITHUB_REPOSITORY"]
     owner = repository.split("/")[0]
     reviews = api(f"repos/{repository}/pulls?state=closed&base=dev&head={owner}:{BRANCH}{name}&per_page=100")
-    merged = [review for review in reviews if review.get("merged_at") and review.get("merge_commit_sha")]
-    for review in sorted(merged, key=lambda review: review["merged_at"], reverse=True):
-        target = review["merge_commit_sha"]
-        if not ancestor(target, head):
-            continue
-        version = tomllib.loads(git("show", f"{target}:Cargo.toml"))["workspace"]["package"]["version"]
-        if f"v{version}" == name:
-            return review
-    return None
+    merged = [review for review in reviews if review["merged_at"] and ancestor(review["merge_commit_sha"], head)]
+    return max(merged, key=lambda review: review["merged_at"])["merge_commit_sha"] if merged else ""
+
+
+def latest_validation(sha: str) -> dict | None:
+    """The newest run of dev's validation on `sha`."""
+    repository = os.environ["GITHUB_REPOSITORY"]
+    runs = api(f"repos/{repository}/actions/workflows/{VALIDATION}/runs?branch=dev&event=push&head_sha={sha}")["workflow_runs"]
+    return max(runs, key=lambda run: run["id"], default=None)
+
+
+def published(name: str) -> bool:
+    """Whether GitHub has a published release for the tag `name`; a draft does not count."""
+    releases = api(f"repos/{os.environ['GITHUB_REPOSITORY']}/releases?per_page=100")
+    return any(release["tag_name"] == name and not release["draft"] for release in releases)
 
 
 def at_dev_tip(sha: str) -> bool:
@@ -341,17 +359,16 @@ def ancestor(older: str, newer: str) -> bool:
 
 def validated(sha: str) -> bool:
     """Whether dev's validation succeeded on `sha`."""
-    repository = os.environ["GITHUB_REPOSITORY"]
-    runs = api(f"repos/{repository}/actions/workflows/{VALIDATION}/runs?branch=dev&event=push&head_sha={sha}")["workflow_runs"]
-    return any(run.get("conclusion") == "success" for run in runs)
+    validation = latest_validation(sha)
+    return validation is not None and validation["conclusion"] == "success"
 
 
 def release_body(name: str) -> str:
     """The release review's description: what merging it does, then the notes."""
     notes = run(["git-cliff", "--config", CLIFF, "--unreleased", "--tag", name, "--strip", "header"], capture=True)
     return (
-        f"Merging this pull request releases **{name}**. Once dev's validation passes on the merge, "
-        f"Release tags it, fast-forwards main and publishes the installers.\n\n{notes}"
+        f"Merging this pull request releases **{name}**. dev's validation of the merge builds, tests and "
+        f"packages it, and once that is green Release tags the merge, fast-forwards main and publishes it.\n\n{notes}"
     )
 
 
@@ -382,9 +399,6 @@ def run(command: list[str], capture: bool = False, stdin: str | None = None) -> 
     result = subprocess.run(command, check=False, text=True, capture_output=capture, input=stdin)
     if result.returncode:
         detail = (result.stderr or result.stdout or "").strip() if capture else ""
-        if "not permitted to create or approve pull requests" in detail:
-            raise Refusal("Prepare Release: GitHub Actions may not open pull requests here; allow it under "
-                          "Settings > Actions > General, or add a RELEASE_TOKEN secret")
         raise Refusal(f"{command[0]} {command[1]} failed ({result.returncode}): {detail}")
     return result.stdout if capture else ""
 
