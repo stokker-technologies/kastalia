@@ -33,6 +33,7 @@ taplo = "0.10.0"
 "aqua:EmbarkStudios/cargo-deny" = "0.22.3"
 "cargo:cargo-generate-rpm" = { version = "0.21.1", os = ["linux"] }
 "cargo:cargo-packager" = "0.11.8"
+"aqua:jedisct1/minisign" = "2.0.1"
 "github:CycloneDX/cyclonedx-rust-cargo" = "cargo-cyclonedx-0.5.10"
 "github:EmbarkStudios/cargo-about" = "0.9.3"
 git-cliff = "2.14.2"
