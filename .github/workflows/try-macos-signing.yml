@@ -1,0 +1,114 @@
+name: Temporary / Try macOS Signing
+'on':
+  push:
+    branches:
+    - ci/macos-signing
+permissions:
+  contents: read
+env:
+  MISE_LOCKED: '1'
+  CARGO_HOME: ${{ github.workspace }}/.cache/cargo
+jobs:
+  runtime:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+    - run: |-
+        csrutil status || true
+        spctl --status || true
+        mkdir -p /tmp/jit/src && cd /tmp/jit
+        cat > Cargo.toml <<'T'
+        [package]
+        name = "jit"
+        version = "0.0.0"
+        edition = "2021"
+        [dependencies]
+        wasmtime = { version = "=51.0.2", default-features = false, features = ["runtime", "cranelift", "wat", "std"] }
+        T
+        cat > src/main.rs <<'T'
+        use wasmtime::*;
+        fn main() {
+            let engine = Engine::default();
+            let module = Module::new(&engine, r#"(module (func (export "f") (param i32) (result i32) local.get 0 i32.const 1 i32.add))"#).unwrap();
+            let mut store = Store::new(&engine, ());
+            let instance = Instance::new(&mut store, &module, &[]).unwrap();
+            let f = instance.get_typed_func::<i32, i32>(&mut store, "f").unwrap();
+            println!("wasm says {}", f.call(&mut store, 41).unwrap());
+        }
+        T
+        cat > rwx.c <<'T'
+        #include <sys/mman.h>
+        #include <stdio.h>
+        int main(void) {
+          void *p = mmap(0, 16384, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANON, -1, 0);
+          printf("plain mprotect exec: %d\n", mprotect(p, 16384, PROT_READ|PROT_EXEC));
+          return 0;
+        }
+        T
+        cc rwx.c -o rwx
+        CARGO_HOME=$HOME/.cargo cargo build --release -q
+        plist() { printf '<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>com.apple.security.device.audio-input</key><true/>%s</dict></plist>' "$2" > "$1"; }
+        plist none.plist ''
+        plist jit.plist '<key>com.apple.security.cs.allow-jit</key><true/>'
+        plist mem.plist '<key>com.apple.security.cs.allow-unsigned-executable-memory</key><true/>'
+        echo "unsigned:"; ./rwx; ./target/release/jit
+        for kind in none jit mem; do
+          for program in rwx target/release/jit; do
+            cp $program run-$kind-$(basename $program)
+            codesign --force -s - --options runtime --entitlements $kind.plist run-$kind-$(basename $program)
+            echo "== $kind $(basename $program)"; ./run-$kind-$(basename $program) || echo "FAILED with $?"
+          done
+        done
+  package:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: How Gatekeeper Answers Here
+      run: |-
+        spctl --status || true
+        for app in "/Applications/Google Chrome.app" /Applications/Firefox.app; do
+          spctl --assess --type execute --verbose "$app" || echo "exit $?"
+          xcrun stapler validate "$app" || echo "exit $?"
+        done
+        cp /bin/ls /tmp/unsigned; codesign --force -s - /tmp/unsigned; spctl --assess --type execute --verbose /tmp/unsigned || echo "exit $?"
+    - uses: ./.github/actions/setup
+    - name: Package Small Programs With a Throwaway Certificate
+      run: |-
+        set -x
+        release=target/universal-apple-darwin/release; mkdir -p $release
+        echo 'int main(void){return 0;}' > /tmp/p.c
+        for name in kastalia kastalia-cli kastalia-serve kastalia-mcp; do cc -arch arm64 -arch x86_64 /tmp/p.c -o $release/$name; done
+        openssl version
+        openssl req -x509 -newkey rsa:2048 -nodes -keyout /tmp/k.pem -out /tmp/c.pem -days 2 -subj "/CN=Throwaway Kastalia" \
+          -addext "keyUsage=critical,digitalSignature" -addext "extendedKeyUsage=critical,codeSigning"
+        openssl pkcs12 -export -legacy -inkey /tmp/k.pem -in /tmp/c.pem -out /tmp/c.p12 -passout pass:secret || openssl pkcs12 -export -inkey /tmp/k.pem -in /tmp/c.pem -out /tmp/c.p12 -passout pass:secret
+        sudo security authorizationdb write com.apple.trust-settings.admin allow
+        sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain /tmp/c.pem
+        mkdir -p /tmp/stub /tmp/stub-spctl
+        cat > /tmp/stub/xcrun <<'S'
+        #!/bin/bash
+        echo "stub xcrun $*" >&2
+        [ "$1" = notarytool ] || exit 0
+        [ "$2" = submit ] || { echo "stub notary log"; exit 0; }
+        status=Accepted; case "$3" in *.dmg) status=${DMG_STATUS:-Accepted} ;; esac
+        echo "{\"id\":\"1\",\"status\":\"$status\",\"message\":\"stub\"}"
+        S
+        printf '#!/bin/bash\necho "stub spctl $*" >&2\n' > /tmp/stub-spctl/spctl
+        chmod +x /tmp/stub/xcrun /tmp/stub-spctl/spctl
+        package() { mise run package -- --target universal-apple-darwin --skip-build --formats app,dmg; }
+        echo "=== none"; package; ls -la target/package
+        export APPLE_CERTIFICATE="$(base64 -i /tmp/c.p12)" APPLE_CERTIFICATE_PASSWORD=secret APPLE_SIGNING_IDENTITY="Throwaway Kastalia"
+        echo "=== partial"; ! package
+        export APPLE_API_KEY=ABC APPLE_API_ISSUER=issuer APPLE_API_PRIVATE_KEY="$(echo pem | base64)" APPLE_ID=
+        P=$PATH
+        echo "=== signed"; PATH=/tmp/stub:/tmp/stub-spctl:$P package
+        ls -la target/package target/package/work
+        mkdir /tmp/out && tar -xzf target/package/kastalia-*.tar.gz -C /tmp/out && cd /tmp/out/*/ && ls
+        codesign --verify --deep --strict --verbose Kastalia.app; codesign -dvv kastalia-mcp; codesign -d --entitlements - Kastalia.app; codesign -dvv Kastalia.app; cd -
+        echo "=== refused"; ! DMG_STATUS=Invalid PATH=/tmp/stub:/tmp/stub-spctl:$P package
+        echo "=== not trusted by Gatekeeper"; ! PATH=/tmp/stub:$P package

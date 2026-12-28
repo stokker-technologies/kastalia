@@ -80,24 +80,6 @@ jobs:
         timestamp-rfc3161: http://timestamp.acs.microsoft.com
         timestamp-digest: SHA256
         exclude-azure-cli-credential: 'true'
-    # cargo-packager Signs and Notarizes the App and DMG When These Are Set; Empty Secrets Stay Unset.
-    - name: Load macOS Signing Credentials
-      if: runner.os == 'macOS'
-      env:
-        APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-        APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-        APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-        APPLE_ID: ${{ secrets.APPLE_ID }}
-        APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-        APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-      run: |-
-        for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
-          value="${!name}"
-          if [ -n "$value" ]; then
-            echo "::add-mask::$value"
-            echo "$name=$value" >> "$GITHUB_ENV"
-          fi
-        done
     # Builds the Python Package With the Command Line Inside.
     - name: Install uv
       uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -109,6 +91,13 @@ jobs:
       env:
         # linuxdeploy Unpacks Itself Instead of Mounting Through FUSE.
         APPIMAGE_EXTRACT_AND_RUN: '1'
+        # macOS Signs, Notarizes and Checks the App and the DMG When All of These Exist, and Stays Unsigned When None Does.
+        APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+        APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+        APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
     - name: Sign the Windows Installers
       if: steps.windows-signing.outputs.enabled == 'true'
       uses: Azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
