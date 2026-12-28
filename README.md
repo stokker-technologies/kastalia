@@ -242,7 +242,15 @@ Get the [latest release](https://github.com/stokker-technologies/kastalia/releas
 Apple and Microsoft don't know Kastalia yet, so the first start [needs your OK](docs/getting-started.md#install).
 There is no web or mobile version.
 
-Every file is attested: [verify a download](SECURITY.md#verifying-releases).
+From 0.1.13 on, [minisign](https://jedisct1.github.io/minisign/) checks that a download is ours, with `SHA256SUMS` and
+`SHA256SUMS.minisig` from the release beside it:
+
+```sh
+minisign -Vm SHA256SUMS -P RWRe8Q6mgoOQfRrmgCHjIKyCuz7rWG8PdnPiffl/XED88VzbGDWEo1f0 \
+  && sha256sum --check --ignore-missing SHA256SUMS
+```
+
+Every file is [attested](SECURITY.md#verifying-releases) too.
 
 ## Build
 

@@ -28,7 +28,7 @@ env:
   # The Product Name in Release Titles.
   PRODUCT: Kastalia
   # The Key Line of the Public Key That Checks SHA256SUMS.minisig. While It Is Empty, Releases Ship Unsigned.
-  SIGNING_PUBLIC_KEY: ''
+  SIGNING_PUBLIC_KEY: RWRe8Q6mgoOQfRrmgCHjIKyCuz7rWG8PdnPiffl/XED88VzbGDWEo1f0
 jobs:
   publish:
     name: Publish / GitHub Release
@@ -60,16 +60,6 @@ jobs:
         path: target
         run-id: ${{ inputs.run }}
         github-token: ${{ github.token }}
-    # A Declared Public Key Without Its Secret Stops the Release Here, Before Anything Is Tagged.
-    - id: sign
-      name: Sign the Checksums
-      run: mise run release:sign -- --tag "$TAG"
-      env:
-        STKR_SIGNING_KEY: ${{ secrets.STKR_SIGNING_KEY }}
-    - name: Attest Every Release Asset
-      uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-      with:
-        subject-checksums: target/package/SHA256SUMS
     # The Organization's App Tags and Publishes Releases, So No Personal Account Shows as Publisher.
     - name: Create the App Token
       id: app
@@ -80,6 +70,18 @@ jobs:
         permission-contents: write
         # GitHub Refuses a Tag Whose Workflow Files Differ From dev's Without This.
         permission-workflows: write
+    # A Declared Public Key Without Its Secret Stops the Release Here, Before Anything Is Tagged.
+    - id: sign
+      name: Sign the Checksums
+      run: mise run release:sign -- --tag "$TAG"
+      env:
+        STKR_SIGNING_KEY: ${{ secrets.STKR_SIGNING_KEY }}
+        # Only the App Sees Drafts, Where a Run That Stopped Left Its Signature.
+        GH_TOKEN: ${{ steps.app.outputs.token }}
+    - name: Attest Every Release Asset
+      uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      with:
+        subject-checksums: target/package/SHA256SUMS
     # Each Step From Here On Can Run Again.
     - name: Tag the Release and Fast-Forward main
       run: mise run release:tag -- --sha "$SHA"
