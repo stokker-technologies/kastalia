@@ -889,6 +889,49 @@ async fn only_the_owner_makes_admins_and_the_settings_have_the_last_word() {
     running.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_was_set_aside_goes_after_30_days_and_admins_see_what_takes_up_space() {
+    const DAY: i64 = 24 * 60 * 60 * 1000;
+    // Beside the Data Folder Lies What a Server That Was Moved to a New One Left Behind.
+    let volume = tempfile::tempdir().unwrap();
+    let data = volume.path().join("v2");
+    let folder = |path: std::path::PathBuf| {
+        std::fs::create_dir_all(path.join("sealed")).unwrap();
+        std::fs::write(path.join("sealed/file"), [0; 1000]).unwrap();
+        path
+    };
+    let (removed, old) = (data.join("deleted"), data.join("old"));
+    let now = kastalia_server::now();
+    let id = NodeId::generate();
+    let due = [folder(removed.join(format!("{id}-{}", now - 30 * DAY))), folder(old.join(format!("version-6-{}", now - 31 * DAY)))];
+    let kept = [
+        folder(removed.join(format!("{id}-{}", now - 29 * DAY))),
+        folder(old.join(format!("version-6-{}", now - 29 * DAY))),
+        folder(removed.join("Keep This")),
+        folder(old.join(format!("version-6-{}-keep", now - 31 * DAY))),
+        folder(volume.path().join("graphs").join(id.to_string())),
+        folder(volume.path().join("deleted").join(format!("{id}-{}", now - 31 * DAY))),
+    ];
+    let (running, setup) = start(&data).await;
+    eventually("what was kept for 30 days to go", || {
+        let gone = due.iter().all(|folder| !folder.exists());
+        async move { gone }
+    })
+    .await;
+    for folder in &kept {
+        assert!(folder.join("sealed/file").exists(), "{} stays", folder.display());
+    }
+
+    let (owner, _) = sign_up(&running.url, &setup, "Dana").await;
+    let ana = invited(&owner, "Ana").await;
+    owner.graph("Notes").await;
+    let storage = account::storage(&owner.server).await.unwrap().unwrap();
+    assert_eq!((storage.removed, storage.old, storage.backups), (2000, 2000, 0));
+    assert!(storage.graphs > 0 && storage.other > 0, "the graph's log and the account database: {storage:?}");
+    assert!(account::storage(&ana.server).await.is_err(), "only admins see it");
+    running.stop().await;
+}
+
 #[tokio::test]
 async fn a_server_that_keeps_graphs_encrypted_says_why_it_cannot_export() {
     use kastalia_protocol::graph::v1::{ExportPagesRequest, graph_service_client::GraphServiceClient};

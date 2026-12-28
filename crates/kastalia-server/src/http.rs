@@ -112,11 +112,18 @@ impl Server {
         };
         let (server, stopping) = (self.clone(), self.stopping().clone());
         tokio::spawn(async move {
+            // At the Start Too: an App Seldom Runs for as Long as the First Round Takes.
+            let sweeping = server.clone();
+            drop(tokio::task::spawn_blocking(move || sweeping.sweep()).await);
             while tokio::time::timeout(DROP_EXPIRED_EVERY, stopping.cancelled()).await.is_err() {
                 // First, So a Plan That Goes On Is Known Before Anything Is Deleted for Lack of One.
                 server.check_logins().await;
                 let server = server.clone();
-                drop(tokio::task::spawn_blocking(move || server.drop_expired()).await);
+                let clean = move || {
+                    server.drop_expired();
+                    server.sweep();
+                };
+                drop(tokio::task::spawn_blocking(clean).await);
             }
         });
         // Without No-Delay, Replies Larger Than One Segment Wait on Delayed Acks.
