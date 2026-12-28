@@ -139,8 +139,9 @@ mod tests {
     use super::system_user;
     use crate::app::tests::{act, open};
     use crate::settings_dialog::Page;
+    use gpui_kit::TestAppContext;
     use gpui_kit::component::WindowExt as _;
-    use gpui_kit::{AppContext as _, TestAppContext};
+    use gpui_kit::test::TestWindowExt as _;
     use kastalia_registry::{Auth, Remote, Server};
 
     const URL: &str = "https://notes.example";
