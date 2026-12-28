@@ -152,5 +152,5 @@ wrap the gRPC codes.
 
 `mise run package` also builds a wheel for the platform with the command line inside
 (`sdk/python/hatch_build.py`), so `kastalia` lands beside `python` and a CI job needs no app. Every release
-carries them. An install from the repository is Python code alone and looks for the command on the `PATH` and
-in the installed app.
+carries them, on macOS one per processor. An install from the repository is Python code alone and looks for
+the command on the `PATH` and in the installed app.
