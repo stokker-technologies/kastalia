@@ -239,6 +239,9 @@ Get the [latest release](https://github.com/stokker-technologies/kastalia/releas
 | **macOS** 11+, Apple Silicon and Intel | `.dmg` or `.tar.gz` |
 | **Linux** x86_64 and arm64 | `.AppImage`, `.deb`, `.rpm` or `.tar.gz` |
 
+Apple and Microsoft don't know Kastalia yet, so the first start [needs your OK](docs/getting-started.md#install).
+There is no web or mobile version.
+
 Every file is attested: [verify a download](SECURITY.md#verifying-releases).
 
 ## Build
