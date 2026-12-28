@@ -640,7 +640,7 @@ which cargo leaves out of the package. The application is not on crates.io, so `
 install it.
 
 `mise run release:crates -- --dry-run` packages the crates and builds them from their packages without uploading. CI
-runs it on release reviews and on every push to dev, before a release is tagged.
+runs it on every push to dev, so also before a release is tagged.
 
 crates.io accepts a trusted publisher only for a crate it already has. So the first upload takes an API token, in the
 secret `CARGO_REGISTRY_TOKEN`. Afterwards, add the trusted publisher to each crate (owner `stokker-technologies`,

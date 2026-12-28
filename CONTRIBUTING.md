@@ -79,20 +79,20 @@ By contributing you agree that your contribution is licensed under Apache-2.0.
 
 ## Releases
 
-Releases follow the same flow as dokime and harmos, and nobody tags by hand. Every green
-validation of `dev` runs **Release**, which opens or refreshes a `release/v<version>` pull request
-into `dev` with the version bump and `CHANGELOG.md`. The next version is git-cliff's patch bump
-while the project is in early development. Merging that pull request releases it: once `dev`
-validates the merge, Release tags it, fast-forwards `main` to the tag, and publishes the installers
-through `publish.yml`. A manual run of Publish rebuilds an existing tag.
+Nobody tags by hand. Every green validation of `dev` runs **Release**, which opens or refreshes a
+`release/v<version>` pull request into `dev` with the version bump and `CHANGELOG.md`, and nothing else. The
+next version is git-cliff's patch bump. Merging that pull request is the release: `dev`'s validation of the
+merge also builds, tests and packages every platform from that exact commit (`package.yml`), and only when all
+of it is green does Release tag the commit, fast-forward `main` to it and publish those packages (`publish.yml`).
 
-Release opens the review with a `RELEASE_TOKEN` secret (a fine-grained token with Contents and
-Pull requests write) so that CI validates it like any other pull request. Without that secret it falls back to the job
-token, which needs Actions allowed to create pull requests (Settings > Actions > General >
-Workflow permissions), and GitHub then holds the review's CI until a maintainer approves it. Publish stages the GitHub
-release as a draft and publishes it once its assets match what the run built, as dokime does.
-That step uses the organization's GitHub App (variable `STKR_BOT_CLIENT_ID`, secret
-`STKR_BOT_PRIVATE_KEY`, Contents write), so the app shows as the publisher.
+When that validation fails, nothing is tagged or published. Re-run its failed jobs, or merge a fix into `dev`:
+the next green push opens a pull request for the same version again.
+
+The organization's GitHub App (variable `STKR_BOT_CLIENT_ID`, secret `STKR_BOT_PRIVATE_KEY`) opens the
+release, screenshot and update pull requests, so CI validates them like any other. It also tags the release,
+moves `main` and publishes the GitHub release. The app needs Contents, Pull requests and Workflows write, and
+a place on the bypass list of the ruleset that protects `v*` tags. Publish stages the GitHub release as a
+draft and publishes it once its assets match what the run built, as dokime does.
 
 Each release also gets a **What's New** page: `assets/whats-new/pages/<version>.md`, written as a
 Kastalia outline with drawings, diagrams and small pictures or GIFs, which the app shows on the first

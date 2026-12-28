@@ -1,8 +1,8 @@
 name: Release
 run-name: ${{ github.event_name == 'workflow_dispatch' && 'Release / Dispatch' || 'Release / Decision' }}
-# Like dokime and harmos: each green dev validation refreshes the release review (a release/v<version>
-# pull request into dev); once that review is merged and dev validates the merge, this tags it,
-# fast-forwards main and publishes the installers. Nobody pushes a tag by hand.
+# Each green dev validation refreshes the release review (a release/v<version> pull request into dev).
+# dev's validation of its merge also builds, tests and packages that exact commit, and only when it is green
+# does this tag the commit, fast-forward main and publish those packages. Nobody pushes a tag by hand.
 'on':
   workflow_run:
     workflows:
@@ -14,6 +14,12 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && 'Release / Dispatch' |
   workflow_dispatch: {}
 permissions:
   contents: read
+# One at a Time; Each Run Decides From the Current State, So a Newer One May Replace a Waiting One.
+concurrency:
+  group: >-
+    release-${{ (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event == 'push' &&
+    github.event.workflow_run.conclusion == 'success')) && 'dev' || github.run_id }}
+  cancel-in-progress: false
 env:
   MISE_LOCKED: '1'
   CARGO_INCREMENTAL: '0'
@@ -34,6 +40,7 @@ jobs:
       mode: ${{ steps.mode.outputs.mode }}
       sha: ${{ steps.mode.outputs.sha }}
       version: ${{ steps.mode.outputs.version }}
+      run: ${{ steps.mode.outputs.run }}
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
@@ -58,61 +65,44 @@ jobs:
     if: needs.mode.outputs.mode == 'prepare'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    # Each Green dev Validation Refreshes the Standing Release Review; Only the Newest Refresh Matters.
-    concurrency:
-      group: release-prepare
-      cancel-in-progress: true
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         ref: ${{ needs.mode.outputs.sha }}
         fetch-depth: 0
-        # A Release Token Lets the Review's Own Validation Run; the Job Token Still Opens It.
-        token: ${{ secrets.RELEASE_TOKEN || github.token }}
     - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
       with:
         install: true
         install_args: python rust git-cliff
+    # The Organization's App Opens the Review, So Its Own Validation Runs.
+    - name: Create the App Token
+      id: app
+      uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+      with:
+        client-id: ${{ vars.STKR_BOT_CLIENT_ID }}
+        private-key: ${{ secrets.STKR_BOT_PRIVATE_KEY }}
+        permission-contents: write
+        permission-pull-requests: write
+        # A Refresh Moves the Review Past Whatever dev Changed Since, Workflows Included.
+        permission-workflows: write
     - run: mise run release:prepare
       env:
-        GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+        GH_TOKEN: ${{ steps.app.outputs.token }}
     permissions:
-      contents: write
-      pull-requests: write
-  tag:
-    name: Release / Tag
-    needs: [mode]
-    if: needs.mode.outputs.mode == 'tag'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    concurrency:
-      group: release-tag
-      cancel-in-progress: false
-    outputs:
-      tag: v${{ needs.mode.outputs.version }}
-    steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      with:
-        ref: ${{ needs.mode.outputs.sha }}
-        fetch-depth: 0
-        token: ${{ secrets.RELEASE_TOKEN || github.token }}
-    - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
-      with:
-        install: true
-        install_args: python
-    - run: mise run release:tag -- --sha ${{ needs.mode.outputs.sha }}
-    permissions:
-      contents: write
+      contents: read
   publish:
     name: Release / Publish
-    needs: [tag]
+    needs: [mode]
+    if: needs.mode.outputs.mode == 'release'
     uses: ./.github/workflows/publish.yml
     with:
-      tag: ${{ needs.tag.outputs.tag }}
+      sha: ${{ needs.mode.outputs.sha }}
+      tag: v${{ needs.mode.outputs.version }}
+      run: ${{ needs.mode.outputs.run }}
     secrets: inherit
     permissions:
-      contents: write
-      pull-requests: write
+      actions: read
+      contents: read
       packages: write
       id-token: write
       attestations: write
@@ -120,7 +110,7 @@ jobs:
   # Variable, Because the First Upload Fails Until PyPI Knows Them (docs/architecture.md).
   python:
     name: Release / Python Package
-    needs: [publish]
+    needs: [mode, publish]
     if: vars.PYPI_PUBLISH == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -128,21 +118,23 @@ jobs:
     steps:
     - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
-        pattern: installers-*
-        path: target/package
-        merge-multiple: true
+        name: release
+        path: target
+        run-id: ${{ needs.mode.outputs.run }}
+        github-token: ${{ github.token }}
     - run: mkdir -p target/wheels && mv target/package/*.whl target/wheels/
     - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
       with:
         packages-dir: target/wheels
     permissions:
+      actions: read
       contents: read
       id-token: write
   # crates.io Trusts This Workflow and Environment Too, but Only for Crates It Already Has: the First
   # Upload Uses the CARGO_REGISTRY_TOKEN Secret, Deleted Afterwards (docs/architecture.md).
   crates:
     name: Release / Rust Crates
-    needs: [tag, publish]
+    needs: [mode, publish]
     if: vars.CRATES_PUBLISH == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -152,7 +144,7 @@ jobs:
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
-        ref: ${{ needs.tag.outputs.tag }}
+        ref: ${{ needs.mode.outputs.sha }}
         persist-credentials: false
     - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
       with:
