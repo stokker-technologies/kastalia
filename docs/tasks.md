@@ -6,6 +6,8 @@ properties rather than markers in its text, so tasks sync, import, undo and quer
 property. `kastalia_domain::task` owns the model and the edits; this document is the contract for
 the GUI, the graph service, the SDKs, MCP and future plugins.
 
+![The Tasks view, with open tasks grouped by status and page](screenshots/tasks-light.png)
+
 ## Model
 
 | Property | Type | Values |

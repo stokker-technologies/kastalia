@@ -64,12 +64,13 @@ run = [
 ]
 
 [tasks.check]
-description = "Check Formatting, Lint, Generated Bindings, Unused Dependencies and Dependency Licenses"
+description = "Check Formatting, Lint, Generated Bindings, Screenshots, Unused Dependencies and Dependency Licenses"
 run = [
   { task = "format --check" },
   { task = "lint" },
   { task = "generate --check" },
   { task = "breaking" },
+  "python tools/scripts/showcase.py screenshots --check",
   "cargo-machete --skip-target-dir",
   "cargo deny --config tools/config/deny.toml check licenses bans sources",
 ]

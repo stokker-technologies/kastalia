@@ -27,8 +27,8 @@
 </p>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/project-dark.png">
-  <img src="docs/images/project-light.png" alt="A project page with properties, a D2 diagram, goals and decisions">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/project-dark.png">
+  <img src="docs/screenshots/project-light.png" alt="A project page with properties, a D2 diagram, goals and decisions">
 </picture>
 
 ## Outline
@@ -39,14 +39,14 @@ Blocks, journals, `[[links]]`, `#tags`, references and embeds you edit in place.
 <tr>
 <td width="50%">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/journals-dark.png">
-  <img src="docs/images/journals-light.png" alt="A journal day with a task, inline math, a live block reference and an embed">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/journals-dark.png">
+  <img src="docs/screenshots/journals-light.png" alt="A journal day with a task, inline math, a live block reference and an embed">
 </picture>
 </td>
 <td width="50%">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/graph-dark.png">
-  <img src="docs/images/graph-light.png" alt="The graph of pages and tags">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/graph-dark.png">
+  <img src="docs/screenshots/graph-light.png" alt="The graph of pages and tags">
 </picture>
 </td>
 </tr>
@@ -61,8 +61,8 @@ $ hat(f)(xi) = integral_(-oo)^(oo) f(t) e^(-2 pi i xi t) dif t $
 ```
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/math-dark.png">
-  <img src="docs/images/math-light.png" alt="A page of display formulas typeset with Typst">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/math-dark.png">
+  <img src="docs/screenshots/math-light.png" alt="A page of display formulas typeset with Typst">
 </picture>
 
 ## Diagrams
@@ -70,8 +70,8 @@ $ hat(f)(xi) = integral_(-oo)^(oo) f(t) e^(-2 pi i xi t) dif t $
 Type [D2](https://d2lang.com). The drawing follows.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/d2-dark.png">
-  <img src="docs/images/d2-light.png" alt="D2 source in a block with its diagram below">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/d2-dark.png">
+  <img src="docs/screenshots/d2-light.png" alt="D2 source in a block with its diagram below">
 </picture>
 
 ## Queries
@@ -79,8 +79,8 @@ Type [D2](https://d2lang.com). The drawing follows.
 Ask your notes. The answer stays live, and you edit right in it. [Query language →](docs/queries.md)
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/query-editing-dark.png">
-  <img src="docs/images/query-editing-light.png" alt="A three-line query with its table of open tasks below">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/query-editing-dark.png">
+  <img src="docs/screenshots/query-editing-light.png" alt="A three-line query with its table of open tasks below">
 </picture>
 
 ## Whiteboard
@@ -88,8 +88,8 @@ Ask your notes. The answer stays live, and you edit right in it. [Query language
 Sketch in any page, then expand it to an infinite canvas.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/whiteboard-dark.png">
-  <img src="docs/images/whiteboard-light.png" alt="A hand-drawn mountain sketch on the full-window whiteboard">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/whiteboard-dark.png">
+  <img src="docs/screenshots/whiteboard-light.png" alt="A hand-drawn mountain sketch on the full-window whiteboard">
 </picture>
 
 ## Annotate
@@ -97,8 +97,8 @@ Sketch in any page, then expand it to an infinite canvas.
 Draw on any image, or around it. The original file stays as it was.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/annotate-dark.png">
-  <img src="docs/images/annotate-light.png" alt="A contour map with an arrow, a circle and the label Swap this panel">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/annotate-dark.png">
+  <img src="docs/screenshots/annotate-light.png" alt="A contour map with an arrow, a circle and the label Swap this panel">
 </picture>
 
 ## Callouts and Columns
@@ -108,8 +108,8 @@ Draw on any image, or around it. The original file stays as it was.
 ```
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/callouts-dark.png">
-  <img src="docs/images/callouts-light.png" alt="Two callout panels above a two-column layout">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/callouts-dark.png">
+  <img src="docs/screenshots/callouts-light.png" alt="Two callout panels above a two-column layout">
 </picture>
 
 ## Read
@@ -117,8 +117,8 @@ Draw on any image, or around it. The original file stays as it was.
 PDF and EPUB beside your outline. Every highlight becomes a block.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/reader-dark.png">
-  <img src="docs/images/reader-light.png" alt="A PDF open beside the outline, with two highlights kept as blocks">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/reader-dark.png">
+  <img src="docs/screenshots/reader-light.png" alt="A PDF open beside the outline, with two highlights kept as blocks">
 </picture>
 
 ## Print
@@ -129,12 +129,12 @@ Pages in, typeset PDF out. Archival PDF/A-2b too, with [your own Typst template]
 <tr>
 <td width="50%">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/export-dark.png">
-  <img src="docs/images/export-light.png" alt="The Export Pages dialog with a project and its three subpages chosen">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/export-dark.png">
+  <img src="docs/screenshots/export-light.png" alt="The Export Pages dialog with a project and its three subpages chosen">
 </picture>
 </td>
 <td width="50%">
-<img src="docs/images/pdf-page.png" alt="The first page of the exported PDF">
+<img src="docs/screenshots/pdf-page-light.png" alt="The first page of the exported PDF">
 </td>
 </tr>
 </table>
@@ -149,8 +149,8 @@ claude mcp add --scope user --transport http kastalia http://127.0.0.1:47630/mcp
 ```
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/agents-dark.png">
-  <img src="docs/images/agents-light.png" alt="Claude Code's cursor in the journal, and its edits listed beside it with Undo Last">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/agents-dark.png">
+  <img src="docs/screenshots/agents-light.png" alt="Claude Code's cursor in the journal, and its edits listed beside it with Undo Last">
 </picture>
 
 **View > Panels > Agent Edits** pairs an agent and copies this command with its token.
@@ -192,8 +192,8 @@ docker logs kastalia  # prints your setup code
 ```
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/server-dark.png">
-  <img src="docs/images/server-light.png" alt="Settings for the server built into the app">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/server-dark.png">
+  <img src="docs/screenshots/server-light.png" alt="Settings for the server built into the app">
 </picture>
 
 [Run a server →](docs/server.md)

@@ -36,7 +36,7 @@ jobs:
       uses: ./.github/actions/setup
       with:
         build-cache: check
-        tools: rust go aqua:bufbuild/buf go:github.com/rhysd/actionlint/cmd/actionlint github:bnjbvr/cargo-machete aqua:EmbarkStudios/cargo-deny
+        tools: rust go python aqua:bufbuild/buf go:github.com/rhysd/actionlint/cmd/actionlint github:bnjbvr/cargo-machete aqua:EmbarkStudios/cargo-deny
     - name: Check Formatting, Lint and Generated Bindings
       run: mise run check
     - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

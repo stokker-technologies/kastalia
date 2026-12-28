@@ -15,7 +15,7 @@ limit 50
 ```
 ````
 
-![A table query](images/queries-light.png)
+![A three-line query with its table of open tasks below](screenshots/query-editing-light.png)
 
 ## Language
 
