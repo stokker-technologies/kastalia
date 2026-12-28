@@ -17,90 +17,22 @@ jobs:
     - uses: ./.github/actions/setup
       with:
         tools: rust python cargo:cargo-packager github:EmbarkStudios/cargo-about
-    - name: Package Small Programs With a Throwaway Certificate
+    - name: Open an Image That Shows a License
       run: |-
-        set -x
         export MISE_TASK_RUN_AUTO_INSTALL=false
         release=target/universal-apple-darwin/release; mkdir -p $release
         echo 'int main(void){return 0;}' > /tmp/p.c
         for name in kastalia kastalia-cli kastalia-serve kastalia-mcp; do cc -arch arm64 -arch x86_64 /tmp/p.c -o $release/$name; done
-        openssl version
-        openssl req -x509 -newkey rsa:2048 -nodes -keyout /tmp/k.pem -out /tmp/c.pem -days 2 -subj "/CN=Throwaway Kastalia" \
-          -addext "keyUsage=critical,digitalSignature" -addext "extendedKeyUsage=critical,codeSigning"
-        openssl pkcs12 -export -legacy -inkey /tmp/k.pem -in /tmp/c.pem -out /tmp/c.p12 -passout pass:secret || openssl pkcs12 -export -inkey /tmp/k.pem -in /tmp/c.pem -out /tmp/c.p12 -passout pass:secret
-        sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain /tmp/c.pem || echo "trust: $?"
-        mkdir -p /tmp/stub /tmp/stub-spctl
-        cat > /tmp/stub/xcrun <<'S'
-        #!/bin/bash
-        echo "stub xcrun $*" >&2
-        [ "$1" = notarytool ] || exit 0
-        [ "$2" = submit ] || { echo "stub notary log"; exit 0; }
-        status=Accepted; case "$3" in *.dmg) status=${DMG_STATUS:-Accepted} ;; esac
-        echo "{\"id\":\"1\",\"status\":\"$status\",\"message\":\"stub\"}"
-        S
-        printf '#!/bin/bash\necho "stub spctl $*" >&2\n' > /tmp/stub-spctl/spctl
-        chmod +x /tmp/stub/xcrun /tmp/stub-spctl/spctl
-        package() { tools/scripts/macos.sh target/package mise run package -- --target universal-apple-darwin --skip-build --formats app,dmg; }
-        export APPLE_CERTIFICATE="$(base64 -i /tmp/c.p12)" APPLE_CERTIFICATE_PASSWORD=secret APPLE_SIGNING_IDENTITY="Throwaway Kastalia"
-        export APPLE_API_KEY=ABC APPLE_API_ISSUER=issuer APPLE_API_PRIVATE_KEY="$(echo pem | base64)" APPLE_ID=
-        P=$PATH
-        echo "=== signed"; PATH=/tmp/stub:/tmp/stub-spctl:$P package
-        ls -la target/package target/package/work
-        mkdir /tmp/out && tar -xzf target/package/kastalia-*.tar.gz -C /tmp/out && cd /tmp/out/*/ && ls
-        codesign --verify --deep --strict --verbose Kastalia.app; codesign -dvv kastalia-mcp; codesign -d --entitlements - Kastalia.app; codesign -dvv Kastalia.app; cd -
-        echo "=== refused"; ! DMG_STATUS=Invalid PATH=/tmp/stub:/tmp/stub-spctl:$P package
-        echo "=== not trusted by Gatekeeper"; ! PATH=/tmp/stub:$P package
-  windows:
-    runs-on: windows-2025
-    timeout-minutes: 45
-    steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    - uses: ./.github/actions/setup
-      with:
-        tools: rust python cargo:cargo-packager github:EmbarkStudios/cargo-about
-    - name: Small Programs
-      shell: bash
-      run: |-
-        release=target/x86_64-pc-windows-msvc/release; mkdir -p $release
-        echo 'fn main(){}' > p.rs
-        for name in kastalia kastalia-cli kastalia-serve kastalia-mcp kastalia-update-helper; do rustc p.rs -o $release/$name.exe; done
-        rm -f p.rs $release/*.pdb
-    - name: Signed With a Stand-In for Azure
-      shell: pwsh
-      env:
-        MISE_TASK_RUN_AUTO_INSTALL: 'false'
-        AZURE_TENANT_ID: a
-        AZURE_CLIENT_ID: a
-        AZURE_CLIENT_SECRET: a
-        AZURE_SIGNING_ENDPOINT: a
-        AZURE_SIGNING_ACCOUNT: a
-        AZURE_SIGNING_PROFILE: a
-      run: |-
-        $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Throwaway Kastalia' -CertStoreLocation Cert:\LocalMachine\My
-        Export-Certificate -Cert $cert -FilePath c.cer | Out-Null
-        Import-Certificate -FilePath c.cer -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
-        Import-Certificate -FilePath c.cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher | Out-Null
-        Remove-Item c.cer
-        $module = "$env:LOCALAPPDATA/ArtifactSigning/modules/ArtifactSigning/0.1.24"
-        New-Item -ItemType Directory -Force $module | Out-Null
-        @'
-        function Invoke-ArtifactSigning {
-          param([string]$Files, [Parameter(ValueFromRemainingArguments)]$Rest)
-          $cert = Get-ChildItem Cert:\LocalMachine\My | Where-Object Subject -eq 'CN=Throwaway Kastalia'
-          foreach ($file in $Files -split ',') {
-            if ($env:REFUSE -and $file -like $env:REFUSE) { throw "stand-in refuses $file" }
-            Set-AuthenticodeSignature -LiteralPath $file -Certificate $cert -HashAlgorithm SHA256 -TimestampServer http://timestamp.digicert.com | Out-Null
-          }
-        }
-        '@ | Set-Content "$module/ArtifactSigning.psm1"
-        New-ModuleManifest -Path "$module/ArtifactSigning.psd1" -RootModule ArtifactSigning.psm1 -ModuleVersion 0.1.24 -FunctionsToExport Invoke-ArtifactSigning
-        tools/scripts/authenticode.ps1 (Get-ChildItem target/x86_64-pc-windows-msvc/release/*.exe).FullName
-        mise run package -- --target x86_64-pc-windows-msvc --skip-build --formats nsis,wix
-        if ($LASTEXITCODE) { exit $LASTEXITCODE }
-        tools/scripts/authenticode.ps1 (Get-ChildItem target/package/*.exe, target/package/*.msi).FullName
-        Get-Content target/package/work/signed.txt
-        Write-Host '=== uninstaller refused'
-        $env:REFUSE = '*.tmp'
-        mise run package -- --target x86_64-pc-windows-msvc --skip-build --formats nsis
-        if (-not $LASTEXITCODE) { throw 'an unsigned uninstaller passed' }
-        exit 0
+        mise run package -- --target universal-apple-darwin --skip-build --formats app,dmg
+        image=$(ls target/package/*.dmg)
+        hdiutil imageinfo "$image" | grep -i -A2 "license\|format:" || true
+        ps aux | grep -i "[h]diutil\|[d]iskimages" || true; hdiutil info || true
+        try() { local name=$1; shift; mkdir -p /tmp/m; echo "=== $name"; "$@" > /tmp/o 2>&1 && code=0 || code=$?; echo "exit $code"; head -3 /tmp/o; tail -4 /tmp/o; ls /tmp/m; hdiutil detach /tmp/m || true; }
+        a() { hdiutil attach -nobrowse -readonly -mountpoint /tmp/m "$image" <<< Y; }
+        b() { PAGER=cat hdiutil attach -nobrowse -readonly -mountpoint /tmp/m "$image" <<< Y; }
+        c() { (set +o pipefail; yes | PAGER=cat hdiutil attach -nobrowse -readonly -mountpoint /tmp/m "$image"); }
+        d() { PAGER=cat hdiutil attach -quiet -nobrowse -readonly -mountpoint /tmp/m "$image" <<< Y; }
+        e() { rm -f /tmp/x.dmg; hdiutil convert -quiet "$image" -format UDRO -o /tmp/x.dmg && hdiutil attach -nobrowse -readonly -mountpoint /tmp/m /tmp/x.dmg; }
+        f() { rm -f /tmp/y.cdr; hdiutil convert -quiet "$image" -format UDTO -o /tmp/y && hdiutil attach -quiet -nobrowse -readonly -mountpoint /tmp/m /tmp/y.cdr; }
+        g() { hdiutil attach -nobrowse -readonly -mountpoint /tmp/m "$image" < /dev/null; }
+        for t in a b c d e f g; do try $t $t; done
