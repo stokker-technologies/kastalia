@@ -11,12 +11,15 @@
 [package]
 name = "kastalia-plugin"
 description = "Rust guest SDK for Kastalia plugins."
+readme = "README.md"
+keywords = ["kastalia", "plugin", "wasm", "sdk"]
+categories = ["api-bindings", "wasm"]
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
+publish = true
 
 # === Package Targets === #
 
