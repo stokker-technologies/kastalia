@@ -58,6 +58,15 @@ jobs:
       run: mise run audit
     - name: Test Every Crate
       run: mise run test
+    # With the Build the Tests Left Behind. A Failure Here Fails Nothing: the Review Keeps the Pictures It Has.
+    - name: Retake the Release Review's Pictures
+      if: runner.os == 'Linux'
+      continue-on-error: true
+      timeout-minutes: 30
+      uses: ./.github/actions/screenshots
+      with:
+        client-id: ${{ vars.STKR_BOT_CLIENT_ID }}
+        private-key: ${{ secrets.STKR_BOT_PRIVATE_KEY }}
     - name: Build the Release Application
       run: mise run build -- --profile release
   bench:

@@ -29,7 +29,7 @@ Work on a Conventional Commit task branch from `dev`. `mise tasks` lists the ent
 | `mise run test` | Run unit, integration and headless GUI tests |
 | `mise run run` | Run the desktop application |
 | `mise run dev` | Run it on the showcase graph, or the graph last opened there, rebuilding and restarting when sources change (`--reset` reseeds) |
-| `mise run screenshots` | Photograph the showcase graph in light and dark into `docs/screenshots`, as each release does |
+| `mise run screenshots` | Photograph the showcase graph in light and dark into `docs/screenshots`, as the nightly does |
 | `mise run serve <graph>` | Serve a graph to the SDKs without the app |
 | `mise run sdk:python:test` | Test the Python SDK against `kastalia serve` |
 | `mise run docs:serve` | Preview the documentation site |
@@ -89,20 +89,21 @@ When that validation fails, nothing is tagged or published. Re-run its failed jo
 the next green push opens a pull request for the same version again.
 
 The organization's GitHub App (variable `STKR_BOT_CLIENT_ID`, secret `STKR_BOT_PRIVATE_KEY`) opens the
-release, screenshot and update pull requests, so CI validates them like any other. It also tags the release,
-moves `main` and publishes the GitHub release. The app needs Contents, Pull requests and Workflows write, and
-a place on the bypass list of the ruleset that protects `v*` tags. Publish stages the GitHub release as a
+release and update pull requests, so CI validates them like any other. It also tags the release, moves `main`
+and publishes the GitHub release. The app needs Contents, Pull requests and Workflows write, a place on the
+list of who may push `main`, and one on the bypass list of the ruleset that protects `v*` tags. Publish stages the GitHub release as a
 draft and publishes it once its assets match what the run built, as dokime does.
 
 Each release also gets a **What's New** page: `assets/whats-new/pages/<version>.md`, written as a
 Kastalia outline with drawings, diagrams and small pictures or GIFs, which the app shows on the first
-start after updating. Add it to the release pull request, or to `dev` before merging it; a release
-without one falls back to the latest page. [assets/whats-new/README.md](assets/whats-new/README.md)
-describes the format.
+start after updating. Add it to `dev` before merging the release pull request, which every refresh writes
+anew from `dev`; a release without one falls back to the latest page.
+[assets/whats-new/README.md](assets/whats-new/README.md) describes the format.
 
-Once a release is published, Publish photographs the showcase graph at its tag and opens a pull request
-that brings the new `docs/screenshots` to `dev`. If that fails, `dev` keeps the pictures it has. A scene is
-a few lines in `tools/scripts/showcase.py`; try one with `mise run screenshots --only <scene>`.
+The nightly photographs the showcase graph and commits the new `docs/screenshots` to the open release pull
+request, so the README in the tag shows that release. A manual run of **Screenshots** does it sooner. If it
+fails, the pull request keeps the pictures it has. A scene is a few lines in `tools/scripts/showcase.py`; try
+one with `mise run screenshots --only <scene>`.
 
 ## Reporting Issues
 
