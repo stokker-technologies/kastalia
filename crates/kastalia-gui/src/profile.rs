@@ -169,6 +169,8 @@ mod tests {
             };
             this.registry.add_remote("Team", remote).unwrap();
         });
+        // GPUI Tells Only an Active Window That a Field Lost Focus.
+        act(window, cx, |window, _| window.activate_window());
         let handle = outliner.downgrade();
         act(window, cx, |window, cx| crate::settings_dialog::open(window, cx, handle, Some(Page::Profile)));
         act(window, cx, |window, cx| {
