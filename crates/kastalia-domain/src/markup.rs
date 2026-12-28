@@ -1202,6 +1202,10 @@ pub fn habit_before(text: &str, caret: usize) -> Option<(Range<usize>, String)> 
     let mut cursor = line_start;
     while cursor < caret {
         if let Some((end, replacement)) = habit(text, cursor, true) {
+            // Its End Was There Already, as in `#[[T|]]`, so What Was Typed Does Not Finish It.
+            if end > caret {
+                return None;
+            }
             // A Tag Habit Ends Where the Space Typed After It Starts.
             let spaced = text[end..caret].chars().next().is_some_and(char::is_whitespace) && text[end..caret].chars().count() == 1;
             if end == caret || (spaced && text[cursor..].starts_with('#')) {
@@ -2543,5 +2547,12 @@ mod tests {
         assert_eq!(habit_before("a #quote", 8), None, "not while the name is being typed");
         assert_eq!(habit_before("a #rust ", 8), None, "a bare tag is written as typed");
         assert_eq!(habit_before("a #[[Two Words]]", 16), Some((2..16, r#"#tag("Two Words")"#.into())));
+    }
+
+    #[test]
+    fn typing_inside_a_habit_leaves_it_alone() {
+        assert_eq!(habit_before("a #[[T]]", 6), None, "the brackets close themselves as the title is typed");
+        assert_eq!(habit_before("**word**", 2), None, "the opening marks written last");
+        assert_eq!(habit_before("go [x](https://a.b)", 10), None);
     }
 }

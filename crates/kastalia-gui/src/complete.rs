@@ -280,12 +280,24 @@ impl Outliner {
     }
 
     /// Closes a `[[` just typed with `]]` after the caret, as Logseq does, unless one is there already.
+    /// Typing the `]]` oneself then moves past it instead of writing a second one.
     pub(crate) fn close_brackets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (value, cursor) = {
             let editor = self.editor.read(cx);
             (editor.value().to_string(), editor.cursor().min(editor.value().len()))
         };
         let typed_one = value.len() > self.typed_len;
+        if value.len() == self.typed_len + 1
+            && kastalia_domain::markup::fence(&value).is_none()
+            && let Some(written) = overtyped(&value, cursor)
+        {
+            self.editor.update(cx, |editor, cx| {
+                editor.set_selected_range(written, cx);
+                editor.replace("", window, cx);
+                editor.set_selected_range(cursor..cursor, cx);
+            });
+            return;
+        }
         let close = match detect(&value, cursor) {
             Some(trigger) if trigger.query.is_empty() && trigger.kind == Marker::Block => "))",
             Some(trigger) if trigger.query.is_empty() && matches!(trigger.kind, Marker::Link | Marker::BracketTag) => "]]",
@@ -518,6 +530,26 @@ pub fn detect(text: &str, cursor: usize) -> Option<Trigger> {
         kind: Marker::Tag,
         call: None,
     })
+}
+
+/// The bracket after the caret that the one just typed before it stands for: the caret was inside a link
+/// or block reference whose `]]` or `))` is there already. `None` when the typed bracket is text, such as
+/// the one that closes `[1]` inside a title.
+pub fn overtyped(value: &str, cursor: usize) -> Option<std::ops::Range<usize>> {
+    let (before, after) = (value.get(..cursor)?, value.get(cursor..)?);
+    let close = before.chars().next_back().filter(|typed| matches!(typed, ']' | ')'))?;
+    let open = if close == ']' { '[' } else { '(' };
+    let before = &before[..before.len() - 1];
+    let inside = |inner: &str| {
+        detect(inner, inner.len()).is_some_and(|trigger| {
+            let kind = matches!((close, trigger.kind), (']', Marker::Link | Marker::BracketTag) | (')', Marker::Block));
+            kind && trigger.query.matches(open).count() == trigger.query.matches(close).count()
+        })
+    };
+    // The First of the Two Has Both Still After the Caret, the Second One.
+    let first = after.starts_with(if close == ']' { "]]" } else { "))" }) && inside(before);
+    let second = after.starts_with(close) && before.strip_suffix(close).is_some_and(inside);
+    (first || second).then_some(cursor..cursor + 1)
 }
 
 /// The range of `value` to replace and the text that completes `trigger` with `title`, taking in a
@@ -789,6 +821,23 @@ mod tests {
         assert_eq!(call_text("note").0, "#note[");
         assert!(parameter_items("text", "fi").iter().any(|item| item.title() == "fill"));
         assert_eq!(parameter_items("tip", "").len(), 1);
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_typed_close_moves_past_the_one_already_there() {
+        let typed = |text: &str| {
+            let cursor = text.find('|').unwrap();
+            overtyped(&text.replacen('|', "", 1), cursor).map(|range| range.start - cursor)
+        };
+        assert_eq!(typed("see [[Beta]|]]"), Some(0));
+        assert_eq!(typed("see [[Beta]]|] later"), Some(0));
+        assert_eq!(typed("#[[Two Words]|]]"), Some(0));
+        assert_eq!(typed("as ((said)|))"), Some(0));
+        assert_eq!(typed("[[a[1]|]]"), None, "it closes the bracket in the title");
+        assert_eq!(typed("[[a[1]]|]]"), Some(0));
+        assert_eq!(typed("[[Beta]|"), None, "nothing is there to move past");
+        assert_eq!(typed("[[Beta]]]|]"), None, "the link is closed");
+        assert_eq!(typed("a[0]|]"), None);
     }
 
     #[::core::prelude::v1::test]
