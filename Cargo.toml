@@ -16,7 +16,7 @@ default-members = ["crates/kastalia-gui"]
 # === Workspace Package === #
 
 [workspace.package]
-version = "0.1.11"
+version = "0.1.12"
 edition = "2024"
 # The Toolchain Pinned in rust-toolchain.toml.
 rust-version = "1.101"
@@ -46,7 +46,7 @@ kastalia-pdf = { path = "crates/kastalia-pdf" }
 kastalia-plugin = { path = "sdk/plugin-rust" }
 kastalia-plugins = { path = "crates/kastalia-plugins" }
 # Published With the SDKs, Which Name It on crates.io by This Version; release.py Moves It.
-kastalia-protocol = { version = "=0.1.11", path = "crates/kastalia-protocol" }
+kastalia-protocol = { version = "=0.1.12", path = "crates/kastalia-protocol" }
 kastalia-registry = { path = "crates/kastalia-registry" }
 kastalia-runtime = { path = "crates/kastalia-runtime" }
 kastalia-server = { path = "crates/kastalia-server" }
