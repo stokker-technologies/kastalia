@@ -60,12 +60,14 @@ TOOLS = [("kastalia-cli", "kastalia-serve"), ("kastalia-cli", "kastalia-mcp")]
 CONSOLE = "kastalia-cli"
 CONSOLE_PATH = "bin/kastalia.exe"
 # The platform a Python package with the command line inside is for. Linux builds need the glibc of
-# Ubuntu 22.04, on which releases are built.
+# Ubuntu 22.04, on which releases are built. macOS gets one per processor, because PyPI takes files of
+# up to 100 MB and a package for both is larger.
 WHEEL_PLATFORMS = {
     "x86_64-unknown-linux-gnu": "manylinux_2_35_x86_64",
     "aarch64-unknown-linux-gnu": "manylinux_2_35_aarch64",
     "x86_64-pc-windows-msvc": "win_amd64",
-    "universal-apple-darwin": "macosx_11_0_universal2",
+    "aarch64-apple-darwin": "macosx_11_0_arm64",
+    "x86_64-apple-darwin": "macosx_11_0_x86_64",
 }
 # The Windows setup's sections that put `bin` on the person's PATH and take it off. The first runs
 # before the files are installed, so it brings its own copy, which NSIS stores only once.
@@ -290,7 +292,8 @@ def main() -> int:
     portable(release, binary, stem, system)
     # The Python Package Is the Product's Own, So a Branded Build Has None.
     if not args.organization and not args.formats:
-        wheel(release, args.target)
+        for triple in MAC_TARGETS if args.target == UNIVERSAL else [args.target]:
+            wheel(release.parent.parent / triple / "release", triple)
     for path in sorted(PACKAGE.glob(f"{binary}-*")):
         print(f"packaged {path}")
     return 0
