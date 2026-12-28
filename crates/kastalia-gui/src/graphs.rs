@@ -250,7 +250,7 @@ impl Outliner {
         )
         .empty(match (self.graphs.filter.read(cx).value().is_empty(), place.logged_out) {
             (false, _) => "No graph matches the filter.",
-            (true, true) => "Log in to see the graphs on this server.",
+            (true, true) => "Reconnect to see the graphs on this server.",
             (true, false) => "No graphs yet.",
         });
         let list = if only { list.fill_window(RESERVED) } else { list.visible(SHOWN) };
@@ -296,7 +296,7 @@ impl Outliner {
             .child(list)
     }
 
-    /// The button of a place: New Graph, or Log In where this device is logged out.
+    /// The button of a place: New Graph, or Reconnect where this device is logged out.
     fn place_action(&self, index: usize, place: &Place, cx: &mut Context<Self>) -> Button {
         let key = place.key.clone();
         let button = Button::new(("graph-place", index)).small().outline();
@@ -304,14 +304,10 @@ impl Outliner {
             None => {
                 button.label("New Graph…").on_click(cx.listener(|this, _, window, cx| this.open_add_graph(AddMode::Create, window, cx)))
             }
-            Some((url, account)) if place.logged_out => button.label("Log In").on_click(cx.listener(move |this, _, window, cx| {
+            Some((url, account)) if place.logged_out => button.label("Reconnect").on_click(cx.listener(move |this, _, window, cx| {
                 if !this.log_in_again(&url, &account, window, cx) {
                     this.open_add_server(window, cx);
                     this.use_server_preset(&url, window, cx);
-                    // The Honest Answer Would Be Yes, but That Account Is Gone.
-                    if this.is_unreadable(&url, &account) {
-                        this.sign_in.returning = Some(false);
-                    }
                 }
             })),
             Some((url, account)) => button.label("New Graph…").on_click(cx.listener(move |this, _, window, cx| {
@@ -453,7 +449,7 @@ impl Outliner {
             let logged_out = self.registry.server(&remote.url, &remote.account).is_some_and(|server| server.logged_out);
             let state = match current {
                 true => self.peers.describe(remote),
-                false => logged_out.then(|| "Logged out".to_owned()),
+                false => logged_out.then(|| "Disconnected".to_owned()),
             };
             parts.push(state.unwrap_or_else(|| "On this device".to_owned()));
         }
@@ -796,7 +792,7 @@ fn describe_remote(remote: &Remote) -> String {
         Auth::Token if !remote.account.is_empty() => format!("Syncs with {} as {}", remote.host(), remote.who()),
         Auth::Invite if !remote.name.is_empty() => format!("Joined from {}", remote.name),
         Auth::Invite => "Joined from another PC".to_owned(),
-        _ => format!("Not logged in to {}. Log in with File > Add Server…", remote.host()),
+        _ => format!("Not connected to {}. Connect with File > Add Server…", remote.host()),
     }
 }
 
