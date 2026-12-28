@@ -1,0 +1,48 @@
+name: Release macOS Check
+on:
+  push:
+    branches: [test/release-install]
+permissions:
+  contents: read
+env:
+  BASE: https://github.com/stokker-technologies/kastalia/releases/download
+jobs:
+  gatekeeper:
+    runs-on: macos-15
+    timeout-minutes: 7
+    steps:
+    - shell: bash {0}
+      run: |
+        shot() { screencapture -x -t jpg $1.jpg && sips -Z 1000 $1.jpg >/dev/null && echo "SHOT $1 $(base64 -i $1.jpg | tr -d '\n')"; }
+        lim() { perl -e 'alarm shift; exec @ARGV' "$@"; }
+        spctl --status
+        curl -sSLf $BASE/v0.1.12/kastalia-0.1.12-macos-universal.tar.gz | tar xz
+        A=$PWD/kastalia-0.1.12-macos-universal/Kastalia.app
+        quarantine() { xattr -w com.apple.quarantine "0083;$(printf %x $(date +%s));Safari;$(uuidgen)" "$1"; }
+        check() { codesign --verify --deep --strict -vv "$1"; echo "verify $?"; spctl -a -t exec -vv "$1"; echo "assess $?"; }
+        launch() { (lim 12 open "$1"; echo "open $?") & sleep 14; shot $2; pgrep -fl "$1"; pkill -f "$1"; killall CoreServicesUIAgent; sleep 2; }
+        echo "== Released"; R=/Applications/Released.app; ditto $A $R; quarantine $R; launch $R released
+        echo "== Ad hoc"; S=/Applications/Adhoc.app; ditto $A $S
+        printf '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>com.apple.security.device.audio-input</key><true/><key>com.apple.security.cs.allow-jit</key><true/><key>com.apple.security.cs.allow-unsigned-executable-memory</key><true/></dict></plist>' > e.plist
+        for f in $S/Contents/MacOS/kastalia-serve $S/Contents/MacOS/kastalia-mcp $S/Contents/MacOS/kastalia $S; do [ -e "$f" ] || { echo "none $f"; continue; }; lim 30 codesign --force -s - --entitlements e.plist --options runtime --timestamp "$f"; echo "sign $?"; done
+        ls -l $S/Contents/MacOS; check $S; codesign -dvv $S 2>&1 | grep -E "flags|Signature"
+        quarantine $S; launch $S adhoc
+        log show --last 2m --style compact --predicate 'process == "syspolicyd"' 2>/dev/null | grep -i "adhoc\|released" | cut -c1-240 | tail -12
+        echo "== Allowed"; xattr -dr com.apple.quarantine $S; launch $S allowed; tail -5 ~/.local/share/kastalia/kastalia.log ~/Library/Application\ Support/*astalia*/kastalia.log 2>/dev/null; exit 0
+  update:
+    runs-on: macos-15
+    timeout-minutes: 7
+    steps:
+    - shell: bash {0}
+      run: |
+        shot() { screencapture -x -t jpg $1.jpg && sips -Z 1000 $1.jpg >/dev/null && echo "SHOT $1 $(base64 -i $1.jpg | tr -d '\n')"; }
+        lim() { perl -e 'alarm shift; exec @ARGV' "$@"; }
+        curl -sSLf $BASE/v0.1.11/kastalia-0.1.11-macos-universal.tar.gz | tar xz
+        ditto kastalia-0.1.11-macos-universal/Kastalia.app /Applications/Kastalia.app
+        K=/Applications/Kastalia.app/Contents/MacOS/kastalia; mkdir notes; echo '- before the update [[Alpha]]' > notes/First.md
+        v() { defaults read /Applications/Kastalia.app/Contents/Info CFBundleShortVersionString; }
+        lim 30 $K import notes default --create; echo "import $?"; lim 15 open /Applications/Kastalia.app; echo "open $?"
+        for i in $(seq 1 18); do sleep 5; find /Applications -maxdepth 1 -name '.*update*' | grep -q . && echo "STAGED after $((i*5))s" && break; done; sleep 5; shot staged; ls -A /Applications | grep -i kast
+        pkill -TERM -x kastalia; sleep 6; echo "after stopping: $(v)"
+        lim 15 open /Applications/Kastalia.app; sleep 15; shot updated; echo "after the next start: $(v)"; pgrep -fl Kastalia.app
+        pkill -x kastalia; sleep 3; lim 30 $K export default out.md --format markdown; find out.md -type f -exec cat {} \;; exit 0
