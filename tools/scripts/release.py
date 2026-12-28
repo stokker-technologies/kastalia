@@ -100,7 +100,9 @@ def main() -> int:
         elif args.step == "sign" and args.rehearse:
             rehearse_signing()
         elif args.step == "sign":
-            signed = sign(Path(PACKAGE), args.tag, declared_key(), os.environ.get("STKR_SIGNING_KEY", "").strip())
+            public_key, secret = declared_key(), os.environ.get("STKR_SIGNING_KEY", "").strip()
+            uploaded = uploaded_signature(args.tag) if public_key else ""
+            signed = sign(Path(PACKAGE), args.tag, public_key, secret, uploaded)
             write_outputs({"signed": str(signed).lower()})
         elif args.step == "verify":
             verify(args.tag, declared_key())
@@ -315,8 +317,11 @@ def tag(sha: str) -> None:
     print(f"{name}: tagged at {sha[:7]}; main fast-forwarded", flush=True)
 
 
-def sign(package: Path, name: str, public_key: str, secret: str) -> bool:
-    """Sign the SHA256SUMS in `package` and check the result; False when no public key asks for it."""
+def sign(package: Path, name: str, public_key: str, secret: str, uploaded: str = "") -> bool:
+    """Sign the SHA256SUMS in `package` and check the result; False when no public key asks for it.
+
+    minisign writes a different signature each time, so one already uploaded stays while it still fits.
+    """
     if not public_key:
         print("no public key is declared, so this release ships unsigned", flush=True)
         return False
@@ -328,6 +333,15 @@ def sign(package: Path, name: str, public_key: str, secret: str) -> bool:
         with (package / file).open("rb") as content:
             if hashlib.file_digest(content, "sha256").hexdigest() != digest:
                 raise Refusal(f"Sign Release: {file} differs from its line in {SUMS}")
+    if uploaded:
+        (package / SIGNATURE).write_text(uploaded, encoding="utf-8")
+        try:
+            check_signature(package, public_key)
+        except Refusal:
+            print(f"{name}: the uploaded signature is of other files", flush=True)
+        else:
+            print(f"{name}: kept the uploaded signature", flush=True)
+            return True
     with tempfile.TemporaryDirectory() as folder:
         key = Path(folder, "release.key")
         key.touch(mode=0o600)
@@ -337,6 +351,17 @@ def sign(package: Path, name: str, public_key: str, secret: str) -> bool:
     check_signature(package, public_key)
     print(f"{name}: signed {SUMS}", flush=True)
     return True
+
+
+def uploaded_signature(name: str) -> str:
+    """The signature an earlier run uploaded to the release `name`, a draft included, or an empty string."""
+    repository = os.environ["GITHUB_REPOSITORY"]
+    for release in api(f"repos/{repository}/releases?per_page=100"):
+        for asset in release["assets"] if release["tag_name"] == name else []:
+            if asset["name"] == SIGNATURE:
+                return run(["gh", "api", "-H", "Accept: application/octet-stream",
+                            f"repos/{repository}/releases/assets/{asset['id']}"], capture=True)
+    return ""
 
 
 def rehearse_signing() -> None:
