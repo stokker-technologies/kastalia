@@ -240,6 +240,14 @@ pub fn is_outline(blocks: &[TextBlock]) -> bool {
     blocks.len() > 1 || blocks.iter().any(|block| !block.children.is_empty() || !block.properties.is_empty())
 }
 
+/// A `key:: value` property line.
+pub fn property(line: &str) -> Option<(&str, &str)> {
+    let (key, value) = line.split_once(":: ")?;
+    let key = key.trim();
+    let valid = !key.is_empty() && key.chars().all(|letter| letter.is_alphanumeric() || matches!(letter, '-' | '_' | '/' | '.'));
+    valid.then(|| (key, value.trim()))
+}
+
 /* === Private Functions === */
 
 fn text_block(graph: &Graph, id: NodeId) -> Option<TextBlock> {
@@ -399,14 +407,6 @@ fn strip_columns(line: &str, columns: usize) -> &str {
         width += if letter == '\t' { 4 } else { 1 };
     }
     ""
-}
-
-/// A `key:: value` property line.
-fn property(line: &str) -> Option<(&str, &str)> {
-    let (key, value) = line.split_once(":: ")?;
-    let key = key.trim();
-    let valid = !key.is_empty() && key.chars().all(|letter| letter.is_alphanumeric() || matches!(letter, '-' | '_' | '/' | '.'));
-    valid.then(|| (key, value.trim()))
 }
 
 /// Whether a fence is open after `line`, given whether one was open before it.

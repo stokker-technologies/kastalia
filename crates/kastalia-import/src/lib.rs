@@ -12,6 +12,7 @@
 /* === Modules === */
 
 pub mod error;
+mod links;
 pub mod logseq;
 pub mod markdown;
 pub mod markup;

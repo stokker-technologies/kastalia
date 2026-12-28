@@ -9,7 +9,7 @@
 
 // Converts Markdown inline markup, as Logseq writes it, to Kastalia markup: `**strong**` becomes
 // `*strong*`, `*emphasis*` becomes `_emphasis_`, `~~gone~~` `#strike[gone]`, `==marked==`
-// `#highlight[marked]`, `[label](url)` `#link("url")[label]`, `$$math$$` becomes `$math$`, a
+// `#highlight[marked]`, as does Logseq's `^^marked^^`, `[label](url)` `#link("url")[label]`, `$$math$$` becomes `$math$`, a
 // leading `## heading` becomes `== heading`, and characters that are markup in Kastalia but literal
 // in Markdown are escaped. Page links and tags pass through as written.
 
@@ -65,6 +65,30 @@ pub fn from_markdown(text: &str) -> String {
     out
 }
 
+/// The Kastalia markup for Markdown `text` that goes between the brackets of a call, such as
+/// `#highlight[…]`: a bracket that closes nothing is escaped, so it cannot end the call early.
+pub fn inside(text: &str) -> String {
+    let mut converted = String::with_capacity(text.len());
+    convert(text, &mut converted);
+    let mut out = String::with_capacity(converted.len());
+    let mut depth = 0usize;
+    let mut rest = converted.as_str();
+    while let Some(c) = rest.chars().next() {
+        let mut width = c.len_utf8();
+        match c {
+            '\\' => width += rest[1..].chars().next().map_or(0, char::len_utf8),
+            '`' => width = rest[1..].find('`').map_or(1, |end| end + 2),
+            '[' => depth += 1,
+            ']' if depth == 0 => out.push('\\'),
+            ']' => depth -= 1,
+            _ => {}
+        }
+        out.push_str(&rest[..width]);
+        rest = &rest[width..];
+    }
+    out
+}
+
 /* === Private Functions === */
 
 fn convert(text: &str, out: &mut String) {
@@ -112,9 +136,7 @@ fn step(rest: &str, previous: Option<char>, out: &mut String) -> usize {
             }
             None => match labelled(rest) {
                 Some((label, url, width)) => {
-                    let _ = write!(out, "#link({url:?})[");
-                    convert(label, out);
-                    out.push(']');
+                    let _ = write!(out, "#link({url:?})[{}]", inside(label));
                     width
                 }
                 None => {
@@ -137,12 +159,12 @@ fn step(rest: &str, previous: Option<char>, out: &mut String) -> usize {
             width
         }
         '*' | '_' => emphasis(rest, previous, out),
-        '~' | '=' if after.starts_with(c) => {
-            let marker = if c == '~' { "~~" } else { "==" };
+        '~' | '=' | '^' if after.starts_with(c) => {
+            let marker = &rest[..2];
             match closing(&rest[2..], marker) {
                 Some(end) => {
                     out.push_str(if c == '~' { "#strike[" } else { "#highlight[" });
-                    convert(&rest[2..2 + end], out);
+                    out.push_str(&inside(&rest[2..2 + end]));
                     out.push(']');
                     end + 4
                 }
@@ -319,7 +341,7 @@ fn labelled(text: &str) -> Option<(&str, &str, usize)> {
     let label_end = text.find(']')?;
     let label = &text[1..label_end];
     let after = text[label_end + 1..].strip_prefix('(')?;
-    let url_end = after.find(')')?;
+    let url_end = url_end(after)?;
     let url = after[..url_end].split(" \"").next()?.trim();
     let web = ["https://", "http://", "mailto:"].iter().any(|scheme| url.starts_with(scheme));
     (web && !label.is_empty() && !label.contains('[') && !url.contains(char::is_whitespace)).then_some((
@@ -327,6 +349,22 @@ fn labelled(text: &str) -> Option<(&str, &str, usize)> {
         url,
         label_end + 2 + url_end + 1,
     ))
+}
+
+/// Where the `)` that ends a link's address is, past any parentheses inside it, as in
+/// `https://en.wikipedia.org/wiki/Delphi_(city)`.
+fn url_end(text: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    for (at, c) in text.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' if depth == 0 => return Some(at),
+            ')' => depth -= 1,
+            '\n' => break,
+            _ => {}
+        }
+    }
+    text.find(')')
 }
 
 /// The width of a `[[link]]` at the start of `text`, counting nested links.
@@ -376,6 +414,8 @@ mod tests {
         converts("**bold** and *it* and _it_", "*bold* and _it_ and _it_");
         converts("__bold__ with **nested _emphasis_**", "*bold* with *nested _emphasis_*");
         converts("~~gone~~ and ==*marked*==", "#strike[gone] and #highlight[_marked_]");
+        converts("^^marked^^ and x^2", "#highlight[marked] and x^2");
+        converts("==a] [b==", "#highlight[a\\] \\[b]");
     }
 
     #[test]
@@ -413,6 +453,7 @@ mod tests {
             "see [the **docs**](https://a.b/c \"title\") or [x](notes.md)",
             "see #link(\"https://a.b/c\")[the *docs*] or \\[x](notes.md)",
         );
+        converts("[Delphi](https://a.b/Delphi_(city)) (Greece)", "#link(\"https://a.b/Delphi_(city)\")[Delphi] (Greece)");
         assert_eq!(kastalia_domain::markup::plain(&from_markdown("[site](https://a.b)")), "site");
     }
 
