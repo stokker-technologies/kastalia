@@ -217,7 +217,8 @@ impl Outliner {
             return;
         }
         let Some((range, replacement)) = markup::habit_before(&value, cursor) else { return };
-        let caret = range.start + replacement.len();
+        // The Space That Ends a Tag Stays Before the Caret.
+        let caret = range.start + replacement.len() + (cursor - range.end);
         self.editor.update(cx, |editor, cx| {
             editor.set_selected_range(range, cx);
             editor.replace(replacement, window, cx);

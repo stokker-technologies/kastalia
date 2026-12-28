@@ -34,7 +34,7 @@ use kastalia_transport::{Options, Peer, Serving, load_key};
 use crate::app::Outliner;
 use crate::connect::ServerSession;
 use crate::service::{embedded, runtime};
-use crate::sync_status::{self, Section, SyncReport};
+use crate::sync_status::{self, State, SyncReport};
 
 /* === Constants === */
 
@@ -443,41 +443,32 @@ impl Outliner {
         }
     }
 
-    /// The sharing state of the open graph for the top bar: one line, and per server link how long
-    /// ago it last synced and what it exchanged, for the tooltip.
+    /// The sharing state of the open graph for the top bar's pill, and per server link how long ago
+    /// it last synced and what it exchanged, for the tooltip.
     pub(crate) fn sync_report(&self) -> Option<SyncReport> {
         let quiet = |link: &Following| matches!(link.status, Status::Connecting | Status::Online { refusal: None, .. });
         if self.peers.shares_here() && self.peers.links.iter().all(quiet) {
             let others = self.peers.here.iter().filter(|presence| presence.online).count();
-            let line = match others {
-                0 => "Shared From This Device".into(),
-                1 => "Shared · 1 Other Here".into(),
-                others => format!("Shared · {others} Others Here"),
-            };
-            return Some(SyncReport { line, sections: Vec::new() });
+            return Some(SyncReport {
+                state: State::Shared(others),
+                sections: Vec::new(),
+            });
         }
         let now = SystemTime::now();
-        let links: Vec<_> = self
+        let state = self.peers.links.iter().map(|link| State::from(&link.status)).max()?;
+        let sections = self
             .peers
             .links
             .iter()
             .map(|link| {
                 let stats = link.replica.as_ref().map(|replica| replica.stats().borrow().clone()).unwrap_or_default();
-                let line = sync_status::line(&link.status, &stats, now);
                 let title = match crate::service::is_this_device(&link.remote.url) {
                     true => crate::connect::THIS_DEVICE.to_owned(),
                     false => format!("{} ({})", link.remote.host(), link.remote.who()),
                 };
-                let section = sync_status::section(Some(title.clone()), &link.status, &stats, link.role, now);
-                (title, line, section)
+                sync_status::section(Some(title), &link.status, &stats, link.role, now)
             })
             .collect();
-        let line = match links.as_slice() {
-            [] => return None,
-            [(_, line, _)] => line.clone(),
-            links => links.iter().map(|(title, line, _)| format!("{title}: {line}")).collect::<Vec<_>>().join(" / "),
-        };
-        let sections: Vec<Section> = links.into_iter().map(|(_, _, section)| section).collect();
-        Some(SyncReport { line, sections })
+        Some(SyncReport { state, sections })
     }
 }

@@ -17,10 +17,12 @@
 // outline and each fenced code block one block.
 //
 // A page is titled by its `title` property, else by its file name, where Logseq's `___` and `%2F`
-// stand for a namespace `/`. A file named as a day, `2026_12_18` or `2026-12-18`, is that journal
-// day. YAML front matter and leading `key:: value` lines are page properties; `tags` come
-// over as tags, and `alias` or `aliases` as the page's aliases. Images and files a block embeds, `![…](path)` or Obsidian's `![[name]]`, are
-// attached to the block when the file is in the folder.
+// stand for a namespace `/`. Notes in different folders that would share a title are titled by their
+// folder too, `Work/Index`, so they stay pages of their own. A file named as a day, `2026_12_18` or
+// `2026-12-18`, is that journal day. YAML front matter and leading `key:: value` lines are page properties; `tags` come
+// over as tags, and `alias` or `aliases` as the page's aliases. Links and the files blocks embed are read
+// in `links`. Obsidian's `> [!tip]` and Logseq's `#+BEGIN_TIP` blocks become callouts. Files that are not
+// notes and that no block names are counted as skipped, so nothing is left behind unsaid.
 //
 // An outline folder is the same layout written in Kastalia's own markup, such as the showcase graph
 // in `assets/showcase`: its block text is taken as written, with only tasks and embeds read as above.
@@ -32,18 +34,20 @@
 /* === Imports === */
 
 // Standard Library Imports
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 // Third Party Imports
 use kastalia_domain::alias::ALIAS;
 use kastalia_domain::edits::Entry;
+use kastalia_domain::markup::normalize;
 use kastalia_domain::metadata::{TAGS, tag_key};
 use kastalia_domain::outline::{self, TextBlock, kind_of};
 use kastalia_domain::{Property, PropertyKind};
 
 // Local Imports
 use crate::error::{Error, Result};
+use crate::links::{self, Files, percent_decode};
 use crate::outline::{Block, Outline, Page};
 use crate::{markup, task};
 
@@ -76,10 +80,15 @@ pub enum Dialect {
 
 /* === Structs === */
 
-/// The files of the folder being read, by lowercased file name, for embeds named without a path.
-struct Files {
-    root: PathBuf,
-    by_name: HashMap<String, PathBuf>,
+/// A note being read: its file, and what its page is called and holds.
+struct Note {
+    /// The path in the folder, with `/` between its parts.
+    relative: String,
+    path: PathBuf,
+    title: String,
+    journal: Option<u32>,
+    properties: Vec<Entry>,
+    body: String,
 }
 
 /// A page file's text split into its properties and body.
@@ -89,30 +98,6 @@ struct Split<'a> {
 }
 
 /* === Implementations === */
-
-impl Files {
-    /// The file a link from `from` names, when it is in the folder: a path relative to the linking
-    /// file or the folder, or a bare file name found anywhere in it.
-    fn resolve(&self, from: &Path, target: &str) -> Option<PathBuf> {
-        let target = percent_decode(target.trim().trim_start_matches('<').trim_end_matches('>'));
-        if target.contains("://") {
-            return None;
-        }
-        let relative = Path::new(&target);
-        let candidates = [from.parent().map(|dir| dir.join(relative)), Some(self.root.join(relative))];
-        for candidate in candidates.into_iter().flatten() {
-            // Resolved Before the Check, So `..` Never Reaches Outside the Folder.
-            if let Ok(candidate) = candidate.canonicalize()
-                && candidate.is_file()
-                && candidate.starts_with(&self.root)
-            {
-                return Some(candidate);
-            }
-        }
-        let name = relative.file_name()?.to_string_lossy().to_lowercase();
-        self.by_name.get(&name).cloned()
-    }
-}
 
 /* === Public Functions === */
 
@@ -133,25 +118,34 @@ pub fn read_as(path: &Path, dialect: Dialect) -> Result<Outline> {
     } else {
         return Err(Error::NotMarkdown(path.to_owned()));
     };
+    if notes.is_empty() {
+        return Err(Error::NotMarkdown(path.to_owned()));
+    }
     let mut everything = Vec::new();
     if path.is_dir() {
         walk(&root, &root, &mut everything);
     }
-    let files = Files {
-        by_name: everything.iter().filter_map(|file| Some((file.file_name()?.to_string_lossy().to_lowercase(), file.clone()))).collect(),
-        root: root.clone(),
-    };
-    if notes.is_empty() {
-        return Err(Error::NotMarkdown(path.to_owned()));
-    }
+    let mut files = Files::new(&root, &everything);
     let mut outline = Outline::default();
-    for note in notes {
-        let Ok(text) = std::fs::read_to_string(&note) else {
+    let mut read = Vec::with_capacity(notes.len());
+    for path in notes {
+        let Ok(text) = std::fs::read_to_string(&path) else {
             *outline.skipped.entry("files that are not UTF-8 text".into()).or_default() += 1;
             continue;
         };
-        let relative = note.strip_prefix(&root).unwrap_or(&note).to_string_lossy().replace('\\', "/");
-        outline.pages.push(page(&relative, &note, &text, &files, dialect, &mut outline.skipped));
+        let relative = path.strip_prefix(&root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+        read.push(note(relative, path, &text));
+    }
+    if dialect == Dialect::Markdown {
+        tell_apart(&mut read);
+    }
+    // Every Title Is Known Before a Link Is Read, So a Link Finds a Note Whatever File Comes First.
+    for note in &read {
+        files.title(&note.relative, &note.title);
+    }
+    outline.pages = read.into_iter().map(|note| page(note, &files, dialect, &mut outline.skipped)).collect();
+    if dialect == Dialect::Markdown {
+        left_behind(&everything, &outline.pages, &mut outline.skipped);
     }
     outline.pages.sort_by(|left, right| (left.journal, &left.title).cmp(&(right.journal, &right.title)));
     Ok(outline)
@@ -181,11 +175,12 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 fn is_markdown(path: &Path) -> bool {
-    path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("markdown"))
+    path.extension().is_some_and(|extension| links::is_markdown(&extension.to_string_lossy()))
 }
 
-fn page(relative: &str, path: &Path, text: &str, files: &Files, dialect: Dialect, skipped: &mut BTreeMap<String, usize>) -> Page {
-    let text = text.replace("\r\n", "\n");
+/// Reads what the page of the note at `path` is called and holds; its links wait for every title.
+fn note(relative: String, path: PathBuf, text: &str) -> Note {
+    let text = text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
     let split = split(&text);
     let stem = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
     let journal = journal_day(&stem);
@@ -198,21 +193,67 @@ fn page(relative: &str, path: &Path, text: &str, files: &Files, dialect: Dialect
             _ => properties.extend(entries(&key, &value)),
         }
     }
+    Note {
+        body: split.body.to_owned(),
+        relative,
+        path,
+        title,
+        journal,
+        properties,
+    }
+}
+
+/// Titles notes in different folders that share a title by their folder as well, such as `Work/Index`
+/// and `Home/Index`, which would otherwise become one page. One at the root keeps its title.
+fn tell_apart(notes: &mut [Note]) {
+    let mut count: HashMap<String, usize> = HashMap::new();
+    for note in notes.iter().filter(|note| note.journal.is_none()) {
+        *count.entry(normalize(&note.title)).or_default() += 1;
+    }
+    for note in notes.iter_mut().filter(|note| note.journal.is_none()) {
+        if count.get(&normalize(&note.title)).is_some_and(|count| *count > 1)
+            && let Some((folder, _)) = note.relative.rsplit_once('/')
+        {
+            note.title = format!("{folder}/{}", note.title);
+        }
+    }
+}
+
+/// Counts the files of the folder that are not notes and that no block names, by their extension.
+fn left_behind(everything: &[PathBuf], pages: &[Page], skipped: &mut BTreeMap<String, usize>) {
+    fn note<'a>(blocks: &'a [Block], out: &mut HashSet<&'a Path>) {
+        for block in blocks {
+            out.extend(block.files.iter().map(PathBuf::as_path));
+            note(&block.children, out);
+        }
+    }
+    let mut named = HashSet::new();
+    pages.iter().for_each(|page| note(&page.blocks, &mut named));
+    for file in everything.iter().filter(|file| !is_markdown(file) && !named.contains(file.as_path())) {
+        let kind = match file.extension() {
+            Some(extension) => format!(".{} files no note names", extension.to_string_lossy().to_lowercase()),
+            None => "files without an extension".to_owned(),
+        };
+        *skipped.entry(kind).or_default() += 1;
+    }
+}
+
+fn page(note: Note, files: &Files, dialect: Dialect, skipped: &mut BTreeMap<String, usize>) -> Page {
     let read = match dialect {
         Dialect::Markdown => outline::parse,
         Dialect::Kastalia => outline::parse_markup,
     };
-    let texts = if is_outline(split.body) { read(split.body) } else { document(split.body, read) };
+    let texts = if is_outline(&note.body) { read(&note.body) } else { document(&note.body, read) };
     let blocks = texts
         .iter()
         .enumerate()
-        .map(|(index, block)| convert(block, &format!("{relative}#{index}"), path, files, dialect, skipped))
+        .map(|(index, block)| convert(block, &format!("{}#{index}", note.relative), &note.path, files, dialect, skipped))
         .collect();
     Page {
-        source: relative.to_owned(),
-        title,
-        journal,
-        properties,
+        source: note.relative,
+        title: note.title,
+        journal: note.journal,
+        properties: note.properties,
         blocks,
     }
 }
@@ -220,11 +261,8 @@ fn page(relative: &str, path: &Path, text: &str, files: &Files, dialect: Dialect
 /// Front matter or leading `key:: value` lines, and the text after them.
 fn split(text: &str) -> Split<'_> {
     let mut properties = Vec::new();
-    if let Some(rest) = text.strip_prefix("---\n")
-        && let Some(end) = rest.find("\n---")
-    {
-        let body = rest[end + 4..].trim_start_matches('\n');
-        front_matter(&rest[..end], &mut properties);
+    if let Some((yaml, body)) = text.strip_prefix("---\n").and_then(fenced_yaml) {
+        front_matter(yaml, &mut properties);
         return Split { properties, body };
     }
     let mut body = text;
@@ -240,18 +278,51 @@ fn split(text: &str) -> Split<'_> {
     Split { properties, body }
 }
 
-/// Simple YAML front matter: `key: value`, `key: [a, b]` and `key:` followed by `- item` lines.
+/// The front matter up to a `---` line of its own and the text after it. A note that merely opens with a
+/// rule has other text there, which is the note's own.
+fn fenced_yaml(text: &str) -> Option<(&str, &str)> {
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let end = at + line.len();
+        let line = line.trim_end();
+        if line == "---" {
+            return Some((&text[..at], text[end..].trim_start_matches('\n')));
+        }
+        let is_yaml = line.is_empty()
+            || line.starts_with([' ', '\t', '#'])
+            || line == "-"
+            || line.starts_with("- ")
+            || line.ends_with(':')
+            || line.contains(": ");
+        if !is_yaml {
+            return None;
+        }
+        at = end;
+    }
+    None
+}
+
+/// Simple YAML front matter: `key: value`, `key: [a, b]`, `key:` followed by `- item` lines, and `key:`
+/// followed by indented lines, such as a long text or a nested map, kept as they are written.
 fn front_matter(yaml: &str, out: &mut Vec<(String, String)>) {
-    let mut list: Option<(String, Vec<String>)> = None;
+    // The Key Whose Value Follows on Lines of Their Own, Those Lines, and What Joins Them.
+    let mut list: Option<(String, Vec<String>, &str)> = None;
     for line in yaml.lines() {
         if let Some(item) = line.trim_start().strip_prefix("- ")
-            && let Some((_, items)) = list.as_mut()
+            && let Some((_, items, _)) = list.as_mut()
         {
             items.push(unquote(item));
             continue;
         }
-        if let Some((key, items)) = list.take() {
-            out.push((key, items.join(", ")));
+        if line.starts_with(char::is_whitespace)
+            && !line.trim().is_empty()
+            && let Some((_, items, _)) = list.as_mut()
+        {
+            items.push(line.trim().to_owned());
+            continue;
+        }
+        if let Some((key, items, joint)) = list.take() {
+            out.push((key, items.join(joint)));
         }
         let Some((key, value)) = line.split_once(':') else { continue };
         let key = key.trim().to_lowercase();
@@ -260,15 +331,17 @@ fn front_matter(yaml: &str, out: &mut Vec<(String, String)>) {
             continue;
         }
         if value.is_empty() {
-            list = Some((key, Vec::new()));
+            list = Some((key, Vec::new(), ", "));
+        } else if matches!(value, "|" | ">" | "|-" | ">-" | "|+" | ">+") {
+            list = Some((key, Vec::new(), " "));
         } else if let Some(inner) = value.strip_prefix('[').and_then(|inner| inner.strip_suffix(']')) {
             out.push((key, inner.split(',').map(unquote).filter(|item| !item.is_empty()).collect::<Vec<_>>().join(", ")));
         } else {
             out.push((key, unquote(value)));
         }
     }
-    if let Some((key, items)) = list {
-        out.push((key, items.join(", ")));
+    if let Some((key, items, joint)) = list {
+        out.push((key, items.join(joint)));
     }
 }
 
@@ -392,8 +465,14 @@ fn document(body: &str, read: fn(&str) -> Vec<TextBlock>) -> Vec<TextBlock> {
         }
         if let Some((level, heading)) = heading(trimmed) {
             close_to(level, &mut open, &mut roots);
-            open.push((level, TextBlock::new(format!("{} {heading}", "#".repeat(level)))));
+            let mut block = TextBlock::new(format!("{} {heading}", "#".repeat(level)));
             index += 1;
+            // Logseq Writes a Heading's Properties on the Lines Right Below It.
+            while let Some((key, value)) = lines.get(index).and_then(|line| outline::property(line.trim())) {
+                block.properties.push((key.to_owned(), value.to_owned()));
+                index += 1;
+            }
+            open.push((level, block));
             continue;
         }
         if list_item(line) {
@@ -472,7 +551,7 @@ fn checkbox(line: &str) -> String {
 fn convert(block: &TextBlock, source: &str, path: &Path, files: &Files, dialect: Dialect, skipped: &mut BTreeMap<String, usize>) -> Block {
     let source =
         block.properties.iter().find(|(key, _)| key == "id").map_or_else(|| source.to_owned(), |(_, id)| format!("id/{}", id.trim()));
-    let (text, embedded) = embeds(&block.content, path, files, skipped);
+    let (text, embedded) = links::read(&block.content, path, files, dialect == Dialect::Markdown, skipped);
     // A Numbered Item's Task Marker Follows Its `+`, Which Kastalia's Own Markup Keeps in the Text.
     let (item, text) = match text.strip_prefix("+ ") {
         Some(rest) if dialect == Dialect::Kastalia => ("+ ", rest),
@@ -488,7 +567,7 @@ fn convert(block: &TextBlock, source: &str, path: &Path, files: &Files, dialect:
     let mut content = if dialect == Dialect::Kastalia || markup_fenced(&parsed.text) {
         format!("{item}{}", parsed.text)
     } else {
-        markup::from_markdown(&obsidian_links(&parsed.text))
+        callout(&parsed.text).unwrap_or_else(|| markup::from_markdown(&parsed.text))
     };
     // Logseq Writes a Heading or Numbered Item as a Property; Kastalia as Typst Block Markup.
     let property = |name: &str| block.properties.iter().find(|(key, _)| key == name).map(|(_, value)| value.trim());
@@ -519,70 +598,61 @@ fn markup_fenced(text: &str) -> bool {
     kastalia_domain::markup::fence(text).is_some()
 }
 
-/// Obsidian's `[[Page|label]]` and `[[Page#Heading]]` as plain `[[Page]]` links; Kastalia links name
-/// a page only.
-fn obsidian_links(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(start) = rest.find("[[") {
-        out.push_str(&rest[..start]);
-        let after = &rest[start + 2..];
-        let Some(end) = after.find("]]") else {
-            out.push_str(&rest[start..]);
-            return out;
-        };
-        let inner = &after[..end];
-        let page = inner.split(['|', '#', '^']).next().unwrap_or(inner).trim();
-        let page = if page.is_empty() { inner } else { page };
-        out.push_str("[[");
-        out.push_str(page);
-        out.push_str("]]");
-        rest = &after[end + 2..];
-    }
-    out.push_str(rest);
-    out
-}
-
-/// `text` without the images and files it embeds that are in the folder, and those files. Embeds of
-/// pages and of files not found stay as written.
-fn embeds(text: &str, path: &Path, files: &Files, skipped: &mut BTreeMap<String, usize>) -> (String, Vec<PathBuf>) {
-    let mut out = String::with_capacity(text.len());
-    let mut found = Vec::new();
-    let mut rest = text;
-    while let Some(start) = rest.find("![") {
-        out.push_str(&rest[..start]);
-        let after = &rest[start..];
-        let target = if let Some(inner) = after.strip_prefix("![[") {
-            inner.find("]]").map(|end| (inner[..end].split('|').next().unwrap_or_default().to_owned(), end + 5))
-        } else {
-            after.find("](").and_then(|middle| {
-                let link = &after[middle + 2..];
-                link.find(')').map(|end| (link[..end].split(" \"").next().unwrap_or_default().to_owned(), middle + 2 + end + 1))
-            })
-        };
-        let Some((target, width)) = target else {
-            out.push_str("![");
-            rest = &after[2..];
-            continue;
-        };
-        let is_file = Path::new(&target).extension().is_some_and(|extension| !extension.eq_ignore_ascii_case("md"));
-        match files.resolve(path, &target).filter(|_| is_file) {
-            Some(file) => {
-                if !found.contains(&file) {
-                    found.push(file);
-                }
-            }
-            None => {
-                if is_file && !target.contains("://") {
-                    *skipped.entry("embedded files not in the folder".into()).or_default() += 1;
-                }
-                out.push_str(&after[..width]);
-            }
+/// Obsidian's `> [!tip] Title` quote or Logseq's `#+BEGIN_TIP` block as Kastalia writes it: a callout, a
+/// quote or a fence. `None` for any other text, and for a callout that holds a code block, which one
+/// block of Kastalia cannot.
+fn callout(text: &str) -> Option<String> {
+    let mut lines = text.trim().lines();
+    let first = lines.next()?.trim();
+    let mut body: Vec<&str> = lines.collect();
+    let (name, title) = if let Some(rest) = first.strip_prefix('>').and_then(|rest| rest.trim_start().strip_prefix("[!")) {
+        let (name, title) = rest.split_once(']')?;
+        for line in &mut body {
+            let inner = line.trim_start().strip_prefix('>')?;
+            *line = inner.strip_prefix(' ').unwrap_or(inner);
         }
-        rest = &after[width..];
+        (name.split('|').next()?.trim().to_lowercase(), title.trim_start_matches(['+', '-']).trim())
+    } else {
+        let start = "#+begin_";
+        let name = first.get(..start.len()).filter(|head| head.eq_ignore_ascii_case(start)).map(|_| &first[start.len()..])?;
+        let end = body.pop()?.trim().to_lowercase();
+        let (name, rest) = name.split_once(char::is_whitespace).unwrap_or((name, ""));
+        let name = name.to_lowercase();
+        if end != format!("#+end_{name}") {
+            return None;
+        }
+        if matches!(name.as_str(), "src" | "example") {
+            return Some(format!("```{}\n{}\n```", rest.split_whitespace().next().unwrap_or_default(), body.join("\n")));
+        }
+        (name, "")
+    };
+    let body = body.join("\n");
+    if body.contains("```") {
+        return None;
     }
-    out.push_str(rest);
-    (out, found)
+    let function = match name.as_str() {
+        "note" => "note",
+        "info" | "abstract" | "summary" | "tldr" | "todo" => "info",
+        "tip" | "hint" | "important" => "tip",
+        "success" | "check" | "done" => "success",
+        "question" | "help" | "faq" => "question",
+        "warning" | "caution" | "attention" => "warning",
+        "failure" | "fail" | "missing" | "danger" | "error" | "bug" => "danger",
+        "example" => "example",
+        "quote" | "cite" if title.is_empty() => "quote",
+        // Obsidian Draws a Type It Does Not Know as a Note; Logseq's Other Blocks Stay as Written.
+        _ if first.starts_with('>') => "note",
+        _ => return None,
+    };
+    // A Callout of a Title Alone Says It in the Panel's Body.
+    let (title, body) = if body.trim().is_empty() { ("", title) } else { (title, body.as_str()) };
+    let title = if title.is_empty() {
+        String::new()
+    } else {
+        format!("(title: {:?})", kastalia_domain::markup::plain(&markup::from_markdown(title)))
+    };
+    let call = format!("#{function}{title}[{}]", markup::inside(body.trim()));
+    kastalia_domain::markup::call(&call, 0).filter(|read| read.end == call.len()).is_some().then_some(call)
 }
 
 /// The `YYYYMMDD` day a file stem such as `2026_12_18` or `2026-12-18` names.
@@ -599,23 +669,6 @@ fn journal_day(stem: &str) -> Option<u32> {
 /// A page title from a file stem, decoding Logseq's namespace separators.
 fn file_title(stem: &str) -> String {
     percent_decode(&stem.replace("___", "/")).trim().to_owned()
-}
-
-fn percent_decode(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'%' && index + 2 < bytes.len() && bytes[index + 1].is_ascii_hexdigit() && bytes[index + 2].is_ascii_hexdigit() {
-            let digit = |byte: u8| (byte as char).to_digit(16).unwrap_or_default() as u8;
-            out.push(digit(bytes[index + 1]) * 16 + digit(bytes[index + 2]));
-            index += 3;
-            continue;
-        }
-        out.push(bytes[index]);
-        index += 1;
-    }
-    String::from_utf8(out).unwrap_or_else(|_| text.to_owned())
 }
 
 /* === Tests === */
@@ -685,7 +738,7 @@ mod tests {
         assert_eq!(
             shape,
             [
-                ("= Plan".to_owned(), vec!["We go to [[Rome]].".to_owned(), "== Packing".to_owned()]),
+                ("= Plan".to_owned(), vec!["We go to the city ([[Rome]]).".to_owned(), "== Packing".to_owned()]),
                 ("= Later".to_owned(), vec![String::new()]),
             ]
         );
@@ -694,6 +747,71 @@ mod tests {
             packing.children.iter().map(|block| (block.content.as_str(), block.properties.len(), block.children.len())).collect();
         assert_eq!(packing, [("passport", 1, 0), ("tickets", 1, 1), ("```sh\necho hi\n```", 0, 0)]);
         assert_eq!(page.blocks[1].children[0].files, [dir.path().canonicalize().unwrap().join("Attachments/photo.jpg")]);
+    }
+
+    #[test]
+    fn notes_that_share_a_name_stay_apart_and_links_find_them() {
+        let dir = folder(&[
+            ("Home/Index.md", "home\n\n[[Work/Index]] and [[Index|this]]\n"),
+            ("Work/Index.md", "work\n"),
+            ("Start.md", "- [[Home/Index]]\n"),
+        ]);
+        let outline = read(dir.path()).unwrap();
+        let titles: Vec<_> = outline.pages.iter().map(|page| page.title.as_str()).collect();
+        assert_eq!(titles, ["Home/Index", "Start", "Work/Index"]);
+        assert_eq!(outline.pages[0].blocks[1].content, "[[Work/Index]] and this ([[Home/Index]])");
+        assert_eq!(outline.pages[1].blocks[0].content, "[[Home/Index]]");
+    }
+
+    #[test]
+    fn linked_files_come_along_and_others_are_counted() {
+        let dir = folder(&[
+            ("Note.md", "Read [the paper](files/paper.pdf) and [[scan.pdf]].\n\n`![x](files/code.png)`\n"),
+            ("files/paper.pdf", "pdf"),
+            ("files/scan.pdf", "pdf"),
+            ("files/code.png", "png"),
+            ("old.org", "* Old"),
+        ]);
+        let outline = read(dir.path()).unwrap();
+        let blocks = &outline.pages[0].blocks;
+        assert_eq!(blocks[0].content, "Read the paper and scan.pdf.");
+        assert_eq!(blocks[0].files.len(), 2);
+        assert_eq!((blocks[1].content.as_str(), blocks[1].files.len()), ("`![x](files/code.png)`", 0));
+        let skipped: Vec<_> = outline.skipped.iter().map(|(kind, count)| (kind.as_str(), *count)).collect();
+        assert_eq!(skipped, [(".org files no note names", 1), (".png files no note names", 1)]);
+    }
+
+    #[test]
+    fn front_matter_is_read_whole_and_a_rule_is_not_front_matter() {
+        let (yaml, body) = ("description: >\n  Two\n  lines\nauthor:\n  name: Ada\n", "\ntext\n");
+        let text = format!("---\n{yaml}---\n{body}");
+        let read = split(&text);
+        assert_eq!(read.body, "text\n");
+        assert_eq!(read.properties, [("description".into(), "Two lines".into()), ("author".into(), "name: Ada".into())]);
+        for text in ["---\nA thought.\n---\nAnother.\n", "---\nkey: value\n"] {
+            assert_eq!(split(text).body, text);
+        }
+        assert_eq!(split("---\n---\nText\n---\nmore").body, "Text\n---\nmore");
+    }
+
+    #[test]
+    fn callouts_and_org_blocks_become_kastalias() {
+        let reads = |text: &str, kastalia: &str| assert_eq!(callout(text).as_deref(), Some(kastalia), "{text:?}");
+        reads("> [!info] Read *this*\n> First [one]\n> **two**]", "#info(title: \"Read this\")[First \\[one\\]\n*two*\\]]");
+        reads("> [!tip]- Only a title", "#tip[Only a title]");
+        reads("> [!custom]\n> text", "#note[text]");
+        reads("#+BEGIN_NOTE\nNot yet.\n#+END_NOTE", "#note[Not yet.]");
+        reads("#+BEGIN_SRC rust\nlet a = b[0];\n#+END_SRC", "```rust\nlet a = b[0];\n```");
+        for text in ["> a quote", "> [!info]\n> ```\n> x\n> ```", "#+BEGIN_CENTER\nx\n#+END_CENTER", "text"] {
+            assert_eq!(callout(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_logseq_headings_properties_are_its_own() {
+        let blocks = document("### Syntax\nid:: 60a7\nkind:: guide\n\t- child\n", outline::parse);
+        assert_eq!(blocks[0].properties, [("id".into(), "60a7".into()), ("kind".into(), "guide".into())]);
+        assert_eq!(blocks[0].children[0].content, "child");
     }
 
     #[test]
