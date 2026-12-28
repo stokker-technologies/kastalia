@@ -1,0 +1,37 @@
+name: Screenshots
+description: Retake the Pictures of the Showcase Graph and Commit Them to the Open Release Review, on Linux After the Setup Action
+inputs:
+  client-id:
+    description: Client ID of the Organization's App
+    required: true
+  private-key:
+    description: Private Key of the Organization's App
+    required: true
+runs:
+  using: composite
+  steps:
+  - name: Install uv
+    uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+    with:
+      version: 0.14.0
+      enable-cache: false
+  - name: Install a Virtual Display and a Software Renderer
+    shell: bash
+    run: sudo apt-get install -yq --no-install-recommends xvfb mesa-vulkan-drivers imagemagick
+  - name: Take the Pictures
+    shell: bash
+    run: mise run screenshots
+  # After the Pictures, Because the Token Lasts an Hour.
+  - name: Create the App Token
+    id: app
+    uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+    with:
+      client-id: ${{ inputs.client-id }}
+      private-key: ${{ inputs.private-key }}
+      permission-contents: write
+      permission-pull-requests: read
+  - name: Commit Them to the Release Review
+    shell: bash
+    run: mise run release:screenshots
+    env:
+      GH_TOKEN: ${{ steps.app.outputs.token }}

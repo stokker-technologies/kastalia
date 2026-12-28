@@ -7,7 +7,7 @@
 # ***
 
 
-"""Drives a release: a release review, whose merge CI packages, then tags and publishes, then its pictures.
+"""Drives a release: a release review, whose merge CI packages, then tags and publishes.
 
 mode     Decide what a green dev validation (or a manual run) should do: open or refresh the
          release review, publish a merged one that dev's validation packaged, or nothing.
@@ -15,7 +15,7 @@ prepare  Move every version carrier to the next version, write CHANGELOG.md, and
          the release/v<version> pull request into dev.
 tag      Tag the merged release review and fast-forward main to it.
 crates   Upload the public crates to crates.io, or try it without uploading.
-screenshots  Open a pull request that brings the pictures just taken of the release to dev.
+screenshots  Commit the pictures just taken to the open release review.
 
 The next version is the current one until it is tagged, then git-cliff's bumped version, which
 tools/config/cliff.toml keeps to patch bumps while the project is in early development.
@@ -26,6 +26,7 @@ tools/config/cliff.toml keeps to patch bumps while the project is in early devel
 # Standard Library Imports
 import argparse
 import base64
+import datetime
 import json
 import os
 import re
@@ -151,29 +152,57 @@ def prepare() -> None:
     branch = BRANCH + name
     # Only tracked carriers change; tool caches a runner leaves behind stay out of the review.
     git("add", "--update")
+    keep_pictures()
     # The checks above can take minutes; a review from a revision dev has since left behind would undo it.
     if not at_dev_tip(base):
         raise Refusal(f"Prepare Release: dev moved while {name} was prepared; the newer revision prepares the review")
     if not git("diff", "--cached", "--name-only"):
         raise Refusal(f"Prepare Release: {name} changes no version carrier and no changelog")
     title = f"chore(release): prepare {name}"
-    commit(branch, base, title)
+    replace_branch(branch, base, title)
     review(branch, title, release_body(name))
     close_older_reviews(branch)
 
 
 def screenshots() -> None:
-    """Bring the pictures taken at the checked-out release to dev in a pull request of their own."""
-    name = f"v{workspace_version()}"
-    git("fetch", "--quiet", "origin", "refs/heads/dev")
+    """Commit the pictures just taken to the open release review."""
+    reviews = open_reviews()
+    if not reviews:
+        print("no release review is open, so there is nothing to show these pictures in", flush=True)
+        return
+    branch = reviews[0]["head"]["ref"]
+    git("fetch", "--quiet", "origin", f"refs/heads/{branch}")
     base = git("rev-parse", "FETCH_HEAD")
-    # The pictures stay in the working tree while the index moves to dev, so they are the only change.
-    git("reset", "--quiet", base)
+    # Only the index moves to the review; the pictures stay in the working tree and are the only change.
+    git("read-tree", base)
     git("add", "--all", SCREENSHOTS)
-    branch = f"chore/screenshots-{name}"
-    title = f"chore(release): show {name} in the screenshots"
-    commit(branch, base, title)
-    review(branch, title, f"The pictures in `{SCREENSHOTS}`, taken again from {name}.")
+    # A refresh in the meantime moves the branch, and GitHub then refuses the commit instead of undoing it.
+    commit(branch, base, f"chore(release): show {branch.removeprefix(BRANCH)} in the screenshots")
+    print(f"{branch}: committed the new pictures", flush=True)
+
+
+def keep_pictures() -> None:
+    """Stage the open release review's pictures when they are newer than dev's; a refresh starts from dev."""
+    for older in open_reviews():
+        git("fetch", "--quiet", "origin", f"refs/heads/{older['head']['ref']}")
+        if taken("FETCH_HEAD") > taken("HEAD"):
+            git("rm", "-r", "--quiet", SCREENSHOTS)
+            git("checkout", "FETCH_HEAD", "--", SCREENSHOTS)
+            return
+
+
+def taken(revision: str) -> datetime.datetime:
+    """When the newest picture of `revision` was taken."""
+    pictures = json.loads(git("show", f"{revision}:{SCREENSHOTS}/manifest.json"))
+    return max(datetime.datetime.fromisoformat(picture["captured_at"]) for picture in pictures)
+
+
+def open_reviews() -> list[dict]:
+    """The open release reviews of this repository, the newest first."""
+    repository = os.environ["GITHUB_REPOSITORY"]
+    pulls = api(f"repos/{repository}/pulls?state=open&base=dev&per_page=100")
+    return [pull for pull in pulls if pull["head"]["ref"].startswith(f"{BRANCH}v")
+            and (pull["head"]["repo"] or {}).get("full_name") == repository]
 
 
 def review(branch: str, title: str, body: str) -> None:
@@ -195,41 +224,46 @@ def review(branch: str, title: str, body: str) -> None:
 def close_older_reviews(branch: str) -> None:
     """Close the open release reviews of other versions, with their branches."""
     repository = os.environ["GITHUB_REPOSITORY"]
-    for older in api(f"repos/{repository}/pulls?state=open&base=dev&per_page=100"):
-        head = older["head"]
-        if head["ref"].startswith(f"{BRANCH}v") and head["ref"] != branch and (head["repo"] or {}).get("full_name") == repository:
+    for older in open_reviews():
+        name = older["head"]["ref"]
+        if name != branch:
             api(f"repos/{repository}/pulls/{older['number']}", method="PATCH", fields={"state": "closed"})
-            api(f"repos/{repository}/git/refs/heads/{head['ref']}", method="DELETE")
-            print(f"{head['ref']}: closed #{older['number']}", flush=True)
+            api(f"repos/{repository}/git/refs/heads/{name}", method="DELETE")
+            print(f"{name}: closed #{older['number']}", flush=True)
 
 
-def commit(branch: str, base: str, title: str) -> None:
-    """Commit the staged changes on `base` through GitHub, which signs the commit, and point `branch` at it."""
+def replace_branch(branch: str, base: str, title: str) -> None:
+    """Point `branch` at a commit of the staged changes on `base`."""
     repository = os.environ["GITHUB_REPOSITORY"]
-    paths = [Path(path) for path in git("diff", "--cached", "--no-renames", "--name-only", "-z").split("\0") if path]
-    additions = [{"path": path.as_posix(), "contents": base64.b64encode(path.read_bytes()).decode("ascii")}
-                 for path in paths if path.exists()]
-    deletions = [{"path": path.as_posix()} for path in paths if not path.exists()]
     # The commit is made on a scratch branch: resetting the review's branch to dev first would close the review.
     scratch = f"{branch}-prepare"
     set_branch(scratch, base)
     try:
-        response = api("graphql", method="POST", fields={
-            "query": "mutation($input: CreateCommitOnBranchInput!) "
-                     "{ createCommitOnBranch(input: $input) { commit { oid signature { isValid } } } }",
-            "variables": {"input": {
-                "branch": {"repositoryNameWithOwner": repository, "branchName": scratch},
-                "expectedHeadOid": base,
-                "message": {"headline": title},
-                "fileChanges": {"additions": additions, "deletions": deletions},
-            }},
-        })
-        created = response["data"]["createCommitOnBranch"]["commit"]
-        if not (created["signature"] or {}).get("isValid"):
-            raise Refusal(f"Prepare Release: GitHub did not sign {created['oid'][:7]}")
-        set_branch(branch, created["oid"])
+        set_branch(branch, commit(scratch, base, title))
     finally:
         api(f"repos/{repository}/git/refs/heads/{scratch}", method="DELETE")
+
+
+def commit(branch: str, base: str, title: str) -> str:
+    """Commit the staged changes to `branch`, whose tip is `base`, through GitHub, which signs the commit."""
+    paths = [Path(path) for path in git("diff", "--cached", "--no-renames", "--name-only", "-z", base).split("\0") if path]
+    additions = [{"path": path.as_posix(), "contents": base64.b64encode(path.read_bytes()).decode("ascii")}
+                 for path in paths if path.exists()]
+    deletions = [{"path": path.as_posix()} for path in paths if not path.exists()]
+    response = api("graphql", method="POST", fields={
+        "query": "mutation($input: CreateCommitOnBranchInput!) "
+                 "{ createCommitOnBranch(input: $input) { commit { oid signature { isValid } } } }",
+        "variables": {"input": {
+            "branch": {"repositoryNameWithOwner": os.environ["GITHUB_REPOSITORY"], "branchName": branch},
+            "expectedHeadOid": base,
+            "message": {"headline": title},
+            "fileChanges": {"additions": additions, "deletions": deletions},
+        }},
+    })
+    created = response["data"]["createCommitOnBranch"]["commit"]
+    if not (created["signature"] or {}).get("isValid"):
+        raise Refusal(f"Commit: GitHub did not sign {created['oid'][:7]}")
+    return created["oid"]
 
 
 def set_branch(branch: str, sha: str) -> None:

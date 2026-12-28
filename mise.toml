@@ -222,7 +222,7 @@ run = "python tools/scripts/release.py crates{% if usage.dry_run %} --dry-run{% 
 
 [tasks."release:screenshots"]
 hide = true
-description = "Open the Pull Request That Brings the Release's Pictures to dev"
+description = "Commit the Pictures Just Taken to the Open Release Review"
 run = "python tools/scripts/release.py screenshots"
 
 [tasks.run]
