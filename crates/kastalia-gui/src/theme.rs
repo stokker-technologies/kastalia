@@ -466,6 +466,8 @@ pub fn load_fonts(cx: &mut App) {
         Cow::Borrowed(include_bytes!("../../../assets/fonts/roboto-bold.ttf")),
         #[cfg(target_os = "linux")]
         Cow::Borrowed(include_bytes!("../../../assets/fonts/roboto-bold-italic.ttf")),
+        #[cfg(target_os = "linux")]
+        Cow::Borrowed(include_bytes!("../../../assets/fonts/roboto-slab-bold.ttf")),
     ];
     if let Err(error) = cx.text_system().add_fonts(fonts) {
         tracing::warn!(%error, "cannot load bundled fonts");
