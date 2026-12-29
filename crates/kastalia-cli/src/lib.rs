@@ -242,12 +242,21 @@ mod tests {
     #[test]
     fn mcp_takes_a_graph_or_an_address() {
         // `--graph` Is How `kastalia-mcp` Named It, So Agents Set Up Before Keep Working.
-        for arguments in
-            [&["mcp", "notes"][..], &["mcp", "--graph", "notes"], &["mcp"], &["mcp", "--url", "http://127.0.0.1:1", "--token", "t"]]
-        {
+        for arguments in [
+            &["mcp", "notes"][..],
+            &["mcp", "--graph", "notes"],
+            &["mcp"],
+            &["mcp", "--open"],
+            &["mcp", "--url", "http://127.0.0.1:1", "--token", "t"],
+        ] {
             assert!(parse(arguments).is_ok(), "{arguments:?}");
         }
-        for arguments in [&["mcp", "notes", "--url", "http://127.0.0.1:1"][..], &["mcp", "a", "--graph", "b"], &["mcp", "--token", "t"]] {
+        for arguments in [
+            &["mcp", "notes", "--url", "http://127.0.0.1:1"][..],
+            &["mcp", "a", "--graph", "b"],
+            &["mcp", "--token", "t"],
+            &["mcp", "notes", "--open"],
+        ] {
             assert!(parse(arguments).is_err(), "{arguments:?}");
         }
     }

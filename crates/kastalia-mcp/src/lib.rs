@@ -25,7 +25,7 @@ pub mod views;
 
 // Local Imports
 pub use http::{Agent, AgentRoutes, Gate, HttpServer};
-pub use tools::{GraphTools, Scope, Target};
+pub use tools::{GraphTools, NO_GRAPH, Scope, Target};
 
 /// The principal agents act as unless the server is given another.
 pub const DEFAULT_PRINCIPAL: &str = "agent:mcp";

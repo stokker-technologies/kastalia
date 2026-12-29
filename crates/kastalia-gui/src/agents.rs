@@ -128,10 +128,11 @@ impl Identity {
         let words: Vec<String> = bare
             .split(['-', '_', '.', ' ', '/'])
             .filter(|word| !word.is_empty())
-            .map(|word| match word.len() <= 3 && word.chars().all(|c| c.is_ascii_alphabetic()) {
+            .map(|word| match word {
+                "chatgpt" => "ChatGPT".to_owned(),
                 // Short Words Read as Acronyms: mcp, sdk, ai.
-                true => word.to_ascii_uppercase(),
-                false => {
+                _ if word.len() <= 3 && word.chars().all(|c| c.is_ascii_alphabetic()) => word.to_ascii_uppercase(),
+                _ => {
                     let mut chars = word.chars();
                     chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
                 }
@@ -398,6 +399,7 @@ mod tests {
     fn identities_read_like_names() {
         let claude = Identity::of("agent:claude-code");
         assert_eq!((claude.name.as_str(), claude.badge.as_str()), ("Claude Code", "CC"));
+        assert_eq!(Identity::of("agent:chatgpt").name, "ChatGPT");
         let mcp = Identity::of("agent:mcp");
         assert_eq!((mcp.name.as_str(), mcp.badge.as_str()), ("MCP", "MCP"));
         assert_eq!(Identity::of("script:backup").badge, "B");

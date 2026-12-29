@@ -32,7 +32,7 @@ use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, Stream
 use tokio_util::sync::CancellationToken;
 
 // Local Imports
-use crate::{GraphTools, Scope, Target};
+use crate::{GraphTools, NO_GRAPH, Scope, Target};
 
 /* === Traits === */
 
@@ -146,7 +146,9 @@ impl AgentRoutes {
                 let (gate, agent) = (self.gate.clone(), agent.clone());
                 let factory = move || {
                     let gate = gate.clone();
-                    Ok(GraphTools::following(agent.principal.clone(), agent.scope, move || gate.target()))
+                    Ok(GraphTools::following(agent.principal.clone(), agent.scope, move || {
+                        gate.target().ok_or_else(|| NO_GRAPH.to_owned())
+                    }))
                 };
                 StreamableHttpService::new(factory, Arc::default(), config)
             })

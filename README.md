@@ -142,8 +142,11 @@ Pages in, typeset PDF out. Archival PDF/A-2b too, with [your own Typst template]
 
 ## AI Agents
 
-Claude Code, Cursor or any [MCP](https://modelcontextprotocol.io) client works in your open graph.
+Claude, ChatGPT, Cursor or any [MCP](https://modelcontextprotocol.io) client works in your open graph.
 You approve its first edit, watch its cursor and undo its changes without touching yours.
+
+**View > Panels > Agent Edits** connects Claude Desktop and the ChatGPT desktop app in one click. Claude Code
+takes one command:
 
 ```sh
 claude mcp add --scope user --transport http kastalia http://127.0.0.1:47630/mcp --header "Authorization: Bearer <token>"
@@ -154,7 +157,7 @@ claude mcp add --scope user --transport http kastalia http://127.0.0.1:47630/mcp
   <img src="docs/screenshots/agents-light.png" alt="Claude Code's cursor in the journal, and its edits listed beside it with Undo Last">
 </picture>
 
-**View > Panels > Agent Edits** pairs an agent and copies this command with its token.
+The same panel copies this command with its token, and the settings for other agents.
 [All 25 tools →](docs/mcp.md)
 
 ## Python

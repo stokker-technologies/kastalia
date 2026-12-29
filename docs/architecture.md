@@ -741,6 +741,10 @@ calls through it arrive from loopback too. The engine marks each call as a read 
 graph's owner decides (`Job::run` or `Job::decline`). The app learns what an agent changed from the change log
 after each agent call it runs, so the person's own edits pay nothing.
 
+Claude Desktop and ChatGPT start `kastalia mcp --open` instead, which finds the open graph's endpoint file at each
+call. The app connects them itself (`desktop_agents` in `kastalia-gui`): Claude gets an extension bundle to
+install, since its settings file moves with how it was installed, and ChatGPT an entry in Codex's `config.toml`.
+
 `benches/mcp` measures a tool call end to end through an in-memory MCP transport and the loopback
 gRPC service: about 0.7 ms for `search`, 1.1 ms for `insert_block` with its SQLite write and 2.7 ms
 for `get_page` on a 400-block page (in a small cloud container), against 0.3 to 0.9 ms for the same
