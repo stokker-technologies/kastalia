@@ -17,11 +17,14 @@ each installer puts it.
 
 ```sh
 kastalia mcp                                                            # the default graph, on stdio
+kastalia mcp --open                                                     # whichever graph the app has open
 kastalia mcp notes --http 127.0.0.1:8766                                # streamable HTTP at /mcp
 kastalia mcp --url http://127.0.0.1:50211 --token <token> --read-only   # a service elsewhere
 ```
 
 A graph is named as [everywhere on the command line](cli.md#naming-a-graph), and its service found from `graph.db.endpoint` (see [Graph Service](sdk.md#discovery-and-authentication)).
+`--open` looks for the served graph at each call instead, so it starts before the app does and follows you when you
+switch graphs; while none is open, tools answer that.
 `--principal` names the agent (`agent:mcp` by default, such as `agent:claude`), `--read-only`
 offers only the reading tools, and `--http-token` makes the HTTP transport require
 `Authorization: Bearer <token>`. HTTP listens on loopback, checks the `Host` header against

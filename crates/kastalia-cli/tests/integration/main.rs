@@ -141,8 +141,10 @@ fn a_graph_is_imported_listed_and_served_by_name() {
     let listed = text(&run(config.path(), &["graphs"]).stdout);
     assert!(listed.starts_with("Notes  ") && listed.trim_end().ends_with("(default)"), "{listed}");
 
+    let early = tools(KASTALIA, config.path(), &["mcp", "--open"]);
     let _served = serve(KASTALIA, config.path(), &["serve", "notes"]);
     let all = tools(KASTALIA, config.path(), &["mcp"]);
+    assert_eq!(early, all, "an agent may start before a graph is open");
     let reading = tools(KASTALIA, config.path(), &["mcp", "Notes", "--read-only"]);
     assert!(!reading.is_empty() && reading.len() < all.len(), "{reading:?} {all:?}");
 }

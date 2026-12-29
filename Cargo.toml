@@ -126,6 +126,7 @@ schemars = { version = "1.2.3", default-features = false, features = ["derive", 
 # Configuration
 serde_json = { version = "1.0", default-features = false, features = ["std"] }
 toml = { version = "1.1.2", default-features = false, features = ["parse", "serde", "display"] }
+toml_edit = { version = "0.25.21", default-features = false, features = ["display", "parse"] }
 
 # Filesystem
 notify = { version = "8.2.1", default-features = false }

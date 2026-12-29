@@ -253,6 +253,8 @@ pub struct Outliner {
     pub(crate) pairing: bool,
     // The agent paired last and its token, shown in Agent Edits until the app closes.
     pub(crate) agent_token: Option<(String, String)>,
+    // The desktop app connected last and what is left to do in it, or why it could not be connected.
+    pub(crate) desktop_agent: Option<Result<SharedString, SharedString>>,
     pub(crate) sections: crate::page::Sections,
     pub(crate) graph_menu: bool,
     pub(crate) graph_board: crate::graph_view::GraphBoard,
@@ -551,6 +553,7 @@ impl Outliner {
             right: Vec::new(),
             pairing: false,
             agent_token: None,
+            desktop_agent: None,
             sections: crate::page::Sections::default(),
             graph_menu: false,
             graph_board,

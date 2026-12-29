@@ -120,6 +120,11 @@ pub fn print(text: &str) -> Result<(), String> {
     }
 }
 
+/// The user's home folder.
+pub fn home() -> PathBuf {
+    std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
+}
+
 /// The user's Downloads folder.
 #[cfg(windows)]
 pub fn downloads() -> PathBuf {
@@ -157,10 +162,6 @@ fn has_app(path: &Path) -> bool {
         )
     };
     result >= 0 && length > 1
-}
-
-fn home() -> PathBuf {
-    std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
 }
 
 /* === Tests === */

@@ -108,7 +108,8 @@ Without `--machine`, `kastalia share GRAPH` prints a share link for one person, 
 - **`serve [GRAPH]`** runs the graph service for a graph the app does not have open, prints its
   address and stops on Ctrl+C. Python scripts start it by themselves. See [Graph Service](sdk.md).
 - **`mcp [GRAPH]`** speaks the Model Context Protocol on standard input and output, or over HTTP with
-  `--http`. The graph must be open in the app or served by `kastalia serve`. See [MCP](mcp.md).
+  `--http`. The graph must be open in the app or served by `kastalia serve`; `--open` follows whichever
+  one is. See [MCP](mcp.md).
 - **`export GRAPH OUTPUT`** writes the whole graph, or the pages `--page` names with the pages filed
   under them, as the app's Export dialog does. It writes one PDF when OUTPUT ends in `.pdf` and
   Markdown otherwise; `--format pdf`, `pdf-a`, `markdown` or `website` says so. Several pages as

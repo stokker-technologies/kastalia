@@ -41,6 +41,9 @@ use std::sync::{Arc, Mutex};
 const PAGE_SCHEME: &str = "kastalia://page/";
 const TODAY: &str = "kastalia://journal/today";
 
+/// What an agent reads when it calls a tool while no graph is open.
+pub const NO_GRAPH: &str = "no graph is open in Kastalia; open one and try again";
+
 const INSTRUCTIONS: &str = "Tools for one Kastalia graph: an outliner of pages made of nested blocks, plus daily \
 journal pages. Block text is plain Typst markup: *strong*, _emph_, `raw`, $math$, [[Page]] links and #tags \
 (#rust, or #tag(\"Machine Learning\") for a name with spaces or one Typst defines, such as #tag(\"quote\")); \
@@ -86,7 +89,7 @@ enum Source {
 /// A client for the graph a server offers agents, made again whenever that graph changes.
 struct Follow {
     principal: String,
-    target: Box<dyn Fn() -> Option<Target> + Send + Sync>,
+    target: Box<dyn Fn() -> Result<Target, String> + Send + Sync>,
     current: Mutex<Option<(Target, Client)>>,
 }
 
@@ -414,8 +417,10 @@ impl GraphTools {
     }
 
     /// Tools that act as `principal` on whichever graph a server offers agents: `target` names that
-    /// graph at each call, or gives `None` while no graph is offered.
-    pub fn following(principal: impl Into<String>, scope: Scope, target: impl Fn() -> Option<Target> + Send + Sync + 'static) -> Self {
+    /// graph at each call, or says why there is none, which the agent reads.
+    pub fn following(
+        principal: impl Into<String>, scope: Scope, target: impl Fn() -> Result<Target, String> + Send + Sync + 'static,
+    ) -> Self {
         let follow = Follow {
             principal: principal.into(),
             target: Box::new(target),
@@ -468,7 +473,7 @@ impl GraphTools {
 
 impl Follow {
     fn client(&self) -> Result<Client, String> {
-        let target = (self.target)().ok_or_else(|| "no graph is open in Kastalia; open one and try again".to_owned())?;
+        let target = (self.target)()?;
         let mut current = self.current.lock().expect("graph client lock");
         if let Some((known, client)) = current.as_ref()
             && *known == target
@@ -830,7 +835,9 @@ impl ServerHandler for GraphTools {
     async fn list_resources(
         &self, _request: Option<PaginatedRequestParams>, _context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
-        let pages = self.client().map_err(|message| ErrorData::internal_error(message, None))?.pages().await.map_err(internal)?;
+        // Agents List Resources as They Start, Which May Be Before a Graph Is Open.
+        let Ok(mut client) = self.client() else { return Ok(ListResourcesResult::with_all_items(Vec::new())) };
+        let pages = client.pages().await.map_err(internal)?;
         let mut resources = vec![
             Resource::new(TODAY, "Today's Journal")
                 .with_description("Today's journal page as a Markdown outline")

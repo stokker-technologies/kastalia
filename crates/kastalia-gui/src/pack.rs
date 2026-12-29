@@ -434,6 +434,11 @@ impl Pack {
         self.0.icon.as_deref()
     }
 
+    /// The app icon as a PNG: the pack's, else the compiled-in one.
+    pub fn app_icon(&self) -> &[u8] {
+        self.icon().unwrap_or(include_bytes!("../../../assets/icons/128x128@2x.png"))
+    }
+
     /// The font families interface, heading and code text use.
     pub fn families(&self) -> &Families {
         &self.0.families

@@ -44,6 +44,7 @@ mod components;
 mod connect;
 mod d2_bar;
 mod derived;
+mod desktop_agents;
 mod diagram;
 mod dialog;
 mod document;
@@ -302,8 +303,7 @@ fn window_icon(cx: &App) -> Option<std::sync::Arc<image::RgbaImage>> {
         return None;
     }
     let pack = pack::Pack::get(cx);
-    let png = pack.icon().unwrap_or(include_bytes!("../../../assets/icons/128x128@2x.png"));
-    match image::load_from_memory_with_format(png, image::ImageFormat::Png) {
+    match image::load_from_memory_with_format(pack.app_icon(), image::ImageFormat::Png) {
         Ok(icon) => Some(std::sync::Arc::new(icon.resize(256, 256, image::imageops::FilterType::Lanczos3).into_rgba8())),
         Err(error) => {
             tracing::warn!(%error, "cannot decode the window icon");

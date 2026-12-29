@@ -30,6 +30,7 @@ use gpui_kit::*;
 // Local Imports
 use crate::app::{Outliner, Route, key};
 use crate::components::{Card, Tab, ToolButton, h_stack, label, v_stack};
+use crate::desktop_agents::DesktopAgent;
 use crate::page::agent_badge;
 use crate::settings::Panel;
 use crate::theme::{Palette, mono_family, ui};
@@ -332,6 +333,19 @@ impl Outliner {
                     "Agents such as Claude Code, Claude Desktop or Cursor read and edit your notes through Kastalia's MCP endpoint. They \
                      work on the graph open here, so their changes show at once and each can be undone.",
                 ))
+                .child(h_stack().gap_2().children(DesktopAgent::ALL.map(|agent| {
+                    Button::new(agent.title())
+                        .label(agent.title())
+                        .xsmall()
+                        .primary()
+                        .on_click(cx.listener(move |this, _, _, cx| this.connect_desktop_agent(agent, cx)))
+                })))
+                .when_some(self.desktop_agent.clone(), |stack, connected| {
+                    let color = if connected.is_ok() { palette.ink } else { palette.danger };
+                    let (Ok(message) | Err(message)) = connected;
+                    stack.child(div().text_size(ui(13.)).text_color(color).child(message))
+                })
+                .child(label("Other Agents", &palette))
                 .child(step(1, "Keep Kastalia open. Agents reach whichever graph is open, and follow you when you switch."))
                 .when(self.service.as_ref().is_none_or(|service| service.attached.is_none() || service.host.is_closed()), |stack| {
                     stack.child(
@@ -358,10 +372,9 @@ impl Outliner {
                 .when(!paired_rows.is_empty(), |stack| stack.child(label("Paired Agents", &palette)).children(paired_rows))
                 .when_some(stdio, |stack, pairing| {
                     stack
-                        .child(snippet("pair-json", "Claude Desktop and Agents That Start a Command", pairing.json, &palette, cx))
+                        .child(snippet("pair-json", "Agents That Start a Command", pairing.json, &palette, cx))
                         .child(note(
-                            "Claude Desktop: Settings > Developer > Edit Config. This starts `kastalia mcp` for this graph and needs no token. Change \
-                             agent:assistant to the agent's name, such as agent:desktop, to tell agents apart here. Add --read-only to let it read \
+                            "This starts `kastalia mcp` for this graph and needs no token. Change agent:assistant to the agent's name, such as agent:desktop, to tell agents apart here. Add --read-only to let it read \
                              but never change the graph. docs/mcp.md has every option.",
                         ))
                 })
