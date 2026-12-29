@@ -10,7 +10,8 @@
 #   themes/             colour themes, one TOML or JSON file each; every one is offered in the theme menu
 #   logos/              logos, named `<treatment>-on-<surface>`; the PNGs are exports of the SVGs
 #   icons/              the operating system's app icon; `icon.png` (1024 px) is the master installers bake in
-#                       and the optional `icon-small.png` a simpler drawing for sizes up to 48 px
+#                       and the optional `icon-small.png` a simpler drawing for sizes up to 32 px,
+#                       and `icon-macos.png` the icon on a tile, as macOS draws its icons
 #   fonts/              optional font files (TTF or OTF) the themes' families name
 #
 # Anything missing or broken falls back to the pack built into the app, and the status bar says so.
@@ -34,15 +35,16 @@ name = "Stokker Technologies"
 [app.artwork]
 application = "icons/icon.png"
 
-# Logos by treatment and by the surface they sit on, not by ink tone. `transparent` has no
-# background of its own; `contained` sits on its own plate. SVG, PNG, JPEG, WebP, GIF and BMP work.
+# Logos by treatment and by the surface they sit on, not by ink tone. `transparent` is the full logo,
+# with no background of its own; `small` is the same logo with less detail, for the sidebar. A pack
+# without a `small` one uses its `transparent` logo there. SVG, PNG, JPEG, WebP, GIF and BMP work.
 [app.logos.transparent]
 on_light = "logos/transparent-on-light.svg"
 on_dark = "logos/transparent-on-dark.svg"
 
-[app.logos.contained]
-on_light = "logos/contained-on-light.svg"
-on_dark = "logos/contained-on-dark.svg"
+[app.logos.small]
+on_light = "logos/small-on-light.svg"
+on_dark = "logos/small-on-dark.svg"
 
 # The themes the System choice follows, light and dark. They are also what `base` names in theme files.
 [theme]

@@ -114,11 +114,11 @@ impl Outliner {
             .on_click(cx.listener(|this, _, window, cx| this.open_search(window, cx)))
     }
 
-    /// The organization pack's logo and name across the top of the sidebar.
+    /// The organization pack's small mark and name across the top of the sidebar.
     fn render_banner(&self, cx: &App) -> impl IntoElement {
         let palette = self.palette;
         let pack = crate::pack::Pack::get(cx);
-        let logo = pack.crisp_logo(crate::pack::Treatment::Transparent, palette.dark, BANNER_LOGO);
+        let logo = pack.crisp_logo(crate::pack::Treatment::Small, palette.dark, BANNER_LOGO);
         h_stack()
             .id("sidebar-banner")
             .justify_center()
