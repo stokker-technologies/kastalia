@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 // Third Party Imports
-use gpui_kit::{Context, SharedString};
+use gpui_kit::{AppContext as _, Context, SharedString};
 use toml_edit::{DocumentMut, Item, Table, value};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
