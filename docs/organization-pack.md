@@ -12,7 +12,7 @@ for everyone who runs that install. The default pack is
 | `organization.toml` | The manifest (below) |
 | `themes/` | Colour themes in the theme file format; every file is offered, the light and dark ones first |
 | `logos/` | Logos named `<treatment>-on-<surface>`: `transparent` is the full logo with no background, `small` the same logo with less detail; the surface is what it is drawn on, not its ink. The PNGs are exports of the SVGs |
-| `icons/` | The app icon: `icon.svg` and its 1024 px export `icon.png`, the master `mise run icons` turns into `assets/icons`. `icon-small.svg` and its export `icon-small.png` are optional: a simpler drawing for the sizes up to 32 px. `icon-macos.svg` and `icon-macos.png`, optional too, are the icon on its tile for macOS |
+| `icons/` | The app icon: `icon.svg` and its 1024 px export `icon.png`, the master `mise run icons` turns into `assets/icons`. `icon-small.svg` and its export `icon-small.png` are optional: a simpler drawing for the sizes up to 64 px |
 | `fonts/` | Optional TTF, OTF or TTC faces the manifest's families name |
 
 ## Manifest
