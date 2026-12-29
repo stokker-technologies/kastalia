@@ -8,7 +8,7 @@ and separates personal and external history. PR 4 adds synced graph preferences,
 device-local credentials and the `GetSettings` handler. PR 5 connects host
 operations to the open workspace and the network. PR 6 and PR 7 add the
 desktop UI described in [Desktop](#desktop). The desktop host evaluates
-[Anki notes](typst.md#anki-notes) in the sandboxed Typst worker.
+[Anki notes](anki.md) in the sandboxed Typst worker.
 
 ## Anki Bridge
 

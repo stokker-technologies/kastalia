@@ -26,7 +26,7 @@ Every page, block, property and reference is a row you can query with ordinary S
   `Workspace::storage_status` reports the database and its blob root, one line each.
 
 Only the app writes. Tools that want to change a graph go through the graph service
-([SDKs](sdk.md)), which records each change in the undo history. Writing rows behind the app's back
+([graph service](sdk.md)), which records each change in the undo history. Writing rows behind the app's back
 is not supported: the app's in-memory mirror would overwrite those rows.
 
 Two files sit beside an open database. `graph.db.lock` is held with an OS file lock by the one
@@ -157,7 +157,7 @@ The page property `parent` (a `node`, holding a page's ID) files a page under an
 A node's own tags are the multi-valued `tags` property: one member per tag, keyed by the lowercase
 tag, with the tag as written as its `text` value (empty means the member key). A page's description
 is the `text` property `description`. Both are ordinary property rows, so the metadata needs no
-table of its own; see [architecture](architecture.md#metadata).
+table of its own; see [architecture](sdk.md#metadata).
 
 The app reads the page property `favorite` (a checkbox) to pin pages to the sidebar, and the block
 properties `status`, `priority`, `scheduled`, `deadline` and the multi-valued `logbook` (one `clock`
@@ -345,7 +345,7 @@ rows. A `.kastalia-backup` file adds the blob store; the editable folder require
 backup archives include uploaded blobs alongside the relay database.
 
 The graph's `bibliography.yml` is an ordinary project attachment. Its keys and entries
-live entirely in [Hayagriva YAML](typst.md#bibliography). Personal sources enter the
+live entirely in [Hayagriva YAML](citations.md#add-sources). Personal sources enter the
 graph only when explicitly copied.
 
 The carrier is an ordinary non-journal page with UUIDv5 derived from the graph id and

@@ -620,7 +620,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let graph = tmp.path();
         let load = || Project::load(&graph.join("user"), graph).unwrap();
-        let docs = include_str!("../../../../docs/typst.md").split_once("## Anki Notes").unwrap().1;
+        let docs = include_str!("../../../../docs/anki.md");
         let mut examples = docs.split("```typst").skip(1).map(|part| part.split_once("```").unwrap().0.trim());
         let kinds = examples.next().unwrap();
         let blocks: Vec<_> = examples.next().unwrap().lines().map(str::to_owned).collect();

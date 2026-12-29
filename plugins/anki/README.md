@@ -1,6 +1,6 @@
 # Anki Bridge
 
-**Send to Anki** sends [Typst notes](../../docs/typst.md#anki-notes) from
+**Send to Anki** sends [Typst notes](../../docs/anki.md) from
 Kastalia to the collection currently open in Anki. Create the note types,
 fields, templates, styling and decks in Anki first.
 

@@ -57,7 +57,8 @@ drives the outliner headlessly through the `test-support` feature of gpui-kit.
 
 [sites/docs](sites/docs) builds the pages from `docs/` in place. `sites/docs/src/pages.ts` lists the public
 ones in sidebar order; a file it does not name, such as the architecture notes, stays in the repository
-only. `sites/docs/src/theme.css` holds the whole look.
+only. A page that moves names its old address in `was`, which then redirects. `sites/docs/src/theme.css`
+holds the whole look.
 
 `publish-docs.yml` publishes `ghcr.io/stokker-technologies/kastalia-docs`: `nightly` whenever `dev`
 changes a page or the site, and the version and `latest` after each release. The image serves plain HTTP on
@@ -79,46 +80,7 @@ By contributing you agree that your contribution is licensed under Apache-2.0.
 
 ## Releases
 
-Nobody tags by hand. Every green validation of `dev` runs **Release**, which opens or refreshes a
-`release/v<version>` pull request into `dev` with the version bump and `CHANGELOG.md`, and nothing else. The
-next version is git-cliff's patch bump. Merging that pull request is the release: `dev`'s validation of the
-merge also builds, tests and packages every platform from that exact commit (`package.yml`), and only when all
-of it is green does Release tag the commit, fast-forward `main` to it and publish those packages (`publish.yml`).
-
-When that validation fails, nothing is tagged or published. Re-run its failed jobs, which is enough when Apple
-or a runner was only slow, or merge a fix into `dev`: the next green push opens a pull request for the same
-version again.
-
-The organization's GitHub App (variable `STKR_BOT_CLIENT_ID`, secret `STKR_BOT_PRIVATE_KEY`) opens the
-release and update pull requests, so CI validates them like any other. It also tags the release, moves `main`
-and publishes the GitHub release. The app needs Contents, Pull requests and Workflows write, a place on the
-list of who may push `main`, and one on the bypass list of the ruleset that protects `v*` tags. Publish stages the GitHub release as a
-draft and publishes it once its assets match what the run built, as dokime does.
-
-Publish signs `SHA256SUMS` with [minisign](https://jedisct1.github.io/minisign/) and then checks the published
-files against it. `SIGNING_PUBLIC_KEY` in `publish.yml` holds the public key's second line, which the README and
-[SECURITY.md](SECURITY.md#verifying-releases) show too. The secret `STKR_SIGNING_KEY` in the `release`
-environment holds the secret key's second line, created without a password. That environment has to admit `dev`,
-where releases run. With a public key but no secret, nothing is tagged or published; with neither, a release
-ships unsigned. CI rehearses with a throwaway key: `mise run release:sign --rehearse` (Linux only). App updates have
-[a key of their own](docs/updates.md#release-signing).
-
-The packaging jobs sign the installers with the company's two scripts, copied unchanged into `tools/scripts`:
-`macos.sh` (Developer ID certificate, notarization with an App Store Connect team key) and `authenticode.ps1`
-(Azure Artifact Signing). Each lists the secrets it needs at its top. Without any, the build stays unsigned; with
-only some, or when signing or a check of the result fails, packaging fails and nothing is released. A signed
-macOS app runs under the hardened runtime, whose exceptions are in `assets/macos/Entitlements.plist`.
-
-Each release also gets a **What's New** page: `assets/whats-new/pages/<version>.md`, written as a
-Kastalia outline with drawings, diagrams and small pictures or GIFs, which the app shows on the first
-start after updating. Add it to `dev` before merging the release pull request, which every refresh writes
-anew from `dev`; a release without one falls back to the latest page.
-[assets/whats-new/README.md](assets/whats-new/README.md) describes the format.
-
-The nightly photographs the showcase graph and commits the new `docs/screenshots` to the open release pull
-request, so the README in the tag shows that release. A manual run of **Screenshots** does it sooner. If it
-fails, the pull request keeps the pictures it has. A scene is a few lines in `tools/scripts/showcase.py`; try
-one with `mise run screenshots --only <scene>`.
+Maintainers release from `dev`; [docs/releasing.md](docs/releasing.md) says how. Contributors have nothing to do.
 
 ## Reporting Issues
 

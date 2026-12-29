@@ -1,5 +1,7 @@
 # Sync
 
+These are the working notes. [Sync and Encryption](sync-and-encryption.md) is the public explanation.
+
 A graph can sync through several servers. Each device edits one local graph and keeps working
 offline. Servers store and relay operations. Each server numbers its own receipts so a client
 can resume a download. **Receipt order has no part in deciding the graph.**
@@ -170,6 +172,49 @@ offline device can still bring an older operation.
 
 Presence (who is on which page and block) travels on the live stream and never enters history.
 
+## Following a Server
+
+The desktop app runs the same server, on loopback and under one local account, and lists it first in
+Settings > Server as **This Device**. It cannot be removed. The app calls it as it calls any other
+server, with a token that lasts until the app quits (`Server::sign_in_app`), so people, devices,
+invites, admins and sync are one implementation. Two things differ:
+
+- Its graphs are the ones shared from the device. It keeps their sealed changes and files in `shared`
+  in the data folder, and relays only the graph the app has open (`Server::open_graph`).
+- It is reached from outside only while a graph is shared, through the tunnel. Share links name the
+  tunnel's address.
+
+Each graph has one owner account on this server and is end-to-end encrypted: it lives at
+`graphs/<id>/relay.db`, a log of sealed, signed operations the server cannot open, with sealed
+files in `graphs/<id>/sealed/` under locators only members can compute. Owners and editors can
+push. Viewers receive changes without uploading. The server numbers each accepted operation once,
+checks its device signature and refuses anything unsealed; it cannot check the operations
+themselves, so members' devices do. See [End-to-End Encryption](#end-to-end-encryption).
+
+Who may open a graph is a list its owner signs. The server enforces it, and cannot change it: every
+member's app checks the signature and refuses an older list than one it has seen.
+
+A folder from before end-to-end encryption still holds a plaintext `graph.db`. The server no
+longer opens it: the graph starts an empty log under a new generation, and members' devices upload
+their copies again, sealed. Delete the old `graph.db` once they have.
+
+The sync service returns the authenticated account and the log's generation in
+`kastalia-account` and `kastalia-generation` response metadata on Hello, and
+`kastalia-encryption: sealed` for an encrypted graph. A copied or restored `relay.db` takes a new
+generation. The replica checks
+them before using its cursor. If the database identity changes or the receipt log
+moves backwards on the same graph and account, or gave the number of the last operation
+the replica received to another one, the replica clears that link's
+receipts and refusals, reads from zero and offers any missing originals. Other
+links keep their progress. Conflicting operation identities still stop the affected
+link. Peer and agent names are display labels only.
+
+A healthy stream checks the role and receipt head every 30 seconds. Due work retries
+locally every five seconds. File transfers run separately from log traffic, in parts of
+8 MiB, each of which gets 30 seconds plus one second per 64 KiB. An upload that was cut off goes on
+where it stopped. A proxy in front of the server must let request bodies of 9 MB through. Unfinished
+files count towards the owner's storage.
+
 ## Blobs and Files
 
 Files of any size move in parts of 8 MiB, so neither side holds more than a few parts in memory and no
@@ -195,10 +240,13 @@ The local `graph.db` stays plaintext and relies on disk encryption, and keeps th
 holds. `kastalia-crypto` holds the primitives and pins their formats with test vectors; the
 replica's side is `kastalia-engine::sync::sealed`, the server's `kastalia-server` relay.
 
+Adding a device proves a shared code with CPace over ristretto255. Part of the code finds the new device
+through the server. The other part is a secret the server never sees.
+
 - **Account key.** Random, made on the first device, for one server. It opens graph keys sealed to it
   (X-Wing: X25519 with ML-KEM-768) and signs enrollments and member lists (Ed25519 with ML-DSA-65;
   both signatures must hold). Devices keep it in the OS keychain. The server stores one copy, locked
-  with the [Recovery Phrase](onboarding.md#keys). A device also has a key of its own, which signs
+  with the [Recovery Phrase](sync-and-encryption.md#keys). A device also has a key of its own, which signs
   operations with Ed25519 and receives a new account key.
 - **Member list.** One per graph and server, signed by the owner: a version that only goes up, the
   fingerprints of every member's account key and phrase key, their roles, the open links and the

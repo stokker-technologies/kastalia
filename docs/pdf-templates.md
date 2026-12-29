@@ -96,7 +96,7 @@ A timeout or worker failure stops the export. Compilation errors name the file a
 
 ## Citations and References
 
-Kastalia uses the project's effective `bibliography.yml` for outline citations and
+Kastalia uses the project's [effective](citations.md) `bibliography.yml` for outline citations and
 Typst code, including quote attributions. A PDF with citations ends with one
 native Typst bibliography containing the works cited across all exported pages.
 Kastalia supplies the `bibliography` call in the body. A template can style it

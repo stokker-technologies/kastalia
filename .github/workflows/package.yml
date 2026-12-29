@@ -188,7 +188,7 @@ jobs:
       run: |-
         since=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq 'map(select(.draft or .prerelease | not))[0].tag_name // empty')
         mise run release:notes -- --tag "$TAG" --output target/NOTES.md ${since:+--since "$since"}
-    # Update Signing Runs Only When the Minisign Key Exists (docs/updates.md). Without It the Release
+    # Update Signing Runs Only When the Minisign Key Exists (docs/releasing.md). Without It the Release
     # Has No Feed, and Running Apps Keep Offering the Release They Last Saw.
     - id: update-signing
       name: Select Update Signing
