@@ -52,8 +52,8 @@ const EMBEDDED: &[(&str, &[u8])] = &[
     ("themes/dark.toml", include_bytes!("../../../assets/organization/themes/dark.toml")),
     ("logos/transparent-on-light.svg", include_bytes!("../../../assets/organization/logos/transparent-on-light.svg")),
     ("logos/transparent-on-dark.svg", include_bytes!("../../../assets/organization/logos/transparent-on-dark.svg")),
-    ("logos/contained-on-light.svg", include_bytes!("../../../assets/organization/logos/contained-on-light.svg")),
-    ("logos/contained-on-dark.svg", include_bytes!("../../../assets/organization/logos/contained-on-dark.svg")),
+    ("logos/small-on-light.svg", include_bytes!("../../../assets/organization/logos/small-on-light.svg")),
+    ("logos/small-on-dark.svg", include_bytes!("../../../assets/organization/logos/small-on-dark.svg")),
 ];
 
 /// The `feed` of a build that has no update feed of its own, such as one an organization branded
@@ -258,6 +258,11 @@ struct Logos {
     transparent: Surfaces,
 
     #[serde(default)]
+    small: Surfaces,
+
+    // Packs written before the small mark may still declare it; no view draws a plated logo.
+    #[serde(default)]
+    #[allow(dead_code, reason = "accepted so that older packs still read")]
     contained: Surfaces,
 }
 
@@ -270,15 +275,14 @@ struct Surfaces {
 
 /* === Enums === */
 
-/// How a logo is drawn: on its own plate, or straight on the surface.
+/// Which drawing of the logo: the full one, or its simpler small mark.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Treatment {
-    /// No background of its own.
+    /// The full logo, with no background of its own.
     Transparent,
 
-    /// Sits on its own plate.
-    #[allow(dead_code, reason = "part of the pack format; no view draws a plated logo yet")]
-    Contained,
+    /// The same logo with less detail, for small sizes.
+    Small,
 }
 
 /// When the app looks for updates.
@@ -337,16 +341,18 @@ impl Pack {
         let mut logo = |declared: Option<String>, default: Option<String>| -> Option<Arc<Image>> {
             source.image(declared.as_deref(), default.as_deref(), &mut problems)
         };
-        let logos = [
-            [
-                logo(app.logos.transparent.on_light, fallback_app.logos.transparent.on_light),
-                logo(app.logos.transparent.on_dark, fallback_app.logos.transparent.on_dark),
-            ],
-            [
-                logo(app.logos.contained.on_light, fallback_app.logos.contained.on_light),
-                logo(app.logos.contained.on_dark, fallback_app.logos.contained.on_dark),
-            ],
-        ];
+        // A pack with a logo but no small mark uses its logo at small sizes too, never the default mark.
+        let mut surface = |full: Option<String>, small: Option<String>, default: Option<String>, default_small: Option<String>| {
+            let own = full.is_some() && small.is_none();
+            let full = logo(full, default);
+            let small = if own { full.clone() } else { logo(small, default_small) };
+            [full, small]
+        };
+        let (full, small) = (app.logos.transparent, app.logos.small);
+        let (default, default_small) = (fallback_app.logos.transparent, fallback_app.logos.small);
+        let [light_full, light_small] = surface(full.on_light, small.on_light, default.on_light, default_small.on_light);
+        let [dark_full, dark_small] = surface(full.on_dark, small.on_dark, default.on_dark, default_small.on_dark);
+        let logos = [[light_full, dark_full], [light_small, dark_small]];
         let icon = app.artwork.application.as_deref().and_then(|relative| {
             let bytes = source.installed(relative, &mut problems)?;
             let png = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).is_ok();
@@ -518,7 +524,7 @@ impl Pack {
 fn row(treatment: Treatment) -> usize {
     match treatment {
         Treatment::Transparent => 0,
-        Treatment::Contained => 1,
+        Treatment::Small => 1,
     }
 }
 
@@ -751,7 +757,7 @@ mod tests {
         assert!(pack.palette(true).dark);
         assert_eq!(pack.palette(false).accent, Palette::light().accent);
         assert_eq!(pack.palette(true).ink, Palette::dark().ink);
-        for treatment in [Treatment::Transparent, Treatment::Contained] {
+        for treatment in [Treatment::Transparent, Treatment::Small] {
             for dark in [false, true] {
                 assert_eq!(pack.logo(treatment, dark).map(|logo| logo.format), Some(ImageFormat::Svg));
             }
@@ -813,6 +819,11 @@ mod tests {
         assert_eq!(sepia.palette.accent, Hsla::from(rgb(0xFF0000)), "`base` names the pack's light theme");
         assert_eq!(pack.logo(Treatment::Transparent, false).map(|logo| logo.format), Some(ImageFormat::Png));
         assert_eq!(pack.logo(Treatment::Transparent, true).map(|logo| logo.format), Some(ImageFormat::Svg), "a missing logo falls back");
+        assert_eq!(
+            pack.logo(Treatment::Small, false).map(|logo| logo.format),
+            Some(ImageFormat::Png),
+            "a pack without a small mark uses its own logo"
+        );
         assert_eq!(pack.families().mono, "Iosevka");
         assert_eq!(pack.families().sans, theme::SANS, "an unnamed family falls back");
         assert_eq!(pack.radii(), Radii { base: 6., lg: 2. }, "an absurd radius falls back");
@@ -863,7 +874,7 @@ mod tests {
         std::fs::write(root.path().join(MANIFEST), "colour = \"red\"\n").unwrap();
         let pack = Pack::load(Some(root.path()));
         assert_eq!(pack.name(), "Kastalia");
-        assert!(pack.logo(Treatment::Contained, true).is_some());
+        assert!(pack.logo(Treatment::Small, true).is_some());
         assert!(!pack.problems().is_empty());
     }
 

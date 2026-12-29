@@ -57,8 +57,8 @@ export default defineConfig({
       title: "Kastalia",
       favicon: "/favicon.svg",
       logo: {
-        light: "./assets/logos/small-transparent-on-light.svg",
-        dark: "./assets/logos/small-transparent-on-dark.svg",
+        light: "./assets/logos/small-on-light.svg",
+        dark: "./assets/logos/small-on-dark.svg",
       },
       customCss: ["./src/theme.css"],
       // Code Takes Its Colours From the Theme File.
