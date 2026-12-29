@@ -23,7 +23,7 @@ import { defineConfig } from "astro/config";
 
 // Local Imports
 import { remarkGuides } from "./src/guides";
-import { type Page, SECTIONS, type Section } from "./src/pages";
+import { PAGES, type Page, SECTIONS, type Section } from "./src/pages";
 
 /* === Constants === */
 
@@ -51,6 +51,7 @@ export default defineConfig({
   base,
   outDir: "../../target/docs/site",
   trailingSlash: "always",
+  redirects: Object.fromEntries(PAGES.flatMap(({ was, slug }) => (was ? [[`/${was}/`, `${base}${slug}/`]] : []))),
   markdown: { processor: unified({ remarkPlugins: [remarkGuides({ root, base, source })] }) },
   integrations: [
     starlight({

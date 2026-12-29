@@ -9,7 +9,7 @@ file: its commands reach only the allowed servers.
 
 | Piece | Answers | Where it lives | Enforces |
 | --- | --- | --- | --- |
-| [Organization pack](architecture.md#organization-pack) | What does this build ship with? | `organization/` beside the app | Nothing: branding, defaults, server presets, bundled plugins |
+| [Organization pack](organization-pack.md) | What does this build ship with? | `organization/` beside the app | Nothing: branding, defaults, server presets, bundled plugins |
 | Policy | What is allowed on this computer? | An administrator-only file | Plugin allow and block lists, allowed servers, locked settings |
 | Settings | What does this person prefer? | `settings.toml` in the settings folder | Nothing; locked rows show the policy's value |
 | Graph settings | What belongs to this graph? | The graph | Travels with the graph |

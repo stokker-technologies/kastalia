@@ -101,7 +101,7 @@ WIX_PATH = """<?xml version="1.0" encoding="utf-8"?>
 </Wix>
 """
 # Programs only Windows ships beside the app: the helper that swaps a staged update into the install
-# folder once the app has exited (docs/updates.md).
+# folder once the app has exited (docs/architecture.md).
 WINDOWS_TOOLS = [("kastalia-update-helper", "kastalia-update-helper")]
 PACKAGE = Path("target/package")
 NOTICES = PACKAGE / "notices"

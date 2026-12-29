@@ -22,13 +22,13 @@
   <a href="https://github.com/stokker-technologies/kastalia/releases/latest"><b>Download</b></a> ·
   <a href="#python">Python</a> ·
   <a href="#ai-agents">MCP</a> ·
-  <a href="docs/usage.md">Using Kastalia</a> ·
+  <a href="docs/quickstart.md">Quickstart</a> ·
   <a href="#coming-from-logseq">Coming from Logseq?</a>
 </p>
 
 > [!WARNING]
 > **Kastalia is an alpha.** I use it daily, but data loss may occur. Keep a
-> [backup of your notes](docs/usage.md#backups).
+> [backup of your notes](docs/backups.md).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/project-dark.png">
@@ -208,7 +208,7 @@ docker logs kastalia  # prints your setup code
 - **Voice**: dictate and translate on your device. [→](docs/voice.md)
 - **Anki** cards written in your notes. [→](plugins/anki/README.md)
 - **Plugins** in sandboxed WebAssembly. [→](docs/plugins.md)
-- **Vim mode**, a command palette and editable keybindings. [→](docs/usage.md#keyboard)
+- **Vim mode**, a command palette and editable keybindings. [→](docs/keyboard.md)
 - **One SQLite file** per graph, in a documented format. [→](docs/storage.md)
 
 ## Coming from Logseq?
@@ -239,7 +239,7 @@ Get the [latest release](https://github.com/stokker-technologies/kastalia/releas
 | **macOS** 11+, Apple Silicon and Intel | `.dmg` or `.tar.gz` |
 | **Linux** x86_64 and arm64 | `.AppImage`, `.deb`, `.rpm` or `.tar.gz` |
 
-Apple and Microsoft don't know Kastalia yet, so the first start [needs your OK](docs/getting-started.md#install).
+Apple and Microsoft don't know Kastalia yet, so the first start [needs your OK](docs/installation.md).
 There is no web or mobile version.
 
 From 0.1.13 on, [minisign](https://jedisct1.github.io/minisign/) checks that a download is ours, with `SHA256SUMS` and

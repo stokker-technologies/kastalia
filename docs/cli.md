@@ -106,7 +106,7 @@ Without `--machine`, `kastalia share GRAPH` prints a share link for one person, 
 ## Commands
 
 - **`serve [GRAPH]`** runs the graph service for a graph the app does not have open, prints its
-  address and stops on Ctrl+C. Python scripts start it by themselves. See [SDKs](sdk.md).
+  address and stops on Ctrl+C. Python scripts start it by themselves. See [Graph Service](sdk.md).
 - **`mcp [GRAPH]`** speaks the Model Context Protocol on standard input and output, or over HTTP with
   `--http`. The graph must be open in the app or served by `kastalia serve`. See [MCP](mcp.md).
 - **`export GRAPH OUTPUT`** writes the whole graph, or the pages `--page` names with the pages filed
@@ -116,7 +116,7 @@ Without `--machine`, `kastalia share GRAPH` prints a share link for one person, 
   by the app. See [Graphs on a Server](#graphs-on-a-server) for one that syncs.
 
   `--format website` makes OUTPUT a folder of HTML files for any web host, called `--title` or else
-  after the graph. It holds only [public pages](usage.md#websites), and exporting to it again deletes
+  after the graph. It holds only [public pages](websites.md), and exporting to it again deletes
   the files of the last website that are no longer part of it.
 - **`auth login`**, **`auth logout`** and **`auth status`** log this device in to servers and out of
   them. See [Logging In](#logging-in).
@@ -150,11 +150,4 @@ arguments on to `kastalia serve` and `kastalia mcp`, so agents set up earlier ke
 go away in a later release.
 
 The sync server is a program of its own, `kastalia-server`, shipped as a Docker image. See
-[Server](server.md#commands).
-
-## In the Code
-
-`kastalia-cli` owns the command line. The app calls `kastalia_cli::dispatch` before it opens a
-window, and either gets the graph to open or exits with the command's code. The crate's own
-`kastalia-cli` binary is the same command line without the app; Windows installs it as
-`bin\kastalia.exe`, and tests and the Python SDK's tests run it.
+[Running a Server](server.md).

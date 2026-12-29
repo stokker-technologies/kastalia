@@ -128,5 +128,4 @@ Every error is a `kastalia.Error`: `NotServedError` when no server has the graph
 `DeniedError`, `AuthenticationError` and `UnavailableError`.
 
 [tour.py](examples/tour.py) and [watch.py](examples/watch.py) are complete scripts;
-[docs/sdk.md](https://github.com/stokker-technologies/kastalia/blob/dev/docs/sdk.md) describes the
-service underneath.
+[Python API](https://github.com/stokker-technologies/kastalia/blob/dev/docs/python.md) lists every call.

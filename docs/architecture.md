@@ -1,5 +1,8 @@
 # Architecture
 
+These notes are for people who work on the code. [How Kastalia Works](how-kastalia-works.md) is the public
+explanation.
+
 Kastalia is twenty-eight crates with dependencies pointing down the list, plus the client and plugin SDKs in `sdk/`.
 
 | Crate | Owns |
@@ -419,7 +422,7 @@ libraries, the effective `anki.typ` and finally the template. A missing template
 
 ## Bibliography
 
-The [bibliography](typst.md#bibliography) is the effective project's `bibliography.yml`.
+The [bibliography](citations.md#add-sources) is the effective project's `bibliography.yml`.
 `kastalia-bibliography` uses Hayagriva for parsing, serialization and CSL formatting.
 The background project pass parses the effective file and indexes each entry's
 original YAML and fingerprint. The project fingerprint distinguishes personal and
@@ -455,7 +458,7 @@ their lowercase matches Roboto's x-height. The math font is bundled, so nothing 
 from the system.
 
 `Snippets::evaluate` uses the same worker to compile up to 64 independent blocks per batch
-and read labelled [Anki notes](typst.md#anki-notes) in document order. The deadline grows
+and read labelled [Anki notes](anki.md) in document order. The deadline grows
 with the batch up to 15 seconds, and the cache keys each result by source, helpers and project.
 
 ## Export
@@ -557,8 +560,8 @@ A block with a `status` property is a task; its priority, `scheduled` and `deadl
 time log are properties too, each time log entry one member of the multi-valued `logbook` property
 holding a `Clock` (start, end, principal). `kastalia_domain::task` reads tasks and turns a status
 change into one `SetProperties` edit that also starts or stops the clock, so undo, SQLite, the op log
-and sync treat tasks like any other properties. [docs/tasks.md](tasks.md) describes the model, the
-app, the importer mapping and the service calls.
+and sync treat tasks like any other properties. [docs/task-properties.md](task-properties.md) describes the
+model, the importer mapping and the service calls, and [docs/tasks.md](tasks.md) the app.
 
 ## Templates
 
@@ -611,6 +614,91 @@ On larger graphs, building the search index overlaps loading merge state. A rest
 merge keeps the newest explicit scalar candidate even when masked by a birth or waiting
 for a missing node. SQLite retains the complete operation log for deduplication and transfer. [docs/storage.md](storage.md) is the format contract for other readers.
 
+## Command Line
+
+`kastalia-cli` owns the command line. The app calls `kastalia_cli::dispatch` before it opens a
+window, and either gets the graph to open or exits with the command's code. The crate's own
+`kastalia-cli` binary is the same command line without the app; Windows installs it as
+`bin\kastalia.exe`, and tests and the Python SDK's tests run it.
+
+## Accounts
+
+[Accounts and Security](accounts.md) shows what people see, and [sync](sync.md#end-to-end-encryption) the keys.
+
+| Where | What |
+| --- | --- |
+| `kastalia-crypto` | `phrase`, `cpace` and `pair` (the code), `identity`, `members`, `link` |
+| `kastalia-engine::sync::account` | Making accounts, signing in, codes, new keys, devices, plans |
+| `kastalia-engine::sync::login` | The device's side of a login in the browser |
+| `kastalia-engine::sync::sharing` | Member lists, links, graph keys |
+| `kastalia-server` | `login` (the provider's client) and `plans` (limits) |
+| `kastalia-storage::control` | What a server keeps, and the time limits |
+| `kastalia-gui` | `sign_in`, `phrase`, `account`, `server_settings`, `share`, `graphs` |
+| `kastalia-cli` | `kastalia auth` ([Command Line](cli.md#logging-in)) |
+
+The code exchange is Kastalia's own implementation of CPace, and nobody outside the project has
+reviewed it or the other protocols here yet.
+
+## Queries
+
+[Query Language](queries.md) is the language itself. `kastalia_domain::query` parses, highlights and checks the text. `kastalia_storage::query` compiles
+a statement to one SQL statement over six temporary views (`query_nodes`, `query_properties`,
+`query_values`, `query_tags`, `query_templates`, `query_links`), which keep the schema unchanged and
+give the compiler a stable contract. The most selective condition drives the scan and the rest run as
+indexed `EXISTS` lookups, inside the driver's own subquery where its tables can answer them.
+`kastalia_runtime::run_query` (behind `Workspace::run_query` and the engine's `Graph::run_query`) resolves page names and aliases and orders unsorted results in
+outline order. The app re-runs a query only while it is on screen and after a save that changed
+the graph, and caches the answer by text, graph revision and day.
+
+Benchmarks in `crates/kastalia-runtime/benches/query` run seven queries over a 100,000-block
+fixture. `tools/scripts/bench.py` fails a run over 10 ms per query (20 ms for the overdue scan,
+which reads every deadline).
+
+## Updates
+
+[Update Feed](updates.md) describes the feed, and [Releasing](releasing.md) how it is signed. `kastalia-update`
+holds the feed, the signature check and the install logic; the app's `updates` module schedules checks and
+shows the Software Update dialog.
+
+On the first start after an update, Kastalia opens a **What's New** page in the main window that holds
+the notes of every version since the one last seen, newest first under a heading each, at most ten.
+The notes are Kastalia pages from `assets/whats-new`, which every installer puts beside the app as
+`whats-new/` next to the organization pack, so they can show drawings, diagrams, pictures and animated GIFs
+offline, and none of them lands in the person's data. It is a built-in page, like Welcome to
+Kastalia from `assets/welcome`: a read-only outliner over a graph built from its folder in the cache
+directory, replaced each time it opens, shown in the main window's content area like All Pages, so
+Back returns to where the person was.
+
+`settings.toml` keeps only `whats_new`, the version last seen. A fresh install shows Welcome to
+Kastalia instead and counts its own version as seen; a build from before What's New shows only the
+latest notes. **Help > What's New** opens the ten latest versions again. `KASTALIA_WHATS_NEW`
+points the app at another folder, to preview a page being written.
+
+### The Windows Update Helper
+
+Windows will not let a running program's files be replaced, so the Windows setup ships a second,
+small program beside the app, `kastalia-update-helper.exe` (crate `kastalia-update-helper`, no
+dependencies beyond the standard library and one Win32 wait call). The app starts the helper from
+the staged update's own folder, so the helper never has to replace itself, and quits. The helper:
+
+1. Takes a lock file beside the staged update, so two helpers never swap at once.
+2. Waits for the app's process to exit (at most a minute).
+3. For each staged file, moves the installed copy into `.kastalia-update-backup` in the install
+   folder and copies the new one in, retrying for a few seconds when a virus scanner holds a file.
+4. If any step fails, removes the new copies and moves every old file back, so the install stays as
+   it was, and leaves a `failed` mark so the app drops that update instead of retrying it on every
+   launch.
+5. Points the uninstall entry's `DisplayVersion` (`HKCU\…\Uninstall\Kastalia`) at the new version,
+   so Apps & Features shows it.
+6. Starts the app again when the update came from **Restart to Update** or a launch.
+
+It logs to `helper.log` in the staged update's folder under the cache folder
+(`%LOCALAPPDATA%\Kastalia\Cache\updates\<version>`). Files a release no longer ships stay in the
+install folder until the next uninstall.
+
+Copies of 0.1.4 and earlier have no helper; they still update by running the new setup, which is why
+the feed keeps the Windows setup under its old key.
+
 ## Graph Service
 
 `kastalia-engine` serves a graph over gRPC on a loopback port for scripts, agents and the SDKs
@@ -618,12 +706,46 @@ for a missing node. SQLite retains the complete operation log for deduplication 
 for the graph it has open, or the thread `kastalia serve` runs. Edits commit through the workspace
 for the caller's principal, so they show in the app at once and only that principal's undo takes
 them back. A workspace opened for writing holds `graph.db.lock`, so one process writes a graph.
-[docs/sdk.md](sdk.md) describes the service and the SDKs, [docs/mcp.md](mcp.md) the MCP server
+[docs/sdk.md](sdk.md) describes the service, [docs/mcp.md](mcp.md) the MCP server
 built on it, and [docs/plugins.md](plugins.md) the plugin design that shares its principals.
 
 It differs from dokime's in two ways. The app's own GUI loop hosts it, not a separate daemon, because the
 workspace has a single owner; `kastalia serve` is the daemon for headless use. And clients find it
 through a file beside each graph rather than a fixed port, so several graphs can be served at once.
+
+`kastalia-engine` owns the service. Its `Graph` is the call-level API over a `Workspace`: reads by
+page, title, tree, tag, reference and search, and edits that each commit one `Edit` through the
+workspace, so they enter the undo history and reach SQLite like the app's own. A `Graph` either
+owns a workspace (headless), borrows the app's (`Graph::borrowed`), or wraps a read-only store.
+
+`Server::start` binds a loopback port and serves `GraphServer`. The server never touches the graph
+itself: each call becomes a job on a `Host` queue, and whoever owns the workspace runs the jobs.
+
+The Python SDK keeps the generated stubs and type hints checked in (`tools/generate.py`, checked by
+`mise run sdk:python:check`), and its tests serve a fresh graph. `sdk/rust/benches/client` measures loopback round
+trips: about 0.2 ms for `GetGraph`, 0.6 ms for a 400-block tree and 0.9 ms for an insert with its SQLite write in a
+small cloud container. `kastalia-engine`'s bench measures the same calls without the network.
+
+`mise run package` also builds a wheel for the platform with the command line inside
+(`sdk/python/hatch_build.py`), so `kastalia` lands beside `python` and a CI job needs no app. Every release
+carries them, on macOS one per processor. An install from the repository is Python code alone and looks for
+the command on the `PATH` and in the installed app.
+
+### MCP
+
+`kastalia_mcp::AgentRoutes` is the app's `/mcp` route, behind a `Gate` that admits tokens and names the
+graph; `kastalia-server` mounts it with `Server::pair_agent`, `unpair_agent`, `paired_agents`,
+`offer_to_agents` and `mcp_url`. Tokens are kept hashed in the server's `control.db`, and each agent has its own
+MCP sessions. The token matters even on loopback: Share From This Device opens a tunnel to the same server, and
+calls through it arrive from loopback too. The engine marks each call as a read or a write (`Access`), and the
+graph's owner decides (`Job::run` or `Job::decline`). The app learns what an agent changed from the change log
+after each agent call it runs, so the person's own edits pay nothing.
+
+`benches/mcp` measures a tool call end to end through an in-memory MCP transport and the loopback
+gRPC service: about 0.7 ms for `search`, 1.1 ms for `insert_block` with its SQLite write and 2.7 ms
+for `get_page` on a 400-block page (in a small cloud container), against 0.3 to 0.9 ms for the same
+gRPC calls alone; the rest is JSON. Tool handlers make one service call each, except that a page
+named by title is looked up first, and `get_journal` and `append_blocks` first find the day.
 
 ### Publishing to PyPI
 
@@ -826,33 +948,8 @@ names the pack's light or dark theme, and a user theme with a pack theme's name 
 
 ## Organization Pack
 
-The organization pack is the app's look and display identity as data, in the shape of the
-organization packs of other Stokker desktop apps: `assets/organization` in the repository,
-installed beside the app as `organization/`, which is where an organization or a person changes it
-for everyone who runs that install. The pack carries nothing specific to any organization; the
-default one names Kastalia and the project.
-
-| Path | Holds |
-| --- | --- |
-| `organization.toml` | The manifest (below) |
-| `themes/` | Colour themes in the theme file format; every file is offered, the light and dark ones first |
-| `logos/` | Logos named `<treatment>-on-<surface>`: `transparent` is the full logo with no background, `small` the same logo with less detail; the surface is what it is drawn on, not its ink. The PNGs are exports of the SVGs |
-| `icons/` | The app icon: `icon.svg` and its 1024 px export `icon.png`, the master `mise run icons` turns into `assets/icons`. `icon-small.svg` and its export `icon-small.png` are optional: a simpler drawing for the sizes up to 32 px. `icon-macos.svg` and `icon-macos.png`, optional too, are the icon on its tile for macOS |
-| `fonts/` | Optional TTF, OTF or TTC faces the manifest's families name |
-
-| Manifest key | Effect |
-| --- | --- |
-| `[app] label` | The app's name in the sidebar, window title, menus, About dialog, prompts and installers |
-| `[app] title_template` | The window title; `{app}` is the label |
-| `[app.organization] name`, `unit`, `website` | "Provided by" in the About dialog, linked when `website` is `https://`; the installers' publisher. A pack under another label also says it is based on Kastalia |
-| `[app.artwork] application` | The 1024 px PNG app icon: the Linux window icon at run time, and every installer and executable icon when a build is branded with the pack |
-| `[app.logos.<treatment>] on_light`, `on_dark` | The logos the sidebar, About dialog and lock screen draw |
-| `[theme] light`, `dark` | The themes the System choice follows, also what `base` names in theme files |
-| `[theme.fonts] sans`, `serif`, `mono`, `files` | Families for interface and block text, headings and names, and code; `files` registers the pack's faces. Roboto, Roboto Slab and Roboto Mono are built in |
-| `[theme.corner_radii] base`, `lg` | Control and card radii in pixels, 0 to 24 |
-| `[updates] mode`, `feed` | Defaults: `automatic` or `manual`, and the release feed or `"none"` (see [Updates](updates.md)) |
-| `[[servers]] name`, `url`, `description`, `default`, `hosted` | Servers Add Server suggests; a click fills in the address, and `default` opens the dialog with it. `hosted` also offers it on the first screen. Signing in still takes a code, a login or another device's approval |
-| `[installer] header_image`, `sidebar_image` | BMP images for the Windows setup's header (150 x 57) and Welcome and Finish pages (164 x 314) |
+[Organization Pack](organization-pack.md) describes the files, the manifest and branded builds. The default pack
+is `assets/organization`, in the shape of the organization packs of other Stokker desktop apps.
 
 `pack::locate` takes `KASTALIA_ORGANIZATION`, else the first folder with an `organization.toml`
 among `organization` beside the executable (Windows installers and portable archives),
@@ -865,28 +962,5 @@ organization, `palette(dark)`, `logo(treatment, dark)`, families and radii; `pac
 `pack::update_policy` read the installed manifest where no `App` exists yet, such as menus and the
 launch-time update install.
 
-What the pack cannot change is the executable's identity: its identifier, binary name, data and
-settings folders, `kastalia://` links and the update signing key stay compiled in, as do the
-Typst and PDF export fonts.
-
-### Branded Builds
-
-`mise run package --organization <folder>` builds installers that carry another pack. The script
-checks the pack (a label, an `application` PNG, BMP installer images, paths inside the pack, no
-links), copies it to `target/organization/pack` and makes the app icons from its artwork with
-`tools/scripts/icons.py`. The build then takes the pack's label as the product name of every
-installer and of the Windows executable's version resource, its organization as the publisher and
-company, its icons everywhere the default ones go, and its installer images in the Windows setup.
-A branded pack that names no `[updates] feed` ships with `feed = "none"`, no update feed at all,
-because the project's releases would replace the organization's build with the default one; an
-organization that runs its own feed names it, and signs its releases with its own key through
-`KASTALIA_UPDATE_KEY` at build time.
-
-The pack only ships things and sets defaults; it enforces nothing. What an organization enforces
-(plugin allowlists, allowed servers, locked settings) is the organization policy's job, an
-administrator-only file described in [Organization Policy](policy.md). Settings hold the person's
-choices within that policy. Policy wins, then the person's settings, then the pack, then the
-built-in defaults.
-
-Installers own the installed pack, so reinstalling or updating restores the shipped files; themes
-meant to survive updates belong in the settings folder's `themes`.
+`mise run package --organization` checks the pack, copies it to `target/organization/pack` and makes the app
+icons from its artwork with `tools/scripts/icons.py`.

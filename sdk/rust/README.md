@@ -45,5 +45,4 @@ async fn main() -> kastalia::Result<()> {
 `connect_to_url` with `token` reaches a server elsewhere. Every edit is made for the client's
 principal (`agent:sdk` unless named), and `undo` takes back only that principal's edits.
 
-See [docs/sdk.md](https://github.com/stokker-technologies/kastalia/blob/dev/docs/sdk.md) for the
-design and the full list of calls.
+[Rust API](https://github.com/stokker-technologies/kastalia/blob/dev/docs/rust.md) lists every call.

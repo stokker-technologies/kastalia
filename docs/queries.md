@@ -1,4 +1,4 @@
-# Query Blocks
+# Query Language
 
 A query block is a fenced block in the `query` language. It reads like a short report: a view
 word, then optional clauses, one per line. Results render live under the block and are the real
@@ -61,19 +61,4 @@ query blocks too.
 `RunQuery` on the graph service runs a query's text over the served graph and returns the table's
 columns and one row per match (id, kind, page, group, each cell as text); the Rust and Python SDKs
 call it as `query`, and the MCP server offers it as the `query` tool, so agents read the graph in
-the same language people write. See [SDKs](sdk.md) and [MCP](mcp.md).
-
-## Engine
-
-`kastalia_domain::query` parses, highlights and checks the text. `kastalia_storage::query` compiles
-a statement to one SQL statement over six temporary views (`query_nodes`, `query_properties`,
-`query_values`, `query_tags`, `query_templates`, `query_links`), which keep the schema unchanged and
-give the compiler a stable contract. The most selective condition drives the scan and the rest run as
-indexed `EXISTS` lookups, inside the driver's own subquery where its tables can answer them.
-`kastalia_runtime::run_query` (behind `Workspace::run_query` and the engine's `Graph::run_query`) resolves page names and aliases and orders unsorted results in
-outline order. The app re-runs a query only while it is on screen and after a save that changed
-the graph, and caches the answer by text, graph revision and day.
-
-Benchmarks in `crates/kastalia-runtime/benches/query` run seven queries over a 100,000-block
-fixture. `tools/scripts/bench.py` fails a run over 10 ms per query (20 ms for the overdue scan,
-which reads every deadline).
+the same language people write. See [Graph Service](sdk.md) and [MCP](mcp.md).

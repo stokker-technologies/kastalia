@@ -1,31 +1,15 @@
-# SDKs
+# Graph Service
 
-Scripts, agents and other tools read and edit graphs through the **graph service**, a gRPC API
-(`kastalia.graph.v1.GraphService`, in `proto/kastalia/graph/v1/graph.proto`). The SDKs are thin
-clients of it: the Rust crate `kastalia` in `sdk/rust` and the Python package
-`kastalia` in `sdk/python`. Neither links the engine, opens SQLite or holds graph state. Any other
-language can generate a client from the proto files.
+Scripts, agents and other tools read and edit graphs through the graph service, a gRPC API
+(`kastalia.graph.v1.GraphService`, in [`graph.proto`](../proto/kastalia/graph/v1/graph.proto)). The
+[Rust](rust.md) and [Python](python.md) SDKs are thin clients of it, and any other language can generate a
+client from the proto files. [How Kastalia Works](how-kastalia-works.md#one-program-writes-a-graph) explains who serves it.
 
-```
- Python SDK ─┐                       ┌─ desktop app (GUI thread owns the Workspace)
- Rust SDK  ──┼─ gRPC, loopback ──▶ GraphServer ──▶ host queue ──┤
- grpcurl   ──┘   bearer token                    └─ kastalia serve (a thread owns the Workspace)
-```
+## Serving a Graph
 
-## Engine and Service
-
-`kastalia-engine` owns the service. Its `Graph` is the call-level API over a `Workspace`: reads by
-page, title, tree, tag, reference and search, and edits that each commit one `Edit` through the
-workspace, so they enter the undo history and reach SQLite like the app's own. A `Graph` either
-owns a workspace (headless), borrows the app's (`Graph::borrowed`), or wraps a read-only store.
-
-`Server::start` binds a loopback port and serves `GraphServer`. The server never touches the graph
-itself: each call becomes a job on a `Host` queue, and whoever owns the workspace runs the jobs.
-
-- **The app** hosts the service for the graph it has open (`kastalia-gui`'s `service` module). Its
-  GUI loop runs each job on its own workspace, then redraws, so an SDK edit shows at once. Switching
-  graphs stops the old service and starts a new one. `KASTALIA_NO_SERVICE=1` turns it off.
-- **`kastalia serve <graph>`** hosts it without the app, on a thread that owns the workspace. Flags:
+- **The app** serves the graph it has open. Switching graphs stops the old service and starts a new one.
+  `KASTALIA_NO_SERVICE=1` turns it off.
+- **`kastalia serve <graph>`** hosts it without the app, in a process of its own. Flags:
   `--create`, `--read-only`, `--address`, `--token`, `--no-endpoint-file`. It prints the URL and
   stops on Ctrl+C. With a machine's token in `KASTALIA_TOKEN` it serves a temporary copy of that
   token's graph; see [Machines and CI](cli.md#machines-and-ci).
@@ -46,7 +30,7 @@ or `KASTALIA_SERVE_TOKEN` gives one, and compared in constant time. The server l
 connections use TCP no-delay.
 
 The service is plain HTTP/2 without TLS, because it is local. Reaching a graph on another machine
-belongs to `kastalia-server` (see [sync](sync.md)).
+belongs to `kastalia-server` (see [Sync and Encryption](sync-and-encryption.md)).
 
 ## Principals and Undo
 
@@ -54,7 +38,7 @@ Each call runs for a **principal** from the `x-kastalia-principal` header, `agen
 such as `agent:notes` or `script:backup`. The principal is the actor in the change log and owns its
 own undo history: `Undo` and `Redo` take back only that principal's edits, never the person's or
 another agent's. The person's principal, `local`, is refused, so a client cannot undo what the
-person did. Harmos keeps per-principal history; see [architecture](architecture.md#edits-and-history).
+person did.
 
 ## Calls
 
@@ -67,13 +51,13 @@ person did. Harmos keeps per-principal history; see [architecture](architecture.
 | Search and links | `Search` (pages first, then blocks), `ListTags`, `ListTagged`, `ListBacklinks`, `ListUnlinkedReferences`, `ListReferences` |
 | Tasks | `ListTasks` (optionally by status), `SetTaskStatus` (starts or stops the caller's time log entry; see [tasks](tasks.md)) |
 | Files | `ReadFile` (bytes by hash) |
-| Export | `ExportPages` (server stream of a summary, then each file's path and bytes; see [export](architecture.md#export)) |
+| Export | `ExportPages` (server stream of a summary, then each file's path and bytes) |
 | Changes | `ListChanges(after)`, `WatchChanges(after)` (server stream of change batches) |
 | Edits | `CreatePage` (with a nested outline, one edit), `EnsurePage`, `RenamePage` (rewrites references), `DeletePage`, `EnsureJournal`, `AppendOutline`, `InsertOutline` (a nested outline under a page or block, at a position), `InsertBlock`, `SetContent`, `MoveBlock`, `DeleteBlock`, `SetCollapsed`, `SetProperty` (unset value removes), `SetFavorite`, `SetDescription`, `SetTags`, `AttachFile`, `DetachFile` |
 | History | `Undo`, `Redo` |
 
 Every `PageInfo`, `Block` and `BlockInfo` carries a `Metadata` message: `identifier`, `label` and `description` (pages only), `tags`, `attributes` and
-`created_at_ms`/`updated_at_ms`; see [architecture](architecture.md#metadata). `QueryPages` and
+`created_at_ms`/`updated_at_ms`; see [Metadata](#metadata). `QueryPages` and
 `QueryBlocks` take a `NodeQuery`: tags the node must all carry, attribute conditions (a key, and
 optionally a value), created and updated bounds, a `QuerySort` (label, created, updated or an
 attribute), `descending` and `limit`. The Rust SDK sends `NodeQuery` as is; the Python SDK takes
@@ -100,57 +84,17 @@ graph and the `local` principal; `INVALID_ARGUMENT`; `UNAVAILABLE` when the grap
 The service streams changes rather than pushing over a bidirectional stream, so it also works
 behind gRPC-Web proxies.
 
-## Rust SDK
+## Metadata
 
-```rust
-let mut graph = kastalia::Client::builder().principal("agent:notes").connect_to_graph("graphs/default").await?;
-let page = graph.create_page("Reading List", &[Outline::new("Books").child("The Odyssey".into())]).await?;
-graph.set_property(&page, "due", Value::date(2026, 12, 24)).await?;
-```
+Pages and blocks describe themselves in one shape, so All Pages, queries, the SDKs and MCP sort and filter the
+same fields:
 
-Async on tokio and tonic; results are the generated messages, re-exported as `kastalia::proto`.
-`examples/tour.rs` and `examples/watch.rs` show a full session; `benches/client` measures loopback
-round trips (about 0.2 ms for `GetGraph`, 0.6 ms for a 400-block tree, 0.9 ms for an insert with
-its SQLite write in a small cloud container), and `kastalia-engine`'s bench the same calls without the
-network.
-
-## Python SDK
-
-```python
-with kastalia.connect(principal="agent:notes") as graph:
-    page = graph.create_page("Reading List", Outline("Books", "TODO The Odyssey"))
-    page.properties["due"] = datetime.date(2026, 12, 24)
-    for change in graph.watch():
-        print(change.actor, change.action, graph.get(change))
-```
-
-`connect` takes a graph's name in the app (read from `graphs.toml`), its folder, or nothing for the
-one graph the app has open, and calls `GetGraph` so a missing server fails there. When nothing serves
-the graph it runs `kastalia serve` with `KASTALIA_SERVE_STDIN` set, so the server ends with the script
-however the script ends, and `Graph.close` ends it sooner. That also reaches graphs that are only on a
-[server](cli.md#graphs-on-a-server). The server belongs to the script that started it: a second script
-may use it, and loses it when the first one ends. The API is
-objects rather than the service's messages, which stay internal:
-
-- `Graph` finds and creates: `page`, `journal`, `get`, `pages`, `blocks`, `tasks`, `search`, `query`,
-  `export`, `create_page`, `changes`, `watch`, `undo`.
-- `Page` and `Block` read as attributes and edit by assignment and methods, one call and one undo
-  step each: `block.status = "doing"`, `page.properties["due"] = date`, `page.append(...)`,
-  `block.move(...)`. `properties` is a mutable mapping of Python values.
-- `Outline(text, *children)` is a block to write; a plain string is one without children.
-
-A page or block keeps the last message read about it. Its own edits and this client's undo and redo
-drop that message, so the next look reads again; children lists are dropped after any edit by the
-client. `refresh()` picks up other writers' edits. A page reads its whole outline in one `GetTree`.
-
-Pure Python on `grpcio` and `protobuf`, synchronous, Python 3.11 or later, with the generated
-stubs and type hints checked in (`tools/generate.py`, checked by `mise run sdk:python:check`). Its
-tests serve a fresh graph. Typed errors (`NotFoundError`, `RefusedError`, `DeniedError` and so on)
-wrap the gRPC codes.
-
-### Wheels
-
-`mise run package` also builds a wheel for the platform with the command line inside
-(`sdk/python/hatch_build.py`), so `kastalia` lands beside `python` and a CI job needs no app. Every release
-carries them, on macOS one per processor. An install from the repository is Python code alone and looks for
-the command on the `PATH` and in the installed app.
+| Field | Page | Block |
+| --- | --- | --- |
+| identity | the UUID | the UUID |
+| `identifier` | readable, from the title: `projects/kastalia-v2`, a journal's `2026-12-16` | none |
+| `label` | the title | none: the text is the label |
+| `description` | the `description` property | none |
+| `tags` | the `tags` property's members | the `tags` property's members, then the `#tags` in its text |
+| `attributes` | other visible properties | other visible properties |
+| `created_at` / `updated_at` | the node row's times; `updated_at` counts the page's blocks | the node row's times |
