@@ -51,6 +51,8 @@ export default defineConfig({
   base,
   outDir: "../../target/docs/site",
   trailingSlash: "always",
+  // The Logos Come From `branding`, Outside the Site.
+  vite: { server: { fs: { allow: [root] } } },
   redirects: Object.fromEntries(PAGES.flatMap(({ was, slug }) => (was ? [[`/${was}/`, `${base}${slug}/`]] : []))),
   markdown: { processor: unified({ remarkPlugins: [remarkGuides({ root, base, source })] }) },
   integrations: [
@@ -58,8 +60,8 @@ export default defineConfig({
       title: "Kastalia",
       favicon: "/favicon.svg",
       logo: {
-        light: "./assets/logos/small-on-light.svg",
-        dark: "./assets/logos/small-on-dark.svg",
+        light: "../../branding/simplified-free-light-plain.svg",
+        dark: "../../branding/simplified-free-dark-plain.svg",
       },
       customCss: ["./src/theme.css"],
       // Code Takes Its Colours From the Theme File.

@@ -8,7 +8,7 @@
 #
 #   organization.toml   this manifest
 #   themes/             colour themes, one TOML or JSON file each; every one is offered in the theme menu
-#   logos/              logos, named `<treatment>-on-<surface>`; the PNGs are exports of the SVGs
+#   logos/              logos, `-light` for light surfaces and `-dark` for dark ones, copied from `branding/`
 #   icons/              the operating system's app icon; `icon.png` (1024 px) is the master installers bake in
 #                       and the optional `icon-small.png` a simpler drawing for sizes up to 64 px
 #   fonts/              optional font files (TTF or OTF) the themes' families name
@@ -38,12 +38,12 @@ application = "icons/icon.png"
 # with no background of its own; `small` is the same logo with less detail, for the sidebar. A pack
 # without a `small` one uses its `transparent` logo there. SVG, PNG, JPEG, WebP, GIF and BMP work.
 [app.logos.transparent]
-on_light = "logos/transparent-on-light.svg"
-on_dark = "logos/transparent-on-dark.svg"
+on_light = "logos/detailed-free-light-plain.svg"
+on_dark = "logos/detailed-free-dark-plain.svg"
 
 [app.logos.small]
-on_light = "logos/small-on-light.svg"
-on_dark = "logos/small-on-dark.svg"
+on_light = "logos/simplified-free-light-plain.svg"
+on_dark = "logos/simplified-free-dark-plain.svg"
 
 # The themes the System choice follows, light and dark. They are also what `base` names in theme files.
 [theme]

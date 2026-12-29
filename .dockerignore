@@ -3,4 +3,5 @@ target/
 **/target/
 .git/
 assets/
+branding/
 sdk/python/
