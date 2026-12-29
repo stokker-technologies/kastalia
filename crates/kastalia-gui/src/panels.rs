@@ -356,7 +356,13 @@ impl Outliner {
                     )
                 })
                 .child(step(2, "Create a token for the agent, then add Kastalia to it with the command or the configuration below."))
-                .when_some(url.clone(), |stack, _| stack.child(h_stack().gap_2().child(pair("pair-claude-code", "Token for Claude Code", CLAUDE_CODE)).child(pair("pair-other", "Token for Another Agent", PAIRED))))
+                .when_some(url.clone(), |stack, _| {
+                    stack.child(h_stack().gap_2().child(pair("pair-claude-code", "Token for Claude Code", CLAUDE_CODE)).child(pair(
+                        "pair-other",
+                        "Token for Another Agent",
+                        PAIRED,
+                    )))
+                })
                 .when_some(fresh, |stack, (principal, pairing)| {
                     let name = crate::agents::Identity::of(&principal).name;
                     stack
@@ -371,13 +377,11 @@ impl Outliner {
                 .child(step(4, "Its edits then show here in its colour, with Undo Last taking back only that agent's changes."))
                 .when(!paired_rows.is_empty(), |stack| stack.child(label("Paired Agents", &palette)).children(paired_rows))
                 .when_some(stdio, |stack, pairing| {
-                    stack
-                        .child(snippet("pair-json", "Agents That Start a Command", pairing.json, &palette, cx))
-                        .child(note(
-                            "This starts `kastalia mcp` for this graph and needs no token. Change agent:assistant to the agent's name, such as \
+                    stack.child(snippet("pair-json", "Agents That Start a Command", pairing.json, &palette, cx)).child(note(
+                        "This starts `kastalia mcp` for this graph and needs no token. Change agent:assistant to the agent's name, such as \
                              agent:desktop, to tell agents apart here. Add --read-only to let it read but never change the graph. \
                              docs/mcp.md has every option.",
-                        ))
+                    ))
                 })
                 .when(folder.is_none(), |stack| stack.child(note("This graph is in memory only, so no agent can reach it."))),
         )

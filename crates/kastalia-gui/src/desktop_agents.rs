@@ -17,16 +17,17 @@
 // Standard Library Imports
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 // Third Party Imports
-use gpui_kit::{Context, SharedString};
+use gpui_kit::{AppContext as _, Context, SharedString};
 use toml_edit::{DocumentMut, Item, Table, value};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 // Local Imports
 use crate::app::Outliner;
-use crate::system::{self, Opening};
+use crate::system;
 
 /* === Constants === */
 
@@ -42,6 +43,14 @@ const ENTRY: &str = "server/README.txt";
 /// The choices a person may have made for the connection in ChatGPT, kept when it is made again.
 const KEPT: [&str; 6] =
     ["default_tools_approval_mode", "tools", "enabled_tools", "disabled_tools", "startup_timeout_sec", "tool_timeout_sec"];
+
+/// Starts the packaged Claude, the one Windows' installer sets up, with the bundle. The package
+/// registers no file types, so Windows opens no bundle by itself, but Claude takes one it is started with.
+#[cfg(windows)]
+const START_CLAUDE: &str = "$ErrorActionPreference = 'Stop'; \
+    $claude = Get-AppxPackage -Name '*Claude*' | Where-Object PackageFamilyName -in 'Claude_pzs8sxrjxfjjc', 'AnthropicPBC.Claude_fnn82j28hfe8t' | \
+    Select-Object -First 1; \
+    Start-Process -FilePath (Join-Path $claude.InstallLocation 'app\\Claude.exe') -ArgumentList ('\"' + $env:KASTALIA_BUNDLE + '\"')";
 
 /* === Enums === */
 
@@ -96,16 +105,15 @@ impl DesktopAgent {
                 let failed = |error: &dyn std::fmt::Display| format!("Cannot write {}: {error}", file.display());
                 let bundle = launch.bundle(crate::pack::label(), icon).map_err(|error| failed(&error))?;
                 std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(&file, bundle)).map_err(|error| failed(&error))?;
-                if open_in_claude(&file) == Opening::Done {
-                    return Ok(
-                        "Claude asks whether to install Kastalia. Choose Install there, then ask Claude about your notes.".to_owned()
-                    );
+                let path = file.display();
+                if open_in_claude(&file) {
+                    return Ok(format!(
+                        "Claude opens and asks whether to install Kastalia. Choose Install there, then ask Claude about your notes. If it \
+                         does not ask, open Settings > Extensions in Claude and drag this file there: {path}"
+                    ));
                 }
                 system::open(&folder);
-                Ok(format!(
-                    "Claude did not open by itself. Open Settings > Extensions in Claude Desktop and drag this file there: {}",
-                    file.display()
-                ))
+                Ok(format!("Open Settings > Extensions in Claude Desktop and drag this file there: {path}"))
             }
             Self::ChatGpt => {
                 let file = codex_settings();
@@ -213,15 +221,24 @@ impl Outliner {
 
 /* === Private Functions === */
 
-/// Opens `bundle` in Claude Desktop, which asks the person whether to install it.
-fn open_in_claude(bundle: &Path) -> Opening {
+/// Opens `bundle` in Claude Desktop, which asks the person whether to install it. False when Claude
+/// could not be started with it.
+fn open_in_claude(bundle: &Path) -> bool {
+    let started = |command: &mut Command| command.status().is_ok_and(|status| status.success());
     if cfg!(target_os = "macos") {
         // Named, So That No Other App That Unpacks Archives Takes the File.
-        let opened = std::process::Command::new("open").args(["-a", "Claude"]).arg(bundle).status();
-        return if opened.is_ok_and(|status| status.success()) { Opening::Done } else { Opening::NoApp };
+        return started(Command::new("open").args(["-a", "Claude"]).arg(bundle));
+    }
+    #[cfg(windows)]
+    {
+        let mut start = Command::new("powershell");
+        start.args(["-NoProfile", "-NonInteractive", "-Command", START_CLAUDE]).env("KASTALIA_BUNDLE", bundle);
+        kastalia_worker::hide_window(&mut start);
+        started(&mut start) || system::open(bundle) == system::Opening::Done
     }
     // On Linux a Bundle Counts as Any Archive, So the Archive Manager Would Open.
-    if cfg!(windows) { system::open(bundle) } else { Opening::NoApp }
+    #[cfg(not(windows))]
+    false
 }
 
 /// The settings file the ChatGPT desktop app shares with Codex.
