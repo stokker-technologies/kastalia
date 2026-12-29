@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "kastalia": {
+      "command": "kastalia",
+      "args": ["mcp", "--open", "--principal", "agent:claude"]
+    }
+  }
+}

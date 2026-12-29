@@ -68,6 +68,7 @@ PUBLIC_KEY = r"RW[A-Za-z0-9+/]{54}"
 CARRIERS = {
     "sdk/python/pyproject.toml": r'(?m)^(version = ")[^"]+(")',
     "sdk/python/uv.lock": r'(name = "kastalia"\nversion = ")[^"]+(")',
+    "integrations/claude/.claude-plugin/plugin.json": r'(?m)^(  "version": ")[^"]+(")',
 }
 
 

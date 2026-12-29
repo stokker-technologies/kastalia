@@ -493,7 +493,7 @@ impl Follow {
 #[tool_router(router = read_tools)]
 impl GraphTools {
     /// Finds pages by title, then blocks by text.
-    #[tool(annotations(read_only_hint = true))]
+    #[tool(title = "Search Notes", annotations(read_only_hint = true))]
     async fn search(&self, Parameters(args): Parameters<SearchArgs>) -> Answer<Hits> {
         let hits = self.client()?.search(&args.query, args.limit.unwrap_or(20)).await.map_err(fail)?;
         Ok(Json(Hits {
@@ -503,7 +503,7 @@ impl GraphTools {
 
     /// Lists pages with their ids, tags, description, properties and times; filters by tags,
     /// properties and times, and sorts by title, time or a property.
-    #[tool(annotations(read_only_hint = true))]
+    #[tool(title = "List Pages", annotations(read_only_hint = true))]
     async fn list_pages(&self, Parameters(args): Parameters<ListPagesArgs>) -> Answer<Pages> {
         let prefix = args.prefix.as_deref().map(str::to_lowercase);
         let time = |text: &Option<String>| text.as_deref().map(parse_instant).transpose();
@@ -542,14 +542,14 @@ impl GraphTools {
     }
 
     /// Reads a page: its properties and nested blocks with their ids.
-    #[tool(annotations(read_only_hint = true))]
+    #[tool(title = "Read Page", annotations(read_only_hint = true))]
     async fn get_page(&self, Parameters(args): Parameters<PageArgs>) -> Answer<PageView> {
         let id = self.resolve(&args.page).await?;
         Ok(Json(self.page_view(&id).await?))
     }
 
     /// Reads one block with its page, parent and position.
-    #[tool(annotations(read_only_hint = true))]
+    #[tool(title = "Read Block", annotations(read_only_hint = true))]
     async fn get_block(&self, Parameters(args): Parameters<IdArgs>) -> Answer<BlockDetail> {
         match self.client()?.block(&args.id).await.map_err(fail)? {
             Some(block) => Ok(Json(block.into())),
@@ -558,7 +558,7 @@ impl GraphTools {
     }
 
     /// Lists the most recent journal days.
-    #[tool(annotations(read_only_hint = true))]
+    #[tool(title = "List Journal Days", annotations(read_only_hint = true))]
     async fn list_journals(&self, Parameters(args): Parameters<ListJournalsArgs>) -> Answer<Pages> {
         let mut journals = self.client()?.journals().await.map_err(fail)?;
         journals.sort_by(|left, right| {
@@ -570,7 +570,7 @@ impl GraphTools {
     }
 
     /// Reads a day's journal page, today unless a date is given.
-    #[tool(annotations(read_only_hint = true))]
+    #[tool(title = "Read Journal", annotations(read_only_hint = true))]
     async fn get_journal(&self, Parameters(args): Parameters<JournalArgs>) -> Answer<PageView> {
         let date = match &args.date {
             Some(text) => views::parse_day(text)?,
@@ -583,7 +583,7 @@ impl GraphTools {
     }
 
     /// Lists blocks that link to a page, grouped by the page they are on.
-    #[tool(annotations(read_only_hint = true))]
+    #[tool(title = "Find Links to a Page", annotations(read_only_hint = true))]
     async fn get_backlinks(&self, Parameters(args): Parameters<BacklinksArgs>) -> Answer<Backlinks> {
         let page = self.resolve(&args.page).await?;
         let mut client = self.client()?;
@@ -597,7 +597,7 @@ impl GraphTools {
 
     /// Lists blocks that quote or embed a block, by its label (`@label`, `#embed(<label>)`) or its id (`((id))`),
     /// grouped by the page they are on.
-    #[tool(annotations(read_only_hint = true))]
+    #[tool(title = "Find References to a Block", annotations(read_only_hint = true))]
     async fn get_block_references(&self, Parameters(args): Parameters<IdArgs>) -> Answer<BlockReferences> {
         let groups = self.client()?.block_references(&args.id).await.map_err(fail)?;
         Ok(Json(BlockReferences {
@@ -606,7 +606,7 @@ impl GraphTools {
     }
 
     /// Lists tags, from block text and page or block tags, with how many pages and blocks carry each.
-    #[tool(annotations(read_only_hint = true))]
+    #[tool(title = "List Tags", annotations(read_only_hint = true))]
     async fn list_tags(&self) -> Answer<Tags> {
         let tags = self.client()?.tags().await.map_err(fail)?;
         Ok(Json(Tags {
@@ -615,7 +615,7 @@ impl GraphTools {
     }
 
     /// Lists the pages and blocks carrying a tag.
-    #[tool(annotations(read_only_hint = true))]
+    #[tool(title = "Find Tagged Notes", annotations(read_only_hint = true))]
     async fn get_tagged(&self, Parameters(args): Parameters<TagArgs>) -> Answer<Tagged> {
         let mut client = self.client()?;
         let blocks = client.tagged(&args.tag).await.map_err(fail)?;
@@ -628,7 +628,7 @@ impl GraphTools {
 
     /// Runs a query in Kastalia's query language, the one query blocks hold, and returns the matching
     /// pages and blocks with any table columns' values.
-    #[tool(annotations(read_only_hint = true))]
+    #[tool(title = "Run Query", annotations(read_only_hint = true))]
     async fn query(&self, Parameters(args): Parameters<QueryArgs>) -> Answer<QueryAnswer> {
         let found = self.client()?.query_with(&args.query, None, args.limit.unwrap_or(200).max(1)).await.map_err(fail)?;
         let columns: Vec<String> = found.columns.iter().map(|column| column.field.clone()).collect();
@@ -651,7 +651,7 @@ impl GraphTools {
     }
 
     /// Lists tasks (blocks with a status) in page order, with priority, dates and logged time.
-    #[tool(annotations(read_only_hint = true))]
+    #[tool(title = "List Tasks", annotations(read_only_hint = true))]
     async fn list_tasks(&self, Parameters(args): Parameters<ListTasksArgs>) -> Answer<Tasks> {
         let statuses = match &args.statuses {
             None => vec![TaskStatus::Todo, TaskStatus::Doing],
@@ -667,7 +667,7 @@ impl GraphTools {
     /// Exports pages as one PDF or PDF/A, as Markdown, or as a website of HTML files, into a new
     /// temporary folder on the computer this server runs on, and returns its path. Copy the result to
     /// where it should stay. A website holds only the pages the graph makes public.
-    #[tool(annotations(read_only_hint = false, destructive_hint = false))]
+    #[tool(title = "Export Pages", annotations(read_only_hint = false, destructive_hint = false))]
     async fn export_pages(&self, Parameters(args): Parameters<ExportArgs>) -> Answer<Exported> {
         let (format, name) = match args.format.as_deref().unwrap_or("pdf") {
             "pdf" => (ExportFormat::Pdf, "export.pdf"),
@@ -707,7 +707,7 @@ impl GraphTools {
 #[tool_router(router = write_tools)]
 impl GraphTools {
     /// Creates a page with a nested outline, as one undoable edit.
-    #[tool(annotations(read_only_hint = false, destructive_hint = false))]
+    #[tool(title = "Create Page", annotations(read_only_hint = false, destructive_hint = false))]
     async fn create_page(&self, Parameters(args): Parameters<CreatePageArgs>) -> Answer<Created> {
         let blocks = args.blocks.iter().map(OutlineInput::outline).collect::<Result<Vec<_>, _>>()?;
         let id = self.client()?.create_page(&args.title, &blocks).await.map_err(fail)?;
@@ -715,7 +715,7 @@ impl GraphTools {
     }
 
     /// Appends a nested outline to the end of a page, or of today's journal, as one undoable edit.
-    #[tool(annotations(read_only_hint = false, destructive_hint = false))]
+    #[tool(title = "Append Blocks", annotations(read_only_hint = false, destructive_hint = false))]
     async fn append_blocks(&self, Parameters(args): Parameters<AppendArgs>) -> Answer<Appended> {
         let blocks = args.blocks.iter().map(OutlineInput::outline).collect::<Result<Vec<_>, _>>()?;
         let page = match &args.page {
@@ -727,7 +727,7 @@ impl GraphTools {
     }
 
     /// Inserts one block under a page or block; at the end unless a position is given.
-    #[tool(annotations(read_only_hint = false, destructive_hint = false))]
+    #[tool(title = "Insert Block", annotations(read_only_hint = false, destructive_hint = false))]
     async fn insert_block(&self, Parameters(args): Parameters<InsertArgs>) -> Answer<Created> {
         let position = args.position.position()?;
         let id = self.client()?.insert_block(&args.parent, position, &args.content).await.map_err(fail)?;
@@ -735,7 +735,7 @@ impl GraphTools {
     }
 
     /// Replaces a block's text, folds or unfolds it, or both.
-    #[tool(annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = true))]
+    #[tool(title = "Edit Block", annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = true))]
     async fn update_block(&self, Parameters(args): Parameters<UpdateArgs>) -> Answer<Changed> {
         if args.content.is_none() && args.collapsed.is_none() {
             return Err("give content, collapsed or both".into());
@@ -750,7 +750,7 @@ impl GraphTools {
     }
 
     /// Moves a block, with its children, under a new parent; at the end unless a position is given.
-    #[tool(annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true))]
+    #[tool(title = "Move Block", annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true))]
     async fn move_block(&self, Parameters(args): Parameters<MoveArgs>) -> Answer<Changed> {
         let position = args.position.position()?;
         self.client()?.move_block(&args.id, &args.parent, position).await.map_err(fail)?;
@@ -758,14 +758,14 @@ impl GraphTools {
     }
 
     /// Deletes a block and its children; undo brings them back.
-    #[tool(annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = true))]
+    #[tool(title = "Delete Block", annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = true))]
     async fn delete_block(&self, Parameters(args): Parameters<IdArgs>) -> Answer<Changed> {
         self.client()?.delete_block(&args.id).await.map_err(fail)?;
         Ok(Json(Changed { id: args.id }))
     }
 
     /// Sets a typed property on a page or block, or removes it with a null value.
-    #[tool(annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = true))]
+    #[tool(title = "Set Property", annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = true))]
     async fn set_property(&self, Parameters(args): Parameters<PropertyArgs>) -> Answer<Changed> {
         let mut client = self.client()?;
         match views::value_from_json(&args.value)? {
@@ -776,7 +776,7 @@ impl GraphTools {
     }
 
     /// Sets a page's description; an empty one removes it.
-    #[tool(annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = true))]
+    #[tool(title = "Set Description", annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = true))]
     async fn set_description(&self, Parameters(args): Parameters<DescriptionArgs>) -> Answer<Changed> {
         let id = self.resolve(&args.page).await?;
         self.client()?.set_description(&id, &args.description).await.map_err(fail)?;
@@ -785,7 +785,7 @@ impl GraphTools {
 
     /// Replaces a page's or block's own tags. A block's inline #tags are part of its text: change
     /// them with update_block.
-    #[tool(annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = true))]
+    #[tool(title = "Set Tags", annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = true))]
     async fn set_tags(&self, Parameters(args): Parameters<TagsArgs>) -> Answer<Changed> {
         let mut client = self.client()?;
         let id = match not_an_id(client.block(&args.node).await)? {
@@ -799,7 +799,7 @@ impl GraphTools {
 
     /// Moves a block to a task status as one undoable edit: doing starts your time log entry, and any
     /// other status stops it.
-    #[tool(annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true))]
+    #[tool(title = "Set Task Status", annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true))]
     async fn set_task_status(&self, Parameters(args): Parameters<TaskStatusArgs>) -> Answer<Changed> {
         let status = task_status(args.status.as_deref())?;
         self.client()?.set_task_status(&args.id, status).await.map_err(fail)?;
@@ -807,7 +807,7 @@ impl GraphTools {
     }
 
     /// Undoes your own most recent edit; the person's edits are never touched.
-    #[tool(annotations(read_only_hint = false, destructive_hint = true))]
+    #[tool(title = "Undo Own Edit", annotations(read_only_hint = false, destructive_hint = true))]
     async fn undo(&self) -> Answer<History> {
         Ok(Json(History {
             changed: self.client()?.undo().await.map_err(fail)?,
@@ -815,7 +815,7 @@ impl GraphTools {
     }
 
     /// Redoes your own most recently undone edit.
-    #[tool(annotations(read_only_hint = false, destructive_hint = true))]
+    #[tool(title = "Redo Own Edit", annotations(read_only_hint = false, destructive_hint = true))]
     async fn redo(&self) -> Answer<History> {
         Ok(Json(History {
             changed: self.client()?.redo().await.map_err(fail)?,

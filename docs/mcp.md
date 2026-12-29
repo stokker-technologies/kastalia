@@ -84,7 +84,7 @@ value, or to `null` to require the key), `created_after`/`created_before`/`updat
 `updated_before` (`YYYY-MM-DD` or RFC 3339), `sort` (`title`, `created_at`, `updated_at` or a
 property key) and `descending`.
 
-Tool names are snake_case, as is usual for MCP.
+Tool names are snake_case, as is usual for MCP, and each has a title for people.
 Positions are `first`, `last`, an index, or `before`/`after` a sibling id. Property values are
 JSON: strings, numbers, booleans, `{"date": "2026-12-24"}`, `{"node": "<id>"}` and, for time log
 entries, `{"clock": {"start": <ms>, "end": <ms or null>, "principal": "..."}}`. Results are

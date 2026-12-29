@@ -7,8 +7,8 @@
 `branding/logo.svg` is the single source and `mise run logo` makes the logo files beside it. This
 puts them where the app needs them: the default organization pack's logos and icon, `assets/icons/`,
 which the installers bake in (PNG sizes for Linux, `icon.ico` for the Windows executable, its
-shortcuts and the setup, `icon.icns` for the macOS bundle), the Welcome page's picture and the
-documentation site's favicon.
+shortcuts and the setup, `icon.icns` for the macOS bundle), the Welcome page's picture, the Claude
+integration's icon and the documentation site's favicon.
 The macOS icon keeps Apple's grid margin (824 of 1024 px), so it sits at the size of other Dock
 icons; the other platforms draw the icon edge to edge.
 
@@ -33,6 +33,7 @@ BRANDING = ROOT / "branding"
 PACK = ROOT / "assets" / "organization"
 OUTPUT = ROOT / "assets" / "icons"
 WELCOME = ROOT / "assets" / "welcome" / "assets" / "kastalia.png"
+CLAUDE = ROOT / "integrations" / "claude" / "icon.png"
 FAVICON = ROOT / "sites" / "docs" / "public" / "favicon.svg"
 
 sys.path.insert(0, str(ROOT / "tools"))
@@ -69,7 +70,7 @@ def main() -> None:
 
 
 def place() -> None:
-    """Puts the logo files into the default pack, the Welcome page and the documentation site."""
+    """Puts the logo files into the default pack, the Welcome page, the Claude integration and the documentation site."""
     for drawing in ("detailed", "simplified"):
         for color in ("light", "dark"):
             name = f"{drawing}-free-{color}-plain.svg"
@@ -78,6 +79,7 @@ def place() -> None:
     text(PACK / "icons" / "icon.svg", cropped((BRANDING / "simplified-tile-dark-edge.svg").read_text(encoding="utf-8")))
     logo.icon(1024).save(PACK / "icons" / "icon.png", optimize=True)
     logo.raster(cropped((BRANDING / "detailed-tile-dark-edge.svg").read_text(encoding="utf-8")), 128).save(WELCOME, optimize=True)
+    logo.icon(512).save(CLAUDE, optimize=True)
     text(FAVICON, adaptive((BRANDING / "simplified-free-light-plain.svg").read_text(encoding="utf-8")))
 
 
