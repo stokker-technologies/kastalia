@@ -51,6 +51,8 @@ export default defineConfig({
   base,
   outDir: "../../target/docs/site",
   trailingSlash: "always",
+  // The Logos Come From `branding`, Outside the Site.
+  vite: { server: { fs: { allow: [root] } } },
   redirects: Object.fromEntries(PAGES.flatMap(({ was, slug }) => (was ? [[`/${was}/`, `${base}${slug}/`]] : []))),
   markdown: { processor: unified({ remarkPlugins: [remarkGuides({ root, base, source })] }) },
   integrations: [
