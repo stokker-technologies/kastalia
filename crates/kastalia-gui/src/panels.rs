@@ -374,8 +374,9 @@ impl Outliner {
                     stack
                         .child(snippet("pair-json", "Agents That Start a Command", pairing.json, &palette, cx))
                         .child(note(
-                            "This starts `kastalia mcp` for this graph and needs no token. Change agent:assistant to the agent's name, such as agent:desktop, to tell agents apart here. Add --read-only to let it read \
-                             but never change the graph. docs/mcp.md has every option.",
+                            "This starts `kastalia mcp` for this graph and needs no token. Change agent:assistant to the agent's name, such as \
+                             agent:desktop, to tell agents apart here. Add --read-only to let it read but never change the graph. \
+                             docs/mcp.md has every option.",
                         ))
                 })
                 .when(folder.is_none(), |stack| stack.child(note("This graph is in memory only, so no agent can reach it."))),
