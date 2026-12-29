@@ -1,8 +1,5 @@
 <h1 align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/organization/logos/transparent-on-dark.svg">
-    <img src="assets/organization/logos/transparent-on-light.svg" width="140" alt="">
-  </picture>
+  <img src="branding/detailed-tile-dark-edge.svg" width="180" alt="">
   <br>
   Kastalia
 </h1>

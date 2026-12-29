@@ -6,6 +6,7 @@ run-name: Docs Image / ${{ inputs.tag || github.ref_name }}
     branches:
     - dev
     paths: &paths
+    - branding/**
     - docs/**
     - sites/docs/**
     - sdk/*/README.md

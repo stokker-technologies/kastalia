@@ -132,8 +132,12 @@ description = "Generate Checked-In Protocol Bindings"
 usage = 'flag "--check" help="Fail When the Bindings Drift From the Proto Files"'
 run = "cargo run --locked -q -p kastalia-protocol --example generate{% if usage.check %} -- --check{% endif %}"
 
+[tasks.logo]
+description = "Generate the Logo Files"
+run = "uv run --script tools/logo.py"
+
 [tasks.icons]
-description = "Regenerate the App Icons From the Organization Pack's Icon"
+description = "Regenerate the App Icons and the Logos the App and Its Site Carry"
 run = "uv run --script tools/scripts/icons.py"
 
 [tasks.test]

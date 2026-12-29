@@ -50,10 +50,10 @@ const EMBEDDED: &[(&str, &[u8])] = &[
     ("organization.toml", include_bytes!("../../../assets/organization/organization.toml")),
     ("themes/light.toml", include_bytes!("../../../assets/organization/themes/light.toml")),
     ("themes/dark.toml", include_bytes!("../../../assets/organization/themes/dark.toml")),
-    ("logos/transparent-on-light.svg", include_bytes!("../../../assets/organization/logos/transparent-on-light.svg")),
-    ("logos/transparent-on-dark.svg", include_bytes!("../../../assets/organization/logos/transparent-on-dark.svg")),
-    ("logos/small-on-light.svg", include_bytes!("../../../assets/organization/logos/small-on-light.svg")),
-    ("logos/small-on-dark.svg", include_bytes!("../../../assets/organization/logos/small-on-dark.svg")),
+    ("logos/detailed-free-light-plain.svg", include_bytes!("../../../assets/organization/logos/detailed-free-light-plain.svg")),
+    ("logos/detailed-free-dark-plain.svg", include_bytes!("../../../assets/organization/logos/detailed-free-dark-plain.svg")),
+    ("logos/simplified-free-light-plain.svg", include_bytes!("../../../assets/organization/logos/simplified-free-light-plain.svg")),
+    ("logos/simplified-free-dark-plain.svg", include_bytes!("../../../assets/organization/logos/simplified-free-dark-plain.svg")),
 ];
 
 /// The `feed` of a build that has no update feed of its own, such as one an organization branded
@@ -863,7 +863,7 @@ mod tests {
         let pack = Pack::load(Some(&root));
         assert_eq!(
             pack.logo(Treatment::Transparent, false).map(|logo| logo.bytes().len()),
-            Some(embedded("logos/transparent-on-light.svg").unwrap().len())
+            Some(embedded("logos/detailed-free-light-plain.svg").unwrap().len())
         );
         assert_eq!(pack.problems().len(), 1, "{:?}", pack.problems());
     }
