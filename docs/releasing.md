@@ -43,6 +43,15 @@ request, so the README in the tag shows that release. A manual run of **Screensh
 fails, the pull request keeps the pictures it has. A scene is a few lines in `tools/scripts/showcase.py`; try
 one with `mise run screenshots --only <scene>`.
 
+## The Claude Integration
+
+`integrations/claude` is a plugin for Claude, not one of Kastalia's own [plugins](plugins.md): the connection to the
+installed program and a skill that teaches Claude how pages, tasks and queries work. Claude's directory reads that
+folder from `main`, so a new version goes out with each release, whose version it carries, and its README is the
+listing's description. After a change, check it with `claude plugin validate integrations/claude` and try it with
+`claude --plugin-dir integrations/claude` while the app is open. The
+[developer portal](https://claude.ai/directory/manage) shows each version's review.
+
 ## Signing App Updates
 
 The release workflow signs the Windows zip and setup, the macOS archive and the AppImages after packaging

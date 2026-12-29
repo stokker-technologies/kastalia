@@ -260,4 +260,13 @@ mod tests {
             assert!(parse(arguments).is_err(), "{arguments:?}");
         }
     }
+
+    #[test]
+    fn the_claude_integration_starts_a_command_this_program_has() {
+        let settings: serde_json::Value = serde_json::from_str(include_str!("../../../integrations/claude/.mcp.json")).unwrap();
+        let server = &settings["mcpServers"]["kastalia"];
+        assert_eq!(server["command"], "kastalia");
+        let arguments: Vec<&str> = server["args"].as_array().unwrap().iter().map(|argument| argument.as_str().unwrap()).collect();
+        assert!(parse(&arguments).is_ok(), "{arguments:?}");
+    }
 }

@@ -1,0 +1,15 @@
+{
+  "name": "kastalia",
+  "displayName": "Kastalia",
+  "version": "0.1.12",
+  "description": "Search, read and write the notes, journal and tasks open in the Kastalia desktop app. Runs on your computer.",
+  "author": { "name": "Stokker Technologies", "url": "https://github.com/stokker-technologies" },
+  "homepage": "https://github.com/stokker-technologies/kastalia",
+  "repository": "https://github.com/stokker-technologies/kastalia",
+  "documentationUrl": "https://github.com/stokker-technologies/kastalia/blob/main/docs/agents.md",
+  "supportUrl": "https://github.com/stokker-technologies/kastalia/issues",
+  "icon": "./icon.png",
+  "network": { "hosts": ["127.0.0.1"] },
+  "license": "Apache-2.0",
+  "keywords": ["notes", "outliner", "journal", "tasks", "knowledge-base"]
+}
