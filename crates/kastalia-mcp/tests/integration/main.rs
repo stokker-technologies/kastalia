@@ -405,7 +405,7 @@ async fn http_requires_its_token() {
     assert_eq!(status(&refused), "401", "{refused}");
     let accepted = post(server.address(), &initialize, Some("secret"), None).await;
     assert_eq!(status(&accepted), "200", "{accepted}");
-    assert!(accepted.contains("kastalia-mcp"), "{accepted}");
+    assert!(accepted.contains("kastalia-mcp") && accepted.contains("\"title\":\"Kastalia\""), "{accepted}");
     let browser = post(server.address(), &initialize, Some("secret"), Some("https://evil.example")).await;
     assert_eq!(status(&browser), "403", "{browser}");
     server.stop().await;
