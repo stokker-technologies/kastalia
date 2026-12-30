@@ -13,12 +13,26 @@
   ],
   "branchPrefix": "chore/",
   "rangeStrategy": "bump",
-  "separateMajorMinor": false,
+  "schedule": [
+    "* * * * 1"
+  ],
+  "prHourlyLimit": 0,
+  "platformAutomerge": false,
+  "rebaseWhen": "conflicted",
   "lockFileMaintenance": {
     "enabled": true,
+    "automerge": true,
     "schedule": [
-      "at any time"
+      "* * * * 1"
     ]
+  },
+  "osvVulnerabilityAlerts": true,
+  "vulnerabilityAlerts": {
+    "enabled": true,
+    "automerge": true,
+    "semanticCommitType": "fix",
+    "semanticCommitScope": "security",
+    "commitMessageSuffix": ""
   },
   "npm": {
     "minimumReleaseAge": "1 day"
@@ -31,12 +45,51 @@
   },
   "packageRules": [
     {
-      "description": "One review holds every update.",
+      "description": "Safe updates share one weekly review that merges once its tests are green.",
       "matchPackageNames": [
         "*"
       ],
-      "groupName": "latest versions",
-      "groupSlug": "latest-versions"
+      "groupName": "safe updates",
+      "groupSlug": "safe-updates",
+      "automerge": true
+    },
+    {
+      "description": "Breaking updates share another, which waits for a person.",
+      "matchIsBreaking": true,
+      "groupName": "breaking updates",
+      "groupSlug": "breaking-updates",
+      "group": {
+        "branchTopic": "breaking-updates"
+      },
+      "automerge": false
+    },
+    {
+      "description": "A replacement is another package, so a person decides.",
+      "matchUpdateTypes": [
+        "replacement"
+      ],
+      "automerge": false
+    },
+    {
+      "description": "Company libraries also break in patch versions.",
+      "matchPackageNames": [
+        "harmos",
+        "harmos-**",
+        "Harmos"
+      ],
+      "groupName": "breaking updates",
+      "groupSlug": "breaking-updates",
+      "group": {
+        "branchTopic": "breaking-updates"
+      },
+      "automerge": false
+    },
+    {
+      "description": "The oldest supported Python is a promise, not a dependency.",
+      "matchDepTypes": [
+        "requires-python"
+      ],
+      "enabled": false
     }
   ],
   "customManagers": [
