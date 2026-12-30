@@ -34,6 +34,8 @@ use crate::system;
 /// What the connection is called in the agents' settings.
 const NAME: &str = "kastalia";
 
+const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
+
 /// The bundle's file name, which the person sees when they have to add it themselves.
 const BUNDLE: &str = "Kastalia.mcpb";
 
@@ -148,10 +150,16 @@ impl Launch {
             "name": NAME,
             "display_name": title,
             "version": env!("CARGO_PKG_VERSION"),
-            "description": "Read and edit the notes open in Kastalia",
-            "long_description": "Claude works on the graph open in Kastalia, which asks you before Claude's first edit. \
-                                 View > Panels > Agent Edits in Kastalia lists what Claude changed, with Undo Last.",
-            "author": { "name": "Stokker Technologies" },
+            "description": "Search, read and write the notes, journal and tasks open in the Kastalia desktop app. Runs on your computer.",
+            "long_description": "Claude works on the graph open in Kastalia: it finds pages and blocks, reads your journal and tasks, \
+                                 and writes new notes.\n\nKeep Kastalia open while you use it. Kastalia asks you before Claude's first \
+                                 edit, and View > Panels > Agent Edits lists what Claude changed, with Undo Last.",
+            "author": { "name": "Stokker Technologies", "url": "https://github.com/stokker-technologies" },
+            "homepage": REPOSITORY,
+            "repository": { "type": "git", "url": REPOSITORY },
+            "documentation": format!("{REPOSITORY}/blob/main/docs/agents.md"),
+            "support": format!("{REPOSITORY}/issues"),
+            "license": env!("CARGO_PKG_LICENSE"),
             "icon": "icon.png",
             "tools_generated": true,
             "server": { "type": "binary", "entry_point": ENTRY, "mcp_config": server },

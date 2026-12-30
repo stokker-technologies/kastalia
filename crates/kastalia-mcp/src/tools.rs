@@ -41,6 +41,9 @@ use std::sync::{Arc, Mutex};
 const PAGE_SCHEME: &str = "kastalia://page/";
 const TODAY: &str = "kastalia://journal/today";
 
+/// What the connection does, for the person who set it up. The Claude integration says the same.
+const DESCRIPTION: &str = "Search, read and write the notes, journal and tasks open in the Kastalia desktop app. Runs on your computer.";
+
 /// What an agent reads when it calls a tool while no graph is open.
 pub const NO_GRAPH: &str = "no graph is open in Kastalia; open one and try again";
 
@@ -827,9 +830,12 @@ impl GraphTools {
 impl ServerHandler for GraphTools {
     fn get_info(&self) -> ServerConfig {
         let capabilities = ServerCapabilities::builder().enable_tools().enable_resources().build();
-        ServerConfig::new(capabilities)
-            .with_server_info(Implementation::new("kastalia-mcp", env!("CARGO_PKG_VERSION")))
-            .with_instructions(INSTRUCTIONS)
+        // Agents' Apps May Show These Beside the Connection.
+        let server = Implementation::new("kastalia-mcp", env!("CARGO_PKG_VERSION"))
+            .with_title("Kastalia")
+            .with_description(DESCRIPTION)
+            .with_website_url(env!("CARGO_PKG_REPOSITORY"));
+        ServerConfig::new(capabilities).with_server_info(server).with_instructions(INSTRUCTIONS)
     }
 
     async fn list_resources(
