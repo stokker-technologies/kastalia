@@ -32,15 +32,15 @@ serves it only for the newest published release, never for drafts or pre-release
 
 ```json
 {
-  "version": "0.1.11",
+  "version": "0.1.13",
   "notes": "Markdown release notes",
-  "pub_date": "2026-12-24T09:00:00Z",
-  "page": "https://github.com/stokker-technologies/kastalia/releases/tag/v0.1.11",
+  "pub_date": "2026-12-30T09:00:00Z",
+  "page": "https://github.com/stokker-technologies/kastalia/releases/tag/v0.1.13",
   "platforms": {
-    "windows-x86_64-files": { "url": "https://…/kastalia-0.1.11-windows-x86_64.zip", "signature": "<.sig>", "size": 41234567 },
-    "windows-x86_64-setup": { "url": "https://…/kastalia-0.1.11-windows-x86_64-setup.exe", "signature": "<.sig>", "size": 43234567 },
-    "macos-universal-app": { "url": "https://…/kastalia-0.1.11-macos-universal.tar.gz", "signature": "<.sig>" },
-    "linux-x86_64-appimage": { "url": "https://…/kastalia-0.1.11-linux-x86_64.AppImage", "signature": "<.sig>" }
+    "windows-x86_64-files": { "url": "https://…/kastalia-0.1.13-x86_64-pc-windows-msvc.zip", "signature": "<signature>", "size": 41234567 },
+    "windows-x86_64-setup": { "url": "https://…/kastalia-0.1.13-x86_64-pc-windows-msvc-setup.exe", "signature": "<signature>", "size": 43234567 },
+    "macos-universal-app": { "url": "https://…/kastalia-0.1.13-universal-apple-darwin.tar.gz", "signature": "<signature>" },
+    "linux-x86_64-appimage": { "url": "https://…/kastalia-0.1.13-x86_64-unknown-linux-gnu.AppImage", "signature": "<signature>" }
   }
 }
 ```
@@ -49,7 +49,8 @@ Keys are `<os>-<arch>-<kind>`, with `os` one of `windows`, `macos`, `linux`, `ar
 it (`x86_64`, `aarch64`) or `universal`, and `kind` one of `files` (a zip of the Windows install
 folder, for the helper), `setup` (the Windows setup, for copies from before the helper), `app` or
 `appimage`. An app looks
-for its exact build first, then the universal one. Any static host or update service can serve the
+for its exact build first, then the universal one. File names may change, but these keys may not, because installed
+copies look for them. Any static host or update service can serve the
 same shape: a self-hosted distribution, a fork, or a hosted Kastalia service.
 
 ## Choosing the Feed
@@ -81,8 +82,9 @@ checked = 1797170000      # last check, seconds since the epoch
 ## Signatures
 
 Updates are signed with [minisign](https://jedisct1.github.io/minisign/) keys in the shape
-`cargo packager signer` writes them: the key and each `.sig` are the minisign text, base64-encoded
-again. The app trusts one public key, from `assets/update/public-key.txt`, or from
+`cargo packager signer` writes them: the key and each signature are the minisign text, base64-encoded
+again. The feed carries the signatures, so a release has no signature files for them. The app trusts one public
+key, from `assets/update/public-key.txt`, or from
 `KASTALIA_UPDATE_KEY` at build time for distributions that sign their own builds. With neither, the
 app still finds releases but only offers their download page.
 

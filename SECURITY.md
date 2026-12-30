@@ -15,6 +15,16 @@ We acknowledge a report within three working days, keep you informed while we fi
 you in the advisory unless you prefer otherwise. Please give us 90 days, or until a fix is
 released, before you disclose it.
 
+## Known Vulnerabilities
+
+The dependencies are checked against the [RustSec](https://rustsec.org) database every night and before each
+release. A release's notes open with the vulnerabilities it fixes and those it still has. A known one stops the
+release unless [exceptions.toml](https://github.com/stokker-technologies/kastalia/blob/main/tools/config/exceptions.toml)
+accepts it, with a reason, an owner and an end date.
+
+`kastalia-compliance-<version>.zip`, with each release from 0.1.13 on, holds the result of that check, the licenses,
+the list of components (SBOM) for each system and a summary of the tests.
+
 ## Verifying Releases
 
 Every release lists the SHA-256 digest of each file in `SHA256SUMS` and carries a GitHub build

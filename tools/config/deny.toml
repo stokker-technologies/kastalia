@@ -15,16 +15,7 @@
 unsound = "all"
 # Unmaintained Notices Fail Only for Direct Dependencies; Transitive Ones Come From GPUI and Are Tracked Upstream.
 unmaintained = "workspace"
-ignore = [
-  # Reviewed 2026-12-13: quick-xml 0.38 Reaches Us Only Through typst -> hayagriva -> citationberg,
-  # Which Parses CSL Bibliography Styles. Kastalia Generates Its Own Typst Source and Refuses Code
-  # Mode in Formulas, So No Untrusted XML Reaches It. Drop Once typst Moves to quick-xml 0.41.
-  { id = "RUSTSEC-2026-0194", reason = "typst citation styles only; no untrusted XML" },
-  { id = "RUSTSEC-2026-0195", reason = "typst citation styles only; no untrusted XML" },
-  # Reviewed 2026-12-23: Unmaintained, With No Known Vulnerability. kastalia-ink Shapes Text Boxes With It, and
-  # typst Depends on It Too, So It Stays in the App Either Way. Move Both Once typst Moves to harfrust.
-  { id = "RUSTSEC-2026-0206", reason = "unmaintained text shaper that typst also uses" },
-]
+# Accepted Advisories Are in exceptions.toml, With an Owner and an End Date; tools/scripts/audit.py Applies Them.
 
 # === Licenses === #
 

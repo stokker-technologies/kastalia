@@ -13,7 +13,7 @@ Windows gets an NSIS setup and an MSI, macOS a DMG (universal by default), Linux
 and an AppImage; every platform also gets a portable archive. All of them carry the license,
 the notice, the font licenses and the generated third-party notices, the organization pack as
 organization/, and the built-in pages from assets/welcome and assets/whats-new as welcome/ and
-whats-new/ beside the app. Outputs land in target/package as <name>-<version>-<os>-<arch>.<ext>.
+whats-new/ beside the app. Outputs land in target/package as <name>-<version>-<Rust target>.<ext>.
 The Python package with the command line inside, a wheel, lands beside them.
 
 The organization pack is assets/organization unless --organization names another. Another pack
@@ -302,7 +302,7 @@ def main() -> int:
         overwrite = rpm_overwrite(crate, pack)
         run(["cargo", "generate-rpm", "-p", str(CRATE_DIR), "--target", args.target, "-o", str(WORK), "--metadata-overwrite", str(overwrite)])
 
-    stem = f"{binary}-{version}-{system}-{arch_name(args.target)}"
+    stem = f"{binary}-{version}-{args.target}"
     collect(WORK, stem, formats)
     portable(release, binary, stem, system)
     # The Python Package Is the Product's Own, So a Branded Build Has None.
@@ -323,7 +323,7 @@ def default_target() -> str:
 
 
 def os_name(target: str) -> str:
-    """The operating system part of an output name."""
+    """The operating system a target is for."""
     for marker, system in [("windows", "windows"), ("apple", "macos"), ("linux", "linux")]:
         if marker in target:
             return system
@@ -331,7 +331,7 @@ def os_name(target: str) -> str:
 
 
 def arch_name(target: str) -> str:
-    """The architecture part of an output name."""
+    """The architecture a target is for."""
     if target == UNIVERSAL:
         return "universal"
     return target.split("-")[0]
@@ -358,18 +358,18 @@ def build(target: str, release: Path, binary: str, pack: Pack) -> None:
             run(["lipo", "-create", "-output", str(release / name), *parts])
 
 
-def stage_notices() -> None:
+def stage_notices(folder: Path = NOTICES) -> None:
     """Collect the license texts every package ships, including the generated third-party notices."""
-    NOTICES.mkdir(parents=True)
+    folder.mkdir(parents=True)
     bundled = [*Path("assets/fonts").glob("*LICENSE*"), *Path("assets/licenses").glob("*LICENSE*")]
     for path in [Path("LICENSE"), Path("NOTICE"), *sorted(bundled)]:
-        shutil.copy2(path, NOTICES)
+        shutil.copy2(path, folder)
     run([
         "cargo", "about", "generate", "--locked",
         "--config", "tools/config/about.toml",
         "--manifest-path", "Cargo.toml",
         "--workspace",
-        "--output-file", str(NOTICES / "THIRD-PARTY-NOTICES.txt"),
+        "--output-file", str(folder / "THIRD-PARTY-NOTICES.txt"),
         "tools/config/about.hbs",
     ])
 

@@ -11,6 +11,24 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_HOME: ${{ github.workspace }}/.cache/cargo
 jobs:
+  # Every Night, Because New Advisories Come Out While dev Rests.
+  audit:
+    name: Check / Nightly / Audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      MISE_TASK_RUN_AUTO_INSTALL: 'false'
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: dev
+        persist-credentials: false
+    - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+      with:
+        install: true
+        install_args: python rust aqua:EmbarkStudios/cargo-deny
+    - name: Audit Dependencies Against RustSec
+      run: mise run audit
   freshness:
     name: Check / Nightly / Freshness
     runs-on: ubuntu-24.04
@@ -53,9 +71,6 @@ jobs:
     - name: Check
       if: runner.os == 'Linux'
       run: mise run check
-    - name: Audit Dependencies Against RustSec
-      if: runner.os == 'Linux'
-      run: mise run audit
     - name: Test Every Crate
       run: mise run test
     # With the Build the Tests Left Behind. A Failure Here Fails Nothing: the Review Keeps the Pictures It Has.

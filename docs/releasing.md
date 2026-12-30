@@ -43,6 +43,26 @@ request, so the README in the tag shows that release. A manual run of **Screensh
 fails, the pull request keeps the pictures it has. A scene is a few lines in `tools/scripts/showcase.py`; try
 one with `mise run screenshots --only <scene>`.
 
+## What a Release Holds
+
+Stokker's products share one release layout:
+
+- **Names:** `kastalia-<version>-<Rust target>.<extension>`, such as `kastalia-0.1.13-x86_64-pc-windows-msvc-setup.exe`.
+  Files that programs fetch keep the names those programs ask for: the wheels, `latest.json` and `SHA256SUMS`.
+- **Text:** a downloads table, then the changelog, whose Security section is always there.
+  `tools/scripts/release_text.py` makes the table from the files being published. A file it has no place for
+  stops the release, so a new kind of file needs a place there first.
+- **Compliance:** `kastalia-compliance-<version>.zip`, from `tools/scripts/compliance.py`: licenses, component lists,
+  the dependency audit with its accepted exceptions, and the test counts.
+- **Wheels:** they stay in the release until PyPI has them. After the first upload there, keep them out of it.
+
+A commit whose title is `fix(security): …`, or a fix that names a `RUSTSEC-` or `GHSA-` advisory in its title, goes
+under Security. For a fault in Kastalia's own code, publish a GitHub advisory with the release too.
+
+`mise run audit` checks the dependencies every night and before a release is built. Each advisory needs an update or an
+entry in `tools/config/exceptions.toml` with a reason, an owner and an end date. The audit fails once that date has
+passed, and also when an entry no longer applies.
+
 ## The Claude Integration
 
 `integrations/claude` is a plugin for Claude, not one of Kastalia's own [plugins](plugins.md): the connection to the

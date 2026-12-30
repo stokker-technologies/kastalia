@@ -139,7 +139,7 @@ Results go to standard output, and logs and errors to standard error. The exit c
 | Windows | `bin\kastalia.exe` in the install folder or the portable archive |
 | macOS | `Kastalia.app/Contents/MacOS/kastalia`; a link to it works |
 | Linux packages | `/usr/bin/kastalia` |
-| AppImage | The AppImage itself, such as `./kastalia-0.1.10-linux-x86_64.AppImage mcp notes` |
+| AppImage | The AppImage itself, such as `./kastalia-0.1.13-x86_64-unknown-linux-gnu.AppImage mcp notes` |
 
 On Windows the app's own `kastalia.exe` has no console, so `bin\kastalia.exe` is the command line and
 starts the app when it opens a graph. The setup puts `bin` on your `PATH` and the MSI on the machine's, and

@@ -438,13 +438,14 @@ mod tests {
         std::fs::create_dir_all(bundle.join("Contents")).unwrap();
         std::fs::write(bundle.join("Contents/version"), "old").unwrap();
 
-        let source = folder.path().join("source/kastalia-0.1.1-macos-universal/Kastalia.app/Contents");
+        let source = folder.path().join("source/kastalia-0.1.1-universal-apple-darwin/Kastalia.app/Contents");
         std::fs::create_dir_all(&source).unwrap();
         std::fs::write(source.join("version"), "new").unwrap();
         let archive = folder.path().join("update.tar.gz");
         let mut tar =
             tar::Builder::new(flate2::write::GzEncoder::new(std::fs::File::create(&archive).unwrap(), flate2::Compression::fast()));
-        tar.append_dir_all("kastalia-0.1.1-macos-universal", folder.path().join("source/kastalia-0.1.1-macos-universal")).unwrap();
+        tar.append_dir_all("kastalia-0.1.1-universal-apple-darwin", folder.path().join("source/kastalia-0.1.1-universal-apple-darwin"))
+            .unwrap();
         tar.into_inner().unwrap().finish().unwrap();
 
         let install = Install::App { bundle: bundle.clone() };
@@ -466,10 +467,10 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let app = folder.path().join("app");
         std::fs::create_dir_all(&app).unwrap();
-        let archive = folder.path().join("kastalia-0.1.1-windows-x86_64.zip");
+        let archive = folder.path().join("kastalia-0.1.1-x86_64-pc-windows-msvc.zip");
         let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
         for name in ["kastalia.exe", HELPER, "organization/organization.toml"] {
-            zip.start_file(format!("kastalia-0.1.1-windows-x86_64/{name}"), zip::write::SimpleFileOptions::default()).unwrap();
+            zip.start_file(format!("kastalia-0.1.1-x86_64-pc-windows-msvc/{name}"), zip::write::SimpleFileOptions::default()).unwrap();
             zip.write_all(name.as_bytes()).unwrap();
         }
         zip.finish().unwrap();
@@ -477,7 +478,7 @@ mod tests {
         let install = Install::Setup { exe: app.join("kastalia.exe") };
         let updates = folder.path().join("updates");
         let staged = install.stage(&archive, &version(), &updates).unwrap();
-        assert!(staged.path.ends_with("0.1.1/kastalia-0.1.1-windows-x86_64"));
+        assert!(staged.path.ends_with("0.1.1/kastalia-0.1.1-x86_64-pc-windows-msvc"));
         assert_eq!(staged.target, app);
         assert!(staged.path.join("organization/organization.toml").is_file());
         assert!(install.pending(&updates, &Version::new(0, 1, 0)).is_some());

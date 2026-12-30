@@ -261,7 +261,7 @@ mod tests {
     #[test]
     fn downloads_a_signed_update() {
         let (signer, source_dir, cache) = (Signer::new(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let name = "kastalia-0.1.1-linux-x86_64.AppImage";
+        let name = "kastalia-0.1.1-x86_64-unknown-linux-gnu.AppImage";
         let bytes = vec![7u8; 600_000];
         let release = release(source_dir.path(), name, &bytes, signer.sign(&bytes, name));
         let source = Source {
@@ -281,7 +281,7 @@ mod tests {
     #[test]
     fn refuses_tampered_or_mismatched_updates() {
         let (signer, source_dir, cache) = (Signer::new(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let name = "kastalia-0.1.1-linux-x86_64.AppImage";
+        let name = "kastalia-0.1.1-x86_64-unknown-linux-gnu.AppImage";
         let source = Source {
             feed: String::new(),
             key: Some(signer.key()),
@@ -294,7 +294,7 @@ mod tests {
         assert!(std::fs::read_dir(cache.path()).unwrap().next().is_none(), "a failed download leaves nothing behind");
 
         // A Validly Signed but Older File Offered as the New Version.
-        let old = "kastalia-0.1.0-linux-x86_64.AppImage";
+        let old = "kastalia-0.1.0-x86_64-unknown-linux-gnu.AppImage";
         let replayed = release(source_dir.path(), old, b"old", signer.sign(b"old", old));
         assert!(matches!(source.download(&replayed, cache.path(), |_, _| {}), Err(Error::Signature(_))));
 
@@ -319,7 +319,10 @@ mod tests {
 
     #[test]
     fn takes_plain_file_names_only() {
-        assert_eq!(file_name("https://e.com/d/kastalia-0.1.1-setup.exe?x=1").unwrap(), "kastalia-0.1.1-setup.exe");
+        assert_eq!(
+            file_name("https://e.com/d/kastalia-0.1.1-x86_64-pc-windows-msvc-setup.exe?x=1").unwrap(),
+            "kastalia-0.1.1-x86_64-pc-windows-msvc-setup.exe"
+        );
         assert!(file_name("https://e.com/d/").is_err());
         assert!(file_name("https://e.com/d/..").is_err());
         assert!(file_name("https://e.com/d/a%2F..%2Fb").is_err());
