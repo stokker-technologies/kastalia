@@ -1,8 +1,9 @@
 name: Updates
-run-name: Updates / Weekly
+run-name: Updates / Nightly
 'on':
   schedule:
-  - cron: 0 4 * * 1
+  # The Second Run Merges What the First One Opened Once Its Tests Are Green.
+  - cron: 0 1,5 * * *
   workflow_dispatch: {}
 permissions:
   contents: read
@@ -11,7 +12,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   renovate:
-    # Raises Every Pinned Version in One Review (.github/renovate.json); GitHub Signs the Commit.
+    # Opens Security Fixes Every Night and Other Updates Weekly (.github/renovate.json); GitHub Signs the Commits.
     name: Updates / Renovate
     if: github.ref == 'refs/heads/dev'
     runs-on: ubuntu-26.04
