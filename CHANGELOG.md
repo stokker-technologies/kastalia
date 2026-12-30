@@ -2,6 +2,57 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.13] - 2026-12-30
+
+
+### Security
+
+- Update zbus past [RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724) (#368)
+- Update zbus past [RUSTSEC-2026-0740](https://rustsec.org/advisories/RUSTSEC-2026-0740) and [RUSTSEC-2026-0741](https://rustsec.org/advisories/RUSTSEC-2026-0741) (#397)
+
+
+### Added
+
+- Publish the Rust crates to crates.io (#361)
+- Show the sync state as a muted pill (#379)
+- Delete what was set aside after 30 days and show what takes up space (#380)
+- Sign the release checksums (#382)
+- Set your name in Settings and say plainly how to reconnect a server (#383)
+- Use one small mark beside the full logo (#387)
+- Put the app icon on one tile on every system (#389)
+- Draw the small mark with plain beads only (#390)
+- Thicken the links in both logos (#392)
+- Move the logos to the shared logo files (#393)
+- Connect Claude Desktop and ChatGPT in one click (#395)
+- Add the Claude integration for Claude's directory (#394)
+- Publish in the shared layout, with a downloads table and a compliance package (#398)
+
+
+### Changed
+
+- Publish the packages from the release environment (#365)
+- Package before tagging, and act as the organization's app (#362)
+- Retake the screenshots nightly, into the open release review (#366)
+- Say in the README that Kastalia is an alpha (#371)
+- Say what Windows and macOS ask on the first start (#377)
+- Sign each release's checksums with minisign (#381)
+- Describe 0.1.13 in What's New (#378)
+- Sign installers with the shared scripts (#385)
+- Drop the signing key trial (#386)
+- Move the site to the shared structure (#388)
+- Check dependencies nightly and merge safe updates (#399)
+
+
+### Fixed
+
+- Leave a blank line between versions in What's New (#372)
+- Keep link words, same-named notes and linked files (#373)
+- Stop a crash and leftover brackets when typing links and tags (#374)
+- Ask for the real ALSA library on Ubuntu 24.04 (#376)
+- Promise nothing about an upgraded server's old data (#384)
+- Draw the small mark with the strokes of the full logo (#391)
+- Describe Kastalia on Claude's extension page (#396)
+
 ## [0.1.12] - 2026-12-28
 
 
