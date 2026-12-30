@@ -9,13 +9,14 @@
 
 """Signs a release's update files and writes its update feed (latest.json).
 
-Every platform the release has a portable archive for (<binary>-<version>-<os>-<arch>.zip or
+Every platform the release has a portable archive for (<binary>-<version>-<Rust target>.zip or
 .tar.gz) must have its update files: on Windows the zip of the install folder ("files"), which the
 update helper swaps in, plus the setup ("setup") for copies from before the helper; the macOS
 archive ("app"); or the AppImage ("appimage"). Each is signed with `cargo packager signer sign`, which reads the key
-from CARGO_PACKAGER_SIGN_PRIVATE_KEY, and listed under its <os>-<arch>-<kind> key. The feed
-points at the release's download URLs, so it is valid once the release is published; apps find
-it at <repository>/releases/latest/download/latest.json. See docs/updates.md.
+from CARGO_PACKAGER_SIGN_PRIVATE_KEY. Installed copies look for a file and its signature under
+<os>-<arch>-<kind>, whatever the file is called, so those keys never change. The feed points at the
+release's download URLs, so it is valid once the release is published; apps find it at
+<repository>/releases/latest/download/latest.json. See docs/updates.md.
 """
 
 # === Imports === #
@@ -32,6 +33,7 @@ from pathlib import Path
 # Third Party Imports
 
 # Local Imports
+from package import arch_name, os_name
 
 # Type Checking Imports
 
@@ -41,7 +43,7 @@ from pathlib import Path
 # === Constants === #
 
 PACKAGE = Path("target/package")
-# Each operating system's update files, by their ending after <binary>-<version>-<os>-<arch>, and kind.
+# Each operating system's update files, by their ending after <binary>-<version>-<Rust target>, and kind.
 # Windows "setup" stays for copies of 0.1.4 and earlier, which run the setup to update.
 UPDATES = {
     "windows": [(".zip", "files"), ("-setup.exe", "setup")],
@@ -87,24 +89,27 @@ def main() -> int:
 
 def platforms(directory: Path, binary: str, version: str, download: str) -> dict:
     """Sign every platform's update file and return the feed entries; refuse a missing one."""
-    pattern = re.compile(rf"^{re.escape(binary)}-{re.escape(version)}-(?P<os>[a-z]+)-(?P<arch>[a-z0-9_]+)\.(zip|tar\.gz)$")
+    pattern = re.compile(rf"^{re.escape(binary)}-{re.escape(version)}-(?P<target>[a-z0-9_]+(-[a-z0-9_]+){{2,3}})\.(zip|tar\.gz)$")
     portables = [match for path in sorted(directory.iterdir()) if (match := pattern.match(path.name))]
     if not portables:
         raise SystemExit(f"error: no {binary} {version} portable archives in {directory}")
     entries = {}
     for match in portables:
-        if match["os"] not in UPDATES:
-            raise SystemExit(f"error: no update file is defined for {match[0]}")
-        for ending, kind in UPDATES[match["os"]]:
-            asset = directory / f"{binary}-{version}-{match['os']}-{match['arch']}{ending}"
+        target = match["target"]
+        system = os_name(target)
+        for ending, kind in UPDATES[system]:
+            asset = directory / f"{binary}-{version}-{target}{ending}"
             if not asset.is_file():
                 raise SystemExit(f"error: {match[0]} has no update file {asset.name}")
             subprocess.run(["cargo", "packager", "signer", "sign", str(asset)], check=True)
-            entries[f"{match['os']}-{match['arch']}-{kind}"] = {
+            signature = Path(f"{asset}.sig")
+            entries[f"{system}-{arch_name(target)}-{kind}"] = {
                 "url": f"{download}/{asset.name}",
-                "signature": Path(f"{asset}.sig").read_text().strip(),
+                "signature": signature.read_text().strip(),
                 "size": asset.stat().st_size,
             }
+            # The feed carries it, so the release needs no copy.
+            signature.unlink()
     return entries
 
 

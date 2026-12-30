@@ -14,12 +14,15 @@ header = "# Changelog\n\nAll notable changes to this project will be documented 
 body = """
 {% if version %}\
 ## [{{ version | trim_start_matches(pat="v") }}] - {{ timestamp | date(format="%Y-%m-%d") }}
-{% for group, commits in commits | group_by(attribute="group") %}
+{% for group in ["security", "added", "changed", "fixed"] %}\
+{% set grouped = commits | filter(attribute="group", value=group) %}\
+{% if grouped %}
 
 ### {{ group | upper_first }}
-{% for commit in commits %}
+{% for commit in grouped %}
 - {% if commit.breaking %}**Breaking:** {% endif %}{{ commit.message | upper_first }}{% if commit.breaking_description %}: {{ commit.breaking_description }}{% endif %}\
 {% endfor %}
+{% endif %}\
 {% endfor %}\
 {% if version == "v0.1.12" %}\
 {# These shipped after the published 0.1.11, but the history now starts with them inside the commit tagged v0.1.11. #}
@@ -60,6 +63,11 @@ body = """
 \n{% endif %}\
 """
 trim = true
+# Link Each Advisory a Change Names.
+postprocessors = [
+  { pattern = '\b(RUSTSEC-\d{4}-\d{4})\b', replace = "[$1](https://rustsec.org/advisories/$1)" },
+  { pattern = '\b(GHSA(-[0-9a-z]{4}){3})\b', replace = "[$1](https://github.com/advisories/$1)" },
+]
 
 # === Commit Parsing === #
 
@@ -70,6 +78,8 @@ split_commits = false
 commit_parsers = [
   # Release mechanics (prepare commits and release-branch merges) are not product changes.
   { message = '^chore\(release\)', skip = true },
+  # A Change That Names an Advisory in Its First Line Fixes a Vulnerability; fix(security) Is One of Our Own.
+  { message = '^fix(\(security\)|.*\b(RUSTSEC|GHSA)-)', group = "security" },
   { message = "^feat", group = "added" },
   { message = "^fix", group = "fixed" },
   { message = "^docs", group = "changed" },

@@ -84,7 +84,8 @@ run = "buf breaking --against https://github.com/stokker-technologies/kastalia.g
 
 [tasks.audit]
 description = "Check Dependencies Against the RustSec Advisory Database"
-run = "cargo deny --config tools/config/deny.toml check advisories"
+usage = 'flag "--output <path>" help="Write the Result as JSON"'
+run = "python tools/scripts/audit.py{% if usage.output %} --output {{usage.output}}{% endif %}"
 
 [tasks.build]
 description = "Build the Desktop Application"
@@ -142,7 +143,7 @@ run = "uv run --script tools/scripts/icons.py"
 
 [tasks.test]
 description = "Test Every Crate"
-run = "cargo nextest run --locked --workspace"
+run = "cargo nextest run --config-file tools/config/nextest.toml --locked --workspace"
 
 [tasks.serve]
 description = "Serve a Graph to the SDKs Without the App"
@@ -194,15 +195,38 @@ description = "Write CHANGELOG.md From the Conventional Commits"
 usage = 'flag "--bump" help="Include Unreleased Commits Under the Next Version"'
 run = "git-cliff --config tools/config/cliff.toml{% if usage.bump %} --bump{% endif %} --output CHANGELOG.md"
 
-[tasks."release:notes"]
+[tasks."release:changelog"]
 hide = true
-description = "Print the Notes of the Release About to Be Tagged"
+description = "Write the Changelog of the Release About to Be Tagged"
 usage = """
 flag "--tag <tag>" help="The Release's Tag"
-flag "--output <path>" help="Write the Notes to a File"
 flag "--since <tag>" help="Cover Every Release After This Tag"
+flag "--audit <path>" help="The Audit's Result, for the Vulnerabilities Still Open"
+flag "--output <path>" help="The File to Write"
 """
-run = "git-cliff --config tools/config/cliff.toml --tag {{usage.tag}} {% if usage.since %}{{usage.since}}..{% else %}--unreleased{% endif %} --strip header{% if usage.output %} --output {{usage.output}}{% endif %}"
+run = "python tools/scripts/release_text.py changelog --tag {{usage.tag}} --output {{usage.output}}{% if usage.since %} --since {{usage.since}}{% endif %}{% if usage.audit %} --audit {{usage.audit}}{% endif %}"
+
+[tasks."release:text"]
+hide = true
+description = "Write the Release's Text: Its Downloads, Then Its Changelog"
+usage = """
+flag "--tag <tag>" help="The Release's Tag"
+flag "--repository <repository>" help="The Repository That Publishes It"
+flag "--changelog <path>" help="What release:changelog Wrote"
+flag "--output <path>" help="The File to Write"
+"""
+run = "python tools/scripts/release_text.py text --tag {{usage.tag}} --repository {{usage.repository}} --changelog {{usage.changelog}} --output {{usage.output}}"
+
+[tasks."release:compliance"]
+hide = true
+description = "Pack the Licenses, Component Lists, Audit and Test Summary of a Release"
+usage = """
+flag "--tag <tag>" help="The Release's Tag"
+flag "--repository <repository>" help="The Repository That Publishes It"
+flag "--audit <path>" help="The Audit's Result"
+flag "--tests <folder>" help="The Test Reports, a Folder for Each System"
+"""
+run = "python tools/scripts/compliance.py --tag {{usage.tag}} --repository {{usage.repository}} --audit {{usage.audit}} --tests {{usage.tests}}"
 
 [tasks."release:mode"]
 hide = true

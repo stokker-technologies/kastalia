@@ -1,0 +1,34 @@
+# ***
+#
+# Kastalia
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# ***
+
+# Known Faults in Dependencies That Kastalia Accepts for Now (docs/releasing.md). `mise run audit` Fails on Every
+# Other One, on an Exception Past Its End Date, and on One That No Longer Applies. Releases Publish This File.
+
+[[exceptions]]
+advisory = "RUSTSEC-2026-0194"
+reason = "Only citation styles and D2 diagrams are read with it, in helper processes that Kastalia stops when they take too long."
+until = "typst and d2-rs move to quick-xml 0.41"
+owner = "Riccardo Fagiolo"
+reviewed = 2026-12-30
+ends = 2027-03-31
+
+[[exceptions]]
+advisory = "RUSTSEC-2026-0195"
+reason = "Only citation styles and D2 diagrams are read with it, in helper processes that Kastalia stops when they take too long."
+until = "typst and d2-rs move to quick-xml 0.41"
+owner = "Riccardo Fagiolo"
+reviewed = 2026-12-30
+ends = 2027-03-31
+
+[[exceptions]]
+advisory = "RUSTSEC-2026-0206"
+reason = "It is no longer maintained but has no known vulnerability. Kastalia shapes the text of drawings with it, and typst needs it too."
+until = "typst moves to harfrust"
+owner = "Riccardo Fagiolo"
+reviewed = 2026-12-30
+ends = 2027-03-31

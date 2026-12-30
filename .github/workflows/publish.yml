@@ -82,6 +82,9 @@ jobs:
       uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
       with:
         subject-checksums: target/package/SHA256SUMS
+    # From the Files and the Changelog CI Packaged, and the Signature Beside Them.
+    - name: Write the Release Text
+      run: mise run release:text -- --tag "$TAG" --repository "$GITHUB_REPOSITORY" --changelog target/CHANGELOG.md --output target/NOTES.md
     # Each Step From Here On Can Run Again.
     - name: Tag the Release and Fast-Forward main
       run: mise run release:tag -- --sha "$SHA"
