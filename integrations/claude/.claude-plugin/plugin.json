@@ -1,7 +1,7 @@
 {
   "name": "kastalia",
   "displayName": "Kastalia",
-  "version": "0.1.12",
+  "version": "0.1.13",
   "description": "Search, read and write the notes, journal and tasks open in the Kastalia desktop app. Runs on your computer.",
   "author": { "name": "Stokker Technologies", "url": "https://github.com/stokker-technologies" },
   "homepage": "https://github.com/stokker-technologies/kastalia",
