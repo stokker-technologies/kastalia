@@ -124,7 +124,6 @@ jobs:
         path: target
         run-id: ${{ needs.mode.outputs.run }}
         github-token: ${{ github.token }}
-    - run: mkdir -p target/wheels && mv target/package/*.whl target/wheels/
     - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
       with:
         packages-dir: target/wheels

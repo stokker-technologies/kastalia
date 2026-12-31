@@ -53,15 +53,6 @@ ROWS = {
     "Install": {"-setup.exe": "Setup", ".msi": ".msi", ".dmg": ".dmg", ".AppImage": ".AppImage", ".deb": ".deb", ".rpm": ".rpm"},
     "Portable": {".zip": ".zip", ".tar.gz": ".tar.gz"},
 }
-# pip asks for its own file names, so a wheel names its system differently.
-WHEELS = "Python Package"
-WHEEL_SYSTEMS = {
-    "win_amd64": ("x86_64-pc-windows-msvc", ".whl"),
-    "macosx_11_0_arm64": ("universal-apple-darwin", ".whl (Apple Silicon)"),
-    "macosx_11_0_x86_64": ("universal-apple-darwin", ".whl (Intel)"),
-    "manylinux_2_35_x86_64": ("x86_64-unknown-linux-gnu", ".whl"),
-    "manylinux_2_35_aarch64": ("aarch64-unknown-linux-gnu", ".whl"),
-}
 # The rows with files for every system, by file name.
 SHARED = {
     "Checksums": {"SHA256SUMS": "SHA256SUMS", "SHA256SUMS.minisig": ".minisig"},
@@ -154,9 +145,6 @@ def downloads(names: list[str], binary: str, version: str, address: str) -> str:
         row: {target: [entry for ending, label in labels.items() for entry in link(f"{binary}-{version}-{target}{ending}", label)] for target in SYSTEMS}
         for row, labels in ROWS.items()
     }
-    rows[WHEELS] = {target: [] for target in SYSTEMS}
-    for platform, (target, label) in WHEEL_SYSTEMS.items():
-        rows[WHEELS][target] += link(f"{binary}-{version}-py3-none-{platform}.whl", label)
     shared = {
         row: [entry for name, label in labels.items() for entry in link(name.format(binary=binary, version=version), label)]
         for row, labels in SHARED.items()

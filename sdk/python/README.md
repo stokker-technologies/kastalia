@@ -4,7 +4,7 @@ Read and edit your Kastalia graph from Python 3.11 or later. Edits show in the o
 a script can only undo its own.
 
 ```sh
-uv add "kastalia @ git+https://github.com/stokker-technologies/kastalia@dev#subdirectory=sdk/python"
+uv add kastalia
 ```
 
 ## Quick Start
