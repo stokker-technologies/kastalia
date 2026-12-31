@@ -13,17 +13,18 @@ set -euo pipefail
 folder=$1
 shift
 names=(APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_API_KEY APPLE_API_ISSUER APPLE_API_PRIVATE_KEY)
-missing=()
+given=
+missing=
 for name in "${names[@]}"; do
-  [ -n "${!name:-}" ] || missing+=("$name")
+  if [ -n "${!name:-}" ]; then given=1; else missing="$missing $name"; fi
 done
-if [ "${#missing[@]}" -eq "${#names[@]}" ]; then
+if [ -z "$given" ]; then
   echo "macOS signing is off: this job has no credentials."
   unset "${names[@]}"
   exec "$@"
 fi
-if [ "${#missing[@]}" -gt 0 ]; then
-  echo "macOS signing misses ${missing[*]}" >&2
+if [ -n "$missing" ]; then
+  echo "macOS signing misses$missing" >&2
   exit 1
 fi
 
@@ -63,7 +64,7 @@ for image in "$folder"/*.dmg; do
   mounted="$work/image"
   mkdir "$mounted"
   # An Image That Shows a License Asks to Accept It First, Which `-quiet` Would Refuse.
-  PAGER=cat hdiutil attach -nobrowse -readonly -mountpoint "$mounted" "$image" <<< Y > /dev/null
+  PAGER='cat' hdiutil attach -nobrowse -readonly -mountpoint "$mounted" "$image" <<< Y > /dev/null
   for app in "$mounted"/*.app; do
     codesign --verify --deep --strict "$app"
     xcrun stapler validate "$app"
