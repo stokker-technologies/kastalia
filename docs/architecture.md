@@ -727,9 +727,9 @@ trips: about 0.2 ms for `GetGraph`, 0.6 ms for a 400-block tree and 0.9 ms for a
 small cloud container. `kastalia-engine`'s bench measures the same calls without the network.
 
 `mise run package` also builds a wheel for the platform with the command line inside
-(`sdk/python/hatch_build.py`), so `kastalia` lands beside `python` and a CI job needs no app. Every release
-carries them, on macOS one per processor. An install from the repository is Python code alone and looks for
-the command on the `PATH` and in the installed app.
+(`sdk/python/hatch_build.py`), so `kastalia` lands beside `python` and a CI job needs no app. PyPI gets
+them with every release, on macOS one per processor. An install from the repository is Python code alone and
+looks for the command on the `PATH` and in the installed app.
 
 ### MCP
 

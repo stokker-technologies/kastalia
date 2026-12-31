@@ -48,13 +48,14 @@ one with `mise run screenshots --only <scene>`.
 Stokker's products share one release layout:
 
 - **Names:** `kastalia-<version>-<Rust target>.<extension>`, such as `kastalia-0.1.13-x86_64-pc-windows-msvc-setup.exe`.
-  Files that programs fetch keep the names those programs ask for: the wheels, `latest.json` and `SHA256SUMS`.
+  Files that programs fetch keep the names those programs ask for: `latest.json` and `SHA256SUMS`.
 - **Text:** a downloads table, then the changelog, whose Security section is always there.
   `tools/scripts/release_text.py` makes the table from the files being published. A file it has no place for
   stops the release, so a new kind of file needs a place there first.
 - **Compliance:** `kastalia-compliance-<version>.zip`, from `tools/scripts/compliance.py`: licenses, component lists,
   the dependency audit with its accepted exceptions, and the test counts.
-- **Wheels:** they stay in the release until PyPI has them. After the first upload there, keep them out of it.
+- **Python package:** only [PyPI](https://pypi.org/project/kastalia/) has it. The packaging run keeps its wheels apart from
+  the release files, and the upload to PyPI takes them from there.
 
 A commit whose title is `fix(security): …`, or a fix that names a `RUSTSEC-` or `GHSA-` advisory in its title, goes
 under Security. For a fault in Kastalia's own code, publish a GitHub advisory with the release too.

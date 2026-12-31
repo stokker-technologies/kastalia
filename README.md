@@ -180,7 +180,7 @@ with kastalia.connect() as graph:
 ```
 
 ```sh
-uv add "kastalia @ git+https://github.com/stokker-technologies/kastalia#subdirectory=sdk/python"
+uv add kastalia
 ```
 
 No app running? `kastalia serve path/to/graph` serves it headless. [Command line →](docs/cli.md)
