@@ -10,7 +10,7 @@ have an id that never changes, ordered children and typed properties. A page add
 A journal is a page with a date.
 
 Text carries the rest. `[[Page]]`, `#tag`, `@label` and formulas are written in it, in
-[Typst's markup](typst.md), and links are read out of the text rather than kept beside it. So a backlink can't
+[Typst's markup](syntax.md), and links are read out of the text rather than kept beside it. So a backlink can't
 go stale, and renaming a page rewrites every link to it in one step.
 
 What a page or block *is* follows from its properties. A `status` makes a block a [task](task-properties.md),
