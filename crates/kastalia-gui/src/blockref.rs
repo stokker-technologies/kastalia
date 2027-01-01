@@ -36,13 +36,9 @@ use gpui_kit::*;
 use crate::app::{Caret, Outliner, key};
 use crate::components::{Card, h_stack, icon, v_stack};
 use crate::theme::{line_px, mono_family, text_px, ui};
+use kastalia_domain::NodeId;
 use kastalia_domain::markup::{self, BlockType, Embed};
-use kastalia_domain::{Kind, NodeId};
-
-/* === Constants === */
-
-/// How many embeds and reference lists deep a block is still drawn.
-const MAX_HOSTS: usize = 6;
+use kastalia_domain::reading::{self, Source};
 
 /* === Implementations === */
 
@@ -51,37 +47,25 @@ impl Outliner {
     /// frame headed by where they come from. A press on the frame's head edits the embed itself.
     pub(crate) fn render_embed(&self, host: NodeId, embed: Embed, hosts: &[NodeId], cx: &mut Context<Self>) -> AnyElement {
         let palette = self.palette;
-        let looped = hosts.contains(&host) || hosts.len() >= MAX_HOSTS;
         let index = self.workspace.index();
-        let block = match &embed {
-            Embed::Block(target) => Some(*target),
-            Embed::Label(name) => index.labelled(name),
-            Embed::Page(_) => None,
-        };
-        let (source, title, rows) = self.workspace.read(|graph| match &embed {
-            Embed::Block(_) | Embed::Label(_) => {
-                match block.and_then(|target| Some((target, graph.node(target)?))).filter(|(_, node)| node.kind == Kind::Block) {
-                    Some((target, node)) => {
-                        let page = graph.page_of(target);
-                        let title = page.map(|page| graph.display_title(page)).unwrap_or_default();
-                        let mut rows = vec![(target, 0)];
-                        if !node.collapsed {
-                            rows.extend(graph.visible(target).into_iter().map(|(child, depth)| (child, depth + 1)));
-                        }
-                        (Some(target), title, rows)
-                    }
-                    None => (None, String::new(), Vec::new()),
+        let (looped, source, title, rows) = self.workspace.read(|graph| {
+            let source = Source::of(graph, &embed, &|name| index.labelled(name));
+            let title = source.and_then(|source| source.page(graph)).map(|page| graph.display_title(page)).unwrap_or_default();
+            let rows = match source {
+                Some(Source::Block(block)) => {
+                    let open = graph.node(block).is_some_and(|node| !node.collapsed);
+                    let children = if open { graph.visible(block) } else { Vec::new() };
+                    std::iter::once((block, 0)).chain(children.into_iter().map(|(child, depth)| (child, depth + 1))).collect()
                 }
-            }
-            Embed::Page(name) => match graph.find_page(name).and_then(|page| Some((page, graph.node(page)?))) {
-                Some((page, _)) => (Some(page), graph.display_title(page), graph.visible(page)),
-                None => (None, name.clone(), Vec::new()),
-            },
+                Some(Source::Page(page)) => graph.visible(page),
+                None => Vec::new(),
+            };
+            (!reading::opens(graph, host, hosts), source, title, rows)
         });
         let page_embed = matches!(embed, Embed::Page(_));
-        let missing = match (&source, page_embed) {
-            (None, true) => Some(format!("No Page Named {title}")),
-            (None, false) => Some("Missing Block".to_owned()),
+        let missing = match (&source, &embed) {
+            (None, Embed::Page(name)) => Some(format!("No Page Named {name}")),
+            (None, _) => Some("Missing Block".to_owned()),
             _ if looped => Some("This Embed Shows Itself".to_owned()),
             _ => None,
         };
@@ -106,11 +90,11 @@ impl Outliner {
                             MouseButton::Left,
                             cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                                 cx.stop_propagation();
-                                match (source, page_embed) {
-                                    (Some(page), true) if event.modifiers.shift => this.open_aside(page, cx),
-                                    (Some(page), true) => this.open(page, window, cx),
-                                    (Some(block), false) => this.jump_to_block(block, event.modifiers.shift, window, cx),
-                                    _ => {}
+                                match source {
+                                    Some(Source::Page(page)) if event.modifiers.shift => this.open_aside(page, cx),
+                                    Some(Source::Page(page)) => this.open(page, window, cx),
+                                    Some(Source::Block(block)) => this.jump_to_block(block, event.modifiers.shift, window, cx),
+                                    None => {}
                                 }
                             }),
                         ),
@@ -187,7 +171,7 @@ impl Outliner {
 
     /// The blocks referencing `block`, grouped by page, each with its open children.
     pub(crate) fn render_referrers(&self, block: NodeId, hosts: &[NodeId], cx: &mut Context<Self>) -> AnyElement {
-        if hosts.contains(&block) || hosts.len() >= MAX_HOSTS {
+        if !self.workspace.read(|graph| reading::opens(graph, block, hosts)) {
             return div().into_any_element();
         }
         let mut inner = hosts.to_vec();

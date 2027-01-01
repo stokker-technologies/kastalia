@@ -695,7 +695,7 @@ impl Outliner {
                     None => text,
                 }
             }
-            Some(Err(AtRest::Fenced(fenced))) => self.render_fenced(id, fenced, cx),
+            Some(Err(AtRest::Fenced(fenced))) => self.render_fenced(id, fenced, hosts, cx),
             Some(Err(AtRest::Embed(embed))) => self.render_embed(id, embed, hosts, cx),
             Some(Err(AtRest::Layout(layout))) if !row.inside.is_empty() => self.render_columns(row, layout, hosts, cx),
             Some(Err(AtRest::Layout((kind, tracks)))) => self.render_layout_label(id, kind, tracks, false, cx),

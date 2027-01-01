@@ -53,6 +53,7 @@ use crate::components::{Card, HoverTools, h_stack, icon, page_name, v_stack, who
 use crate::theme::{line_px, mono_family, text_px, ui};
 use kastalia_domain::markup::{self, normalize};
 use kastalia_domain::query::{self, Class, Expect, Field, Problem, Statement, View};
+use kastalia_domain::reading;
 use kastalia_domain::task::{Day, Priority, Status};
 use kastalia_domain::{Kind, NodeId, Property, PropertyKind, SetProperty};
 use kastalia_runtime::{QueryResults, QueryRow, QueryScope};
@@ -454,8 +455,9 @@ impl Outliner {
         )
     }
 
-    /// A query block at rest: its head and results, or the editor's live results under the code.
-    pub(crate) fn render_query(&self, id: NodeId, body: &str, editing: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// A query block at rest: its head and results, or the editor's live results under the code. Among
+    /// the results of another query, which is one of its `hosts`, only its head shows.
+    pub(crate) fn render_query(&self, id: NodeId, body: &str, editing: bool, hosts: &[NodeId], cx: &mut Context<Self>) -> AnyElement {
         let palette = self.palette;
         let answer = self.query_answer(id, body);
         let (count, more) = match &answer.results {
@@ -511,14 +513,16 @@ impl Outliner {
                 .collect(),
         };
         let body = match &answer.results {
-            Err(error) => div().text_size(ui(12.)).text_color(palette.danger).child(error.clone()).into_any_element(),
+            Err(error) => Some(div().text_size(ui(12.)).text_color(palette.danger).child(error.clone()).into_any_element()),
+            Ok(_) if !self.workspace.read(|graph| reading::opens(graph, id, hosts)) => None,
             Ok(results) if results.rows.is_empty() => {
-                div().text_size(text_px(cx)).line_height(line_px(cx)).text_color(palette.faint).child("Nothing Matches").into_any_element()
+                let nothing = div().text_size(text_px(cx)).line_height(line_px(cx)).text_color(palette.faint);
+                Some(nothing.child("Nothing Matches").into_any_element())
             }
-            Ok(results) => match answer.statement.view {
+            Ok(results) => Some(match answer.statement.view {
                 View::Table => self.render_query_table(id, &answer, results, cx),
-                View::List | View::Tasks => self.render_query_list(id, &answer.statement, results, cx),
-            },
+                View::List | View::Tasks => self.render_query_list(id, &answer.statement, results, hosts, cx),
+            }),
         };
         let shown = v_stack()
             .id(("query", key(id)))
@@ -533,7 +537,7 @@ impl Outliner {
             .bg(palette.plate.opacity(0.35))
             .child(head)
             .children(errors)
-            .child(body);
+            .children(body);
         if editing {
             return shown.into_any_element();
         }
@@ -546,33 +550,26 @@ impl Outliner {
     }
 
     /// The results as the real blocks, grouped by page or by the query's group.
-    fn render_query_list(&self, id: NodeId, statement: &Statement, results: &QueryResults, cx: &mut Context<Self>) -> AnyElement {
+    fn render_query_list(
+        &self, id: NodeId, statement: &Statement, results: &QueryResults, hosts: &[NodeId], cx: &mut Context<Self>,
+    ) -> AnyElement {
         let shown = self.queries.shown.borrow().get(&id).copied().unwrap_or(PAGE_ROWS);
         let children = statement.view == View::List;
-        let grouped = statement.group.is_some();
-        // Each Group Is a Run of Rows Sharing a Page, or a Group Heading.
         let groups = self.workspace.read(|graph| {
-            let mut groups: Vec<ListGroup> = Vec::new();
-            for row in results.rows.iter().take(shown) {
-                let (page, title) = match grouped {
-                    true => (None, row.group.clone().unwrap_or_else(|| "None".into())),
-                    false => (row.page, row.page.map(|page| graph.display_title(page)).unwrap_or_default()),
-                };
-                if groups.last().is_none_or(|(last, heading, _)| (*last, heading.as_str()) != (page, title.as_str())) {
-                    groups.push((page, title, Vec::new()));
+            let rows = |found: &[&QueryRow]| {
+                let mut rows: Vec<(NodeId, usize)> = Vec::new();
+                for row in found.iter().filter(|row| row.kind == Kind::Block) {
+                    rows.push((row.id, 0));
+                    if children && !graph.node(row.id).is_some_and(|node| node.collapsed) {
+                        rows.extend(graph.visible(row.id).into_iter().map(|(child, depth)| (child, depth + 1)));
+                    }
                 }
-                let rows = &mut groups.last_mut().unwrap().2;
-                if row.kind == Kind::Page {
-                    continue;
-                }
-                rows.push((row.id, 0));
-                if children && !graph.node(row.id).is_some_and(|node| node.collapsed) {
-                    rows.extend(graph.visible(row.id).into_iter().map(|(child, depth)| (child, depth + 1)));
-                }
-            }
-            groups
+                rows
+            };
+            let groups = reading::groups(graph, statement, results.rows.iter().take(shown));
+            groups.into_iter().map(|group| (group.page, group.title, rows(&group.rows))).collect::<Vec<_>>()
         });
-        let hosts = [id];
+        let hosts: Vec<NodeId> = hosts.iter().copied().chain([id]).collect();
         v_stack()
             .gap_2()
             .children(groups.into_iter().enumerate().map(|(index, (page, title, rows))| {
@@ -920,9 +917,6 @@ fn compare_cells(a: Option<&str>, b: Option<&str>) -> std::cmp::Ordering {
         },
     }
 }
-
-/// A list-view group: its page (none for a group heading), heading, and rows with their depth.
-type ListGroup = (Option<NodeId>, String, Vec<(NodeId, usize)>);
 
 /// The property a typed cell writes: statuses and priorities in their canonical words, and the kind
 /// of the value it replaces when the text still reads as that kind.

@@ -35,7 +35,9 @@ use std::sync::Arc;
 use kastalia_blobs::BlobStore;
 use kastalia_diagram::Theme;
 use kastalia_domain::layout::EXPORT_TEMPLATE;
+use kastalia_domain::markup::BlockType;
 use kastalia_domain::namespace::Hierarchy;
+use kastalia_domain::reading::{self, Answers};
 use kastalia_export::website::{self, Figures, Picture};
 use kastalia_export::{Diagram, Diagrams, Prepared, Snippets, Standard, document, markdown};
 use kastalia_math::snippet::{Job, Request as Snippet};
@@ -56,6 +58,9 @@ const TEXT_SIZE: f32 = 15.;
 
 /// How often the Typst files are read again when they change while they are being read.
 const ATTEMPTS: usize = 5;
+
+/// How many queries are answered in one turn on the graph's queue.
+const QUERIES: usize = 8;
 
 /* === Macros === */
 
@@ -103,6 +108,15 @@ pub struct Export {
 
     files: Vec<(PathBuf, Content)>,
     blobs: Arc<dyn BlobStore>,
+}
+
+/// Every block an export shows, and what its queries found.
+struct Shown {
+    blocks: Vec<NodeId>,
+    answers: Answers,
+
+    /// The queries that have no answer, which show as their source.
+    unanswered: HashSet<NodeId>,
 }
 
 /* === Enums === */
@@ -206,14 +220,12 @@ impl Exporter {
     async fn website(&self, host: &Host, principal: &str, pages: Vec<(NodeId, usize)>, private: usize, name: String) -> Result<Export> {
         let project = self.project(host, principal).await?;
         let ids: Vec<NodeId> = pages.iter().map(|(page, _)| *page).collect();
-        let (diagrams, snippets, formulas) = read(host, principal, {
-            let ids = ids.clone();
-            move |graph| {
-                graph.model(|model| {
-                    let snippets = document::snippet_sources_of(model, &ids);
-                    (document::diagram_sources_of(model, &ids), snippets, website::formula_sources_of(model, &ids))
-                })
-            }
+        let Shown { blocks, answers, unanswered } = shown(host, principal, &ids, Some(ids.iter().copied().collect())).await?;
+        let (diagrams, snippets, formulas) = read(host, principal, move |graph| {
+            graph.model(|model| {
+                let snippets = document::snippet_sources(model, &blocks);
+                (document::diagram_sources(model, &blocks), snippets, website::formula_sources(model, &blocks))
+            })
         })
         .await?;
         let (diagrams, undrawn) = self.draw(&diagrams);
@@ -222,7 +234,13 @@ impl Exporter {
         let snippets = self.pictures(&project, snippets);
         let formulas = outlines(formulas);
         let unset = asked - snippets.len() - formulas.len();
-        let figures = Figures { diagrams, formulas, snippets };
+        let figures = Figures {
+            answers,
+            bibliography: project.bibliography().clone(),
+            diagrams,
+            formulas,
+            snippets,
+        };
         let mut export = read(host, principal, move |graph| {
             let folder = graph.path().and_then(|path| path.parent()?.file_name()).map(|name| name.to_string_lossy().into_owned());
             let name = if name.trim().is_empty() { folder.unwrap_or_else(|| "Notes".to_owned()) } else { name };
@@ -257,7 +275,12 @@ impl Exporter {
             1 => Some("One formula or Typst snippet does not typeset and shows as its source.".to_owned()),
             count => Some(format!("{count} formulas or Typst snippets do not typeset and show as their source.")),
         };
-        export.problems.splice(0..0, private.into_iter().chain(undrawn).chain(unset));
+        let unanswered = match unanswered.len() {
+            0 => None,
+            1 => Some("One query could not be answered and shows as its source.".to_owned()),
+            count => Some(format!("{count} queries could not be answered and show as their source.")),
+        };
+        export.problems.splice(0..0, private.into_iter().chain(unanswered).chain(undrawn).chain(unset));
         Ok(export)
     }
 
@@ -267,6 +290,7 @@ impl Exporter {
         // The Files as They Are Now, So Snippets Are Checked With What the PDF Is Set With.
         let project = self.project(host, principal).await?;
         let ids: Vec<NodeId> = pages.iter().map(|(page, _)| *page).collect();
+        let Shown { blocks, answers, unanswered } = shown(host, principal, &ids, None).await?;
         let (diagrams, snippets, template) = read(host, principal, {
             let ids = ids.clone();
             move |graph| {
@@ -274,7 +298,7 @@ impl Exporter {
                     // The First Page's Own Choice Sets the Whole Document.
                     let template = ids.first().and_then(|page| model.node(*page)?.properties.get(EXPORT_TEMPLATE));
                     let template = template.map(|property| property.value.trim().to_owned()).filter(|name| !name.is_empty());
-                    (document::diagram_sources_of(model, &ids), document::snippet_sources_of(model, &ids), template)
+                    (document::diagram_sources(model, &blocks), document::snippet_sources(model, &blocks), template)
                 })
             }
         })
@@ -287,7 +311,7 @@ impl Exporter {
         // Only the Document Is Written From the Graph; Its Images Are Read Here.
         let count = pages.len();
         let (prepared, title, blobs) = read(host, principal, move |graph| {
-            let prepared = graph.model(|model| Prepared::without_images(model, &pages, &diagrams, &snippets));
+            let prepared = graph.model(|model| Prepared::without_images(model, &pages, &answers, &diagrams, &snippets));
             prepared.map(|prepared| (prepared, title(graph, &ids), graph.blob_store())).map_err(failed)
         })
         .await??;
@@ -305,11 +329,16 @@ impl Exporter {
             1 => Some("One Typst snippet does not typeset and is printed as its source.".to_owned()),
             count => Some(format!("{count} Typst snippets do not typeset and are printed as their source.")),
         };
+        let unanswered = match unanswered.len() {
+            0 => None,
+            1 => Some("One query could not be answered and is printed as its source.".to_owned()),
+            count => Some(format!("{count} queries could not be answered and are printed as their source.")),
+        };
         Ok(Export {
             folder: false,
             title,
             pages: count,
-            problems: undrawn.into_iter().chain(unset).chain(pdf.problems).collect(),
+            problems: unanswered.into_iter().chain(undrawn).chain(unset).chain(pdf.problems).collect(),
             files: vec![(PathBuf::from("page.pdf"), Content::Bytes(pdf.bytes))],
             blobs,
         })
@@ -492,6 +521,44 @@ where
         Some(Outcome::Ran(result)) => Ok(result),
         Some(Outcome::Declined) => Err(Error::Export("the graph refused to be read".into())),
         None => Err(Error::Export("the graph was closed meanwhile".into())),
+    }
+}
+
+/// Everything `pages` show, with their queries answered: of other pages only the `public` ones, when
+/// given. What a query finds may hold queries of its own, so this asks until there is no new one.
+async fn shown(host: &Host, principal: &str, pages: &[NodeId], public: Option<HashSet<NodeId>>) -> Result<Shown> {
+    let mut answers = Answers::new();
+    let mut unanswered = HashSet::new();
+    loop {
+        let (pages, public) = (pages.to_vec(), public.clone());
+        let blocks;
+        let asked: Vec<NodeId>;
+        (answers, blocks, asked) = read(host, principal, move |graph| {
+            graph.model(|model| {
+                let seen = |page| public.as_ref().is_none_or(|public| public.contains(&page));
+                let blocks = reading::reached(model, &pages, &answers, &seen);
+                let query =
+                    |block: &&NodeId| model.node(**block).is_some_and(|node| matches!(BlockType::of(&node.content), BlockType::Query(_)));
+                let asked = blocks.iter().filter(query).copied().collect();
+                (answers, blocks, asked)
+            })
+        })
+        .await?;
+        let asked: Vec<NodeId> = asked.into_iter().filter(|block| !answers.contains_key(block) && !unanswered.contains(block)).collect();
+        if asked.is_empty() {
+            return Ok(Shown { blocks, answers, unanswered });
+        }
+        for some in asked.chunks(QUERIES) {
+            let some = some.to_vec();
+            let found =
+                read(host, principal, move |graph| some.into_iter().map(|block| (block, graph.answer(block).ok())).collect::<Vec<_>>());
+            for (block, answer) in found.await? {
+                match answer {
+                    Some(answer) => _ = answers.insert(block, answer),
+                    None => _ = unanswered.insert(block),
+                }
+            }
+        }
     }
 }
 

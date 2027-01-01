@@ -67,6 +67,8 @@ the same name:
 | `task-mark(status)` | The box before a task: empty, dotted, checked or struck through |
 | `task-line(status: "todo", label: none, priority: none, scheduled: none, deadline: none, repeat: none, completed: none, body)` | A task, around its text |
 | `section(title: none, properties: (), depth: 0)` | Each page after the first in an export of several pages; `depth` counts its exported ancestors |
+| `query-heading(title)` | The page or group over what a query block lists |
+| `query-table(widths, headings, ..rows)` | A query block's table: an array of strings per result, and a string for a group's heading |
 | `nested(depth, body)` | A child block, `depth` levels down; top-level blocks are plain paragraphs |
 
 A task prints as the app shows it, with its mark before the text and its priority, dates and repeat at
