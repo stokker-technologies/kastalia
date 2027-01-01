@@ -347,7 +347,7 @@ mod tests {
         assert_eq!((report.added, report.reused, report.different, report.skipped), (1, 1, 1, 1));
         assert!(report.stopped.is_some());
         let message = report.message("en-A");
-        assert!(message.contains("5000") && message.contains("quota") && message.contains("different words"));
+        assert!(message.contains("5000") && message.contains("quota") && message.contains("several texts"));
         assert!(ws.read(|g| has_clip(g, g.node(cat).unwrap())));
     }
 
