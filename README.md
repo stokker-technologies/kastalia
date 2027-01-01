@@ -206,8 +206,8 @@ docker logs kastalia  # prints your setup code
 
 - **Tasks** with priorities, deadlines, repeats and a running clock. [→](docs/tasks.md)
 - **Voice**: dictate and translate on your device. [→](docs/voice.md)
-- **Anki** cards written in your notes. [→](plugins/anki/README.md)
-- **Plugins** in sandboxed WebAssembly. [→](docs/plugins.md)
+- **Plugins** in sandboxed WebAssembly, in development. You build and install them yourself; the first
+  one sends [Anki cards](plugins/anki/README.md). [→](docs/plugins.md)
 - **Vim mode**, a command palette and editable keybindings. [→](docs/keyboard.md)
 - **One SQLite file** per graph, in a documented format. [→](docs/storage.md)
 

@@ -1,14 +1,9 @@
 # Plugins
 
-**Status: in progress.** PR 1 supplies the [protocol](../proto/kastalia/plugin/v1/plugin.proto),
-the `kastalia-plugins` manifest parser, and the [Rust guest SDK](../sdk/plugin-rust)
-with an AnkiConnect probe. PR 2 adds a headless development host behind
-`kastalia-plugins/runtime`. PR 3 adds the engine API for [own properties](#properties-and-history)
-and separates personal and external history. PR 4 adds synced graph preferences,
-device-local credentials and the `GetSettings` handler. PR 5 connects host
-operations to the open workspace and the network. PR 6 and PR 7 add the
-desktop UI described in [Desktop](#desktop). The desktop host evaluates
-[Anki notes](anki.md) in the sandboxed Typst worker.
+**Status: in development.** You can write a plugin in Rust, build it and install it in Developer Mode.
+It can add commands, settings and badges, read the graph, edit block text and post JSON to addresses
+you approve. There are no signed plugins, no catalog and no plugin in the app's downloads yet, and the
+interface may still change.
 
 ## Anki Bridge
 
@@ -463,8 +458,5 @@ Verify before unpacking. Cap archives at 32 MiB compressed, 64 MiB expanded and
 compression. Stage and activate atomically. Unsigned development installs require
 developer mode, a warning, separate trust, a digest snapshot and explicit reload.
 
-PR 5 adds the remaining host adapters. PRs 6–7 add desktop commands, settings and feedback. PRs 8–11 cover
-review, guarded revert and signed distribution. V1 has no background retry.
-PR 12 adds coalesced post-commit events, suppression of self-generated events
-and bounded local retry with reconciliation of uncertain Anki outcomes.
-Interactive choices follow in PR 13.
+None of this is built yet, and neither are review and guarded revert of a plugin's edits, events after
+a change, retries in the background and choices a plugin asks you to make.
