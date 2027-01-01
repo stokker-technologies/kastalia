@@ -162,7 +162,7 @@ fn a_graph_exports_the_same_whether_or_not_it_is_served() {
     let notes = config.path().join("vault");
     std::fs::create_dir(&notes).unwrap();
     std::fs::write(notes.join("Plans.md"), "- Sail to [[Ithaca]]\n- $x^2$\n- ```d2\n  a -> b\n  ```\n").unwrap();
-    let ithaca = "public:: true\n\n- An island in [[Plans]]\n- ```query\n  tasks from [[Ithaca]]\n  ```\n- ```query\n  list from [[Ithaca]]\n  ```\n";
+    let ithaca = "public:: true\n\n- An island in [[Plans]]\n- ```query\n  list from [[Ithaca]]\n  ```\n- ```query\n  list where contains(\"island\")\n  ```\n";
     std::fs::write(notes.join("Ithaca.md"), ithaca).unwrap();
     let graph = config.path().join("graph");
     let imported = run(config.path(), &["import", notes.to_str().unwrap(), graph.to_str().unwrap(), "--create"]);
@@ -183,7 +183,7 @@ fn a_graph_exports_the_same_whether_or_not_it_is_served() {
         export(config.path(), &graph, &out.join("site"), &["--format", "website", "--title", "Voyage"]);
         let page = std::fs::read_to_string(out.join("site/ithaca.html")).unwrap();
         assert!(page.contains("An island in Plans") && page.contains("<title>Ithaca · Voyage</title>"), "{page}");
-        assert!(page.contains("Nothing Matches"), "a query without tasks: {page}");
+        assert!(page.contains("Nothing Matches"), "a query that found only a private page: {page}");
         assert_eq!(page.matches("An island in Plans").count(), 2, "the block and what the query found: {page}");
         assert!(!page.contains("Sail to"), "what it found on a private page stays out: {page}");
         assert!(!out.join("site/plans.html").exists(), "a page not marked public stays out");
