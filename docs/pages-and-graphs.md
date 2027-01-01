@@ -4,8 +4,13 @@
 
 Click the arrow beside a bullet to collapse or expand its children, and click a link to
 open its page; `Shift`-click opens it in the right sidebar. Type a title in the sidebar
-finder and press `Enter` to open or create that page. Add a page property as `key: value`
-under its title, and star a page to pin it to Favorites.
+finder and press `Enter` to open or create that page. Star a page to pin it to Favorites.
+
+The cog beside a page's title opens its Page Settings, also under View. General holds the title, aliases,
+description and tags. Attributes holds properties of your own: give one a name, a type (Text, Number, Date,
+Page or Checkbox) and a value under Add Attribute. [Queries](queries.md) and the filter lines find pages by them.
+
+What you can write in a block is listed under [Syntax](syntax.md).
 
 ## Graphs
 
