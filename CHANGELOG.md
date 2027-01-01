@@ -2,7 +2,34 @@
 
 All notable changes to this project will be documented in this file.
 
-## [0.1.13] - 2026-12-30
+## [0.1.14] - 2027-01-01
+
+
+### Security
+
+- Update zbus and zgvariant past [RUSTSEC-2026-0751](https://rustsec.org/advisories/RUSTSEC-2026-0751) and [RUSTSEC-2026-0752](https://rustsec.org/advisories/RUSTSEC-2026-0752) (#404)
+
+
+### Added
+
+- Give plugins the graph calls agents have (#409)
+
+
+### Changed
+
+- Publish the Python package on PyPI alone (#400)
+- Match the shared macOS signing script (#401)
+- Add a syntax reference (#405)
+- Describe page properties as Page Settings has them (#406)
+- Say what plugins can do today (#408)
+- Move Anki out of the app into its plugin (#410)
+
+
+### Fixed
+
+- Show query results and citations as the app does (#407)
+
+## [0.1.13] - 2026-12-31
 
 
 ### Security
