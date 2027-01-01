@@ -457,6 +457,7 @@ fn problem(report: &Report, overdue: bool) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use crate::app::Outliner;
+    use crate::plugins::PluginLibrary;
     use gpui_kit::TestAppContext;
     use kastalia_runtime::Workspace;
 
