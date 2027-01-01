@@ -20,17 +20,20 @@ draft and publishes it once its assets match what the run built, as dokime does.
 
 Publish signs `SHA256SUMS` with [minisign](https://jedisct1.github.io/minisign/) and then checks the published
 files against it. `SIGNING_PUBLIC_KEY` in `publish.yml` holds the public key's second line, which the README and
-[SECURITY.md](../SECURITY.md#verifying-releases) show too. The secret `STKR_SIGNING_KEY` in the `release`
-environment holds the secret key's second line, created without a password. That environment has to admit `dev`,
-where releases run. With a public key but no secret, nothing is tagged or published; with neither, a release
-ships unsigned. CI rehearses with a throwaway key: `mise run release:sign --rehearse` (Linux only). App updates have
-[a key of their own](#signing-app-updates).
+[SECURITY.md](../SECURITY.md#verifying-releases) show too. The secret `STKR_SIGNING_KEY` holds the secret key's
+second line, created without a password. With a public key but no secret, nothing is tagged or published; with
+neither, a release ships unsigned. CI rehearses with a throwaway key: `mise run release:sign --rehearse` (Linux
+only). App updates have [a key of their own](#signing-app-updates).
 
 The packaging jobs sign the installers with the company's two scripts, copied unchanged into `tools/scripts`:
 `macos.sh` (Developer ID certificate, notarization with an App Store Connect team key) and `authenticode.ps1`
 (Azure Artifact Signing). Each lists the secrets it needs at its top. Without any, the build stays unsigned; with
 only some, or when signing or a check of the result fails, packaging fails and nothing is released. A signed
 macOS app runs under the hardened runtime, whose exceptions are in `assets/macos/Entitlements.plist`.
+
+Everything that signs reads its keys from the environment `signing`: the checksums, the installers and the app
+updates. It admits `dev`, where releases run, and `v*` tags. The environment `release` holds what publishes.
+A manual run of **Release / Package** on `dev` builds and signs everything without making a release.
 
 Each release also gets a **What's New** page: `assets/whats-new/pages/<version>.md`, written as a
 Kastalia outline with drawings, diagrams and small pictures or GIFs, which the app shows on the first
@@ -76,8 +79,8 @@ listing's description. After a change, check it with `claude plugin validate int
 ## Signing App Updates
 
 The release workflow signs the Windows zip and setup, the macOS archive and the AppImages after packaging
-and Authenticode or Apple signing, then writes `latest.json` with `tools/scripts/update_feed.py`,
-when the repository has these secrets:
+and Authenticode or Apple signing, checks the signatures against `assets/update/public-key.txt`, and writes
+`latest.json` with `tools/scripts/update_feed.py`. The environment `signing` holds these secrets:
 
 | Secret | Value |
 | --- | --- |
@@ -88,11 +91,11 @@ To create the key once, keep the private key in a password manager, and commit t
 
 ```sh
 cargo packager signer generate --path kastalia-update.key   # asks for a password
-gh secret set UPDATE_SIGNING_KEY < kastalia-update.key
-gh secret set UPDATE_SIGNING_KEY_PASSWORD                  # paste the password
+gh secret set UPDATE_SIGNING_KEY --env signing < kastalia-update.key
+gh secret set UPDATE_SIGNING_KEY_PASSWORD --env signing    # paste the password
 cp kastalia-update.key.pub assets/update/public-key.txt
 ```
 
 Every installed copy trusts the key it was built with, so a lost private key means installed copies
-can no longer update themselves; they still offer the download page. Without the secrets, releases
-ship without a feed.
+can no longer update themselves; they still offer the download page. While the public key file is empty,
+releases ship without a feed. With a public key, a missing or different private key stops the release.

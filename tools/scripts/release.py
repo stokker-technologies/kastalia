@@ -329,7 +329,7 @@ def sign(package: Path, name: str, public_key: str, secret: str, uploaded: str =
     if not name:
         raise Refusal("Sign Release: name the release with --tag")
     if not secret:
-        raise Refusal("Sign Release: a public key is declared, but the release environment has no STKR_SIGNING_KEY")
+        raise Refusal("Sign Release: a public key is declared, but the signing environment has no STKR_SIGNING_KEY")
     for file, digest in checksums(package).items():
         with (package / file).open("rb") as content:
             if hashlib.file_digest(content, "sha256").hexdigest() != digest:
