@@ -24,7 +24,7 @@ use std::{
 use serde_json::{Value, json};
 
 // Local Imports
-use crate::{BridgeHost, command, harmos_register};
+use crate::{BridgeHost, command, harmos_register, notes::Card};
 use kastalia_plugin::*;
 
 /* === Constants === */
@@ -49,11 +49,11 @@ struct Log {
 
 struct Fake {
     log: RefCell<Log>,
-    cards: Vec<AnkiNote>,
+    cards: Vec<Card>,
     results: BTreeMap<&'static str, Value>,
     malformed: Option<(&'static str, Vec<u8>)>,
     props: Vec<Property>,
-    reevaluated: Option<Vec<AnkiNote>>,
+    reevaluated: Option<Vec<Card>>,
     second_search: Option<Value>,
     refreshed_note: Option<Value>,
     missing: Option<String>,
@@ -146,7 +146,7 @@ impl Host<HttpPostJsonRequest> for Fake {
         let action = body["action"].as_str().unwrap();
         let manifest = kastalia_plugins::Manifest::parse(MANIFEST).unwrap();
         assert_ne!(action, "multi");
-        assert!(manifest.permissions.network[0].actions.as_ref().unwrap().iter().any(|a| a == action));
+        assert!(manifest.permissions.network[0].restriction().unwrap().1.iter().any(|a| a == action));
         self.log.borrow_mut().requests.push(body.clone());
         if self.offline {
             return Err(Error::Invalid("offline".into()));
@@ -165,16 +165,27 @@ impl Host<HttpPostJsonRequest> for Fake {
     }
 }
 
-impl Host<EvaluateAnkiNotesRequest> for Fake {
-    async fn call(&self, req: EvaluateAnkiNotesRequest) -> Result<EvaluateAnkiNotesResponse> {
+impl Host<QueryTypstRequest> for Fake {
+    async fn call(&self, req: QueryTypstRequest) -> Result<QueryTypstResponse> {
         assert!(req.blocks.len() <= 100);
+        assert_eq!(req.label, "anki-note");
         let mut log = self.log.borrow_mut();
         let cards = if log.batches.is_empty() { &self.cards } else { self.reevaluated.as_ref().unwrap_or(&self.cards) };
-        let notes = cards.iter().filter(|card| req.blocks.contains(&card.block)).cloned().collect();
+        let blocks = req.blocks.iter().map(|block| {
+            let own = || cards.iter().filter(|card| card.block == *block);
+            TypstValues {
+                block: block.clone(),
+                values: own()
+                    .map(|card| json!({"model":card.model,"deck":card.deck,"fields":card.fields,"tags":card.tags}).to_string())
+                    .collect(),
+                error: own().find_map(|card| card.error.clone()),
+            }
+        });
+        let blocks = blocks.collect();
         log.batches.push(req.blocks);
-        Ok(EvaluateAnkiNotesResponse {
+        Ok(QueryTypstResponse {
             revision: log.batches.len() as u64,
-            notes,
+            blocks,
         })
     }
 }
@@ -270,11 +281,10 @@ impl Host<ReadAttachmentRequest> for Fake {
 
 /* === Private Functions === */
 
-fn card() -> AnkiNote {
-    AnkiNote {
+fn card() -> Card {
+    Card {
         block: "b".into(),
-        card_key: "0".into(),
-        fingerprint: vec![1; 32],
+        key: "0".into(),
         model: "Basic".into(),
         deck: "Default".into(),
         fields: [("Front".into(), "question".into()), ("Back".into(), "answer".into())].into(),
@@ -307,7 +317,7 @@ fn registered_permissions_match_fake() {
     assert_eq!(settings.values[0].title, schema.fields[0].title);
     assert_eq!(settings.values[0].default.as_ref().unwrap().value, Some(harmos::setting_value::Value::Flag(false)));
     assert_eq!(metadata.requirements.len(), 10);
-    let mut actions = manifest.permissions.network[0].actions.clone().unwrap();
+    let mut actions = manifest.permissions.network[0].restriction().unwrap().1.to_vec();
     actions.sort();
     assert_eq!(actions, Fake::default().results.keys().copied().collect::<Vec<_>>());
     assert!(!actions.iter().any(|s| s == "multi"));
@@ -477,9 +487,9 @@ fn offline_waits_and_old_version_refuses() {
 }
 
 #[test]
-fn typst_errors_are_bounded_and_skipped() {
+fn errors_are_bounded_and_skipped() {
     let mut fake = Fake::default();
-    fake.cards[0].typst_error = Some(format!("unknown function\n{}", "漢".repeat(300)));
+    fake.cards[0].error = Some(format!("unknown function\n{}", "漢".repeat(300)));
     fake.run();
     assert_eq!(fake.badge().state(), BadgeState::Error);
     assert!(fake.badge().hover.starts_with("unknown function "));
@@ -585,7 +595,7 @@ fn page_walk_batches_and_keeps_outline_order() {
 fn selection_wins_and_later_success_does_not_clear_error() {
     let mut fake = Fake::default();
     fake.cards[0].fields.insert("Unknown".into(), "x".into());
-    fake.cards.push(AnkiNote { card_key: "1".into(), ..card() });
+    fake.cards.push(Card { key: "1".into(), ..card() });
     fake.invoke(InvokeCommandRequest {
         selection: vec!["b".into()],
         block: Some("focus".into()),
@@ -734,7 +744,7 @@ fn inserted_card_cannot_inherit_the_previous_position() {
     };
     fake.results.insert("addNotes", json!([456]));
     fake.cards[0].fields.insert("Front".into(), "inserted".into());
-    fake.cards.push(AnkiNote { card_key: "1".into(), ..card() });
+    fake.cards.push(Card { key: "1".into(), ..card() });
     fake.run();
     assert_eq!(fake.calls("findNotes").len(), 2);
     assert_eq!(fake.calls("notesInfo"), [json!({"notes":[123]})]);
@@ -754,7 +764,7 @@ fn a_new_note_can_only_be_claimed_once_across_blocks() {
         second_search: Some(json!([123])),
         ..Default::default()
     };
-    let mut second = AnkiNote { block: "second".into(), ..card() };
+    let mut second = Card { block: "second".into(), ..card() };
     second.fields.insert("Back".into(), "replacement".into());
     fake.cards.push(second);
     fake.invoke(InvokeCommandRequest {
@@ -769,7 +779,7 @@ fn a_new_note_can_only_be_claimed_once_across_blocks() {
 
 #[test]
 fn edited_or_removed_card_does_not_receive_a_retried_receipt() {
-    for notes in [vec![], vec![AnkiNote { fingerprint: vec![2; 32], ..card() }]] {
+    for notes in [vec![], vec![Card { deck: "Other".into(), ..card() }]] {
         let fake = Fake {
             stale: true,
             reevaluated: Some(notes),
@@ -793,9 +803,9 @@ fn missing_block_does_not_stop_the_next_card_or_sync() {
     };
     fake.cards.insert(
         0,
-        AnkiNote {
+        Card {
             block: "gone".into(),
-            typst_error: Some("block not found".into()),
+            error: Some("block not found".into()),
             ..Default::default()
         },
     );

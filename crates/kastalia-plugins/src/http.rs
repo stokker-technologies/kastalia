@@ -35,7 +35,7 @@ struct Fields<'a>(Option<(&'a str, &'a [String])>);
 /* === Implementations === */
 
 // Validate the original bytes. A map materialized by serde_json would hide
-// duplicate actions and could disagree with the receiving JSON parser.
+// duplicate fields and could disagree with the receiving JSON parser.
 impl<'de> Visitor<'de> for Fields<'_> {
     type Value = bool;
 
@@ -44,24 +44,13 @@ impl<'de> Visitor<'de> for Fields<'_> {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<bool, A::Error> {
-        let mut action = false;
         let mut matched = false;
         while let Some(key) = map.next_key::<String>()? {
-            let restricted = self.0.filter(|(field, _)| key == *field);
-            if key == "action" || restricted.is_some() {
-                let value = map.next_value::<String>()?;
-                if key == "action" {
-                    if action || value == "multi" {
-                        return Ok(false);
-                    }
-                    action = true;
+            if let Some((_, values)) = self.0.filter(|(field, _)| key == *field) {
+                if matched || !values.contains(&map.next_value::<String>()?) {
+                    return Ok(false);
                 }
-                if let Some((_, values)) = restricted {
-                    if matched || !values.contains(&value) {
-                        return Ok(false);
-                    }
-                    matched = true;
-                }
+                matched = true;
             } else {
                 map.next_value::<IgnoredAny>()?;
             }
@@ -97,7 +86,7 @@ fn validate(json: &[u8], grant: &Network) -> Result<()> {
         parser.deserialize_ignored_any(IgnoredAny).is_ok()
     };
     if !allowed || parser.end().is_err() {
-        return Err(Error::Denied("invalid JSON or action not granted"));
+        return Err(Error::Denied("invalid JSON or value not granted"));
     }
     Ok(())
 }
@@ -180,10 +169,9 @@ mod tests {
             port,
             loopback: true,
             methods: vec![Method::Post],
-            actions: None,
             json: Some(crate::JsonAllowlist {
                 field: "action".into(),
-                values: vec!["version".into(), "multi".into()],
+                values: vec!["version".into()],
             }),
         }];
         let valid = HttpPostJsonRequest {

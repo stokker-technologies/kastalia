@@ -66,9 +66,9 @@ pub struct Report {
     pub skipped: Vec<String>,
 }
 
-/// Changes installed in the graph's Typst folder.
+/// What adding a library changed in the graph's Typst folder.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct StartAnki {
+pub struct AddedLibrary {
     pub created: bool,
     pub imported: bool,
 }
@@ -250,8 +250,8 @@ impl Workspace {
 }
 
 impl Task {
-    /// Install Anki starters off the UI thread, then schedule a normal publication pass.
-    pub fn start_anki(self) -> Result<StartAnki> {
+    /// Install a Typst library and its import off the UI thread, then schedule a normal publication pass.
+    pub fn add_library(self, library: &str, source: &str) -> Result<AddedLibrary> {
         if !self.writable {
             return Err(Error::Project("read-only graph".into()));
         }
@@ -280,7 +280,7 @@ impl Task {
                 return Err(pending());
             }
         }
-        let changes = project::anki_starters(&disk.files)?;
+        let changes = project::add_library(&disk.files, library, source)?;
         let mut sizes: BTreeMap<_, _> = disk.files.iter().map(|(path, bytes)| (path.clone(), bytes.len() as u64)).collect();
         for (name, bytes) in &changes {
             if disk
@@ -298,16 +298,16 @@ impl Task {
             sizes.insert(name.clone(), bytes.len() as u64);
         }
         if !disk.stamp.current() {
-            return Err(Error::Project("Typst folder changed during Anki setup, retry".into()));
+            return Err(Error::Project("Typst folder changed during setup, retry".into()));
         }
         for (name, bytes) in &changes {
             let expected = disk.files.get(name).map(Vec::as_slice);
             if !ownership.current() || !install(root, name, expected, Some(bytes))? {
-                return Err(Error::Project(format!("{name} or its folder changed during Anki setup, retry")));
+                return Err(Error::Project(format!("{name} or its folder changed during setup, retry")));
             }
         }
-        Ok(StartAnki {
-            created: changes.contains_key(project::ANKI),
+        Ok(AddedLibrary {
+            created: changes.contains_key(library),
             imported: changes.contains_key(project::LIB),
         })
     }
@@ -1038,7 +1038,7 @@ mod tests {
         let link = ws.store_mut().add_link("host", "editor").unwrap();
         ws.store_mut().connected(link, "one", 1, "editor", "graph").unwrap();
         ws.store_mut().wait_for_blobs(link, 1).unwrap();
-        assert!(ws.prepare_project(&user, false).unwrap().start_anki().unwrap_err().to_string().contains("downloads"));
+        assert!(ws.prepare_project(&user, false).unwrap().add_library("cards.typ", "").unwrap_err().to_string().contains("downloads"));
         assert!(!tmp.path().join("typst").exists());
         project::scaffold(&tmp.path().join("typst")).unwrap();
         let report = ws.sync_project(&user, false).unwrap();

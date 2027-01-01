@@ -17,12 +17,14 @@ fields, templates, styling and decks in Anki first.
 3. In Kastalia, open **Settings › Plugins**, enable **Developer Mode** for
    this unsigned build and install the package. Turn on **Anki Bridge** and
    review its permissions. Developer Mode must remain on for unsigned plugins.
-4. Use `/send-to-anki` or **Send to Anki** in the palette or page menu.
+4. Type `/set-up-anki-cards` once per graph, then write cards with `/basic`,
+   `/basic-reversed` and `/cloze` or [kinds of your own](../../docs/anki.md).
+5. Use `/send-to-anki` or **Send to Anki** in the palette or page menu.
    Selection takes priority over the focused block. With neither, the page
    menu sends notes from the entire page, including collapsed descendants.
 
-The host evaluates up to 100 blocks per batch and refuses lists of more than
-100 siblings. Each batch has a 4 MiB budget for evaluated notes, including
+The plugin reads up to 100 blocks at a time and refuses pages with more than
+100 blocks side by side. Each batch has a 4 MiB budget for notes, including
 repeated snippets. The bridge limits a command to 1,000 blocks and 1,000 notes.
 If Typst files are still syncing, wait for the reload to finish and try again.
 For a large page or a timeout, send smaller selections. Hover a block badge
@@ -81,7 +83,7 @@ generates no speech.
    checks eligibility before adding the note.
 
 If the graph changes before a receipt is saved, the bridge checks the
-block's card fingerprints again. **Changed** means the receipt could not
+block's cards again. **Changed** means the receipt could not
 be confirmed. Check Anki and send the block again.
 
 Kastalia wins when a supplied field differs. The summary flags updates when
@@ -91,9 +93,9 @@ fails. Check Anki before retrying a failed send.
 
 ## Privacy
 
-The plugin reads blocks, evaluated notes, its own properties and eligible
+The plugin reads blocks, the values Typst works out in them, its own properties and eligible
 attachments through Kastalia. Its only HTTP destination is the local
-AnkiConnect endpoint. Block source, device keys and evaluation fingerprints
+AnkiConnect endpoint. Block source and device keys
 are excluded from requests. Typst can include project data in fields, so
 review the note kinds in shared graphs before sending.
 

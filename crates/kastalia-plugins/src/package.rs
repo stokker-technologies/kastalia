@@ -28,6 +28,7 @@ use crate::runtime::{Error, Result};
 pub(crate) const MIB: usize = 1024 * 1024;
 pub(crate) const COMPONENT: usize = 16 * MIB;
 const MANIFEST: usize = 256 * 1024;
+const LIBRARY: usize = 256 * 1024;
 const ARCHIVE: usize = 32 * MIB;
 const EXPANDED: usize = 64 * MIB;
 const ENTRIES: usize = 256;
@@ -38,6 +39,7 @@ const RATIO: u64 = 200;
 pub(crate) struct Package {
     pub manifest: Manifest,
     pub component: Vec<u8>,
+    pub library: Option<String>,
     source: String,
 }
 
@@ -53,7 +55,9 @@ impl Package {
             let source = text(file(&path.join("plugin.toml"), MANIFEST)?)?;
             let manifest = Manifest::parse(&source)?;
             let component = file(&path.join(&manifest.module), COMPONENT)?;
-            Ok(Self { manifest, source, component })
+            let library = manifest.contributes.typst.as_ref();
+            let library = library.map(|library| text(file(&path.join(&library.file), LIBRARY)?)).transpose()?;
+            Ok(Self { manifest, source, component, library })
         } else if path.extension().is_some_and(|ext| ext == "kastalia-plugin") {
             Self::archive(file(path, ARCHIVE)?)
         } else {
@@ -66,6 +70,11 @@ impl Package {
         hash.update((self.source.len() as u64).to_le_bytes());
         hash.update(self.source.as_bytes());
         hash.update(&self.component);
+        // The Manifest Above Says Whether a Library Follows.
+        if let Some(library) = &self.library {
+            hash.update((self.component.len() as u64).to_le_bytes());
+            hash.update(library);
+        }
 
         let mut digest = String::with_capacity(64);
         for byte in hash.finalize() {
@@ -86,6 +95,9 @@ impl Package {
         let stage = tempfile::tempdir_in(root)?;
         fs::write(stage.path().join("plugin.toml"), &self.source)?;
         fs::write(stage.path().join(&self.manifest.module), &self.component)?;
+        if let (Some(library), Some(text)) = (&self.manifest.contributes.typst, &self.library) {
+            fs::write(stage.path().join(&library.file), text)?;
+        }
         fs::rename(stage.path(), destination)?;
         Ok(())
     }
@@ -152,20 +164,28 @@ impl Package {
         let source = source.ok_or(Error::Invalid("missing plugin.toml"))?;
         let manifest = Manifest::parse(&source)?;
         let mut entries = zip.files_with_cloned_reader(Default::default())?;
+        let named = manifest.contributes.typst.as_ref().map(|library| library.file.as_str());
+        let (mut component, mut library) = (None, None);
         while let Some(entry) = entries.next().transpose()? {
-            if entry.name()? == manifest.module {
-                let component = bounded(entry, COMPONENT)?;
-                return Ok(Self { manifest, source, component });
+            let name = entry.name()?.to_string();
+            if name == manifest.module {
+                component = Some(bounded(entry, COMPONENT)?);
+            } else if named == Some(name.as_str()) {
+                library = Some(text(bounded(entry, LIBRARY)?)?);
             }
         }
-        Err(Error::Invalid("missing plugin module"))
+        if library.is_none() && named.is_some() {
+            return Err(Error::Invalid("missing Typst library"));
+        }
+        let component = component.ok_or(Error::Invalid("missing plugin module"))?;
+        Ok(Self { manifest, source, component, library })
     }
 }
 
 /* === Private Functions === */
 
 fn text(bytes: Vec<u8>) -> Result<String> {
-    String::from_utf8(bytes).map_err(|_| Error::Invalid("manifest must be UTF-8"))
+    String::from_utf8(bytes).map_err(|_| Error::Invalid("manifest and library must be UTF-8"))
 }
 
 fn linked(metadata: &fs::Metadata) -> bool {

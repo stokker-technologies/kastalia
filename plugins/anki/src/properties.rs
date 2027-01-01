@@ -23,10 +23,11 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 // Local Imports
-use crate::{BridgeHost, Outcome};
-use kastalia_plugin::{
-    AnkiNote, EvaluateAnkiNotesRequest, GetOwnPropertiesRequest, GetOwnPropertiesResponse, Property, SetOwnPropertiesRequest,
+use crate::{
+    BridgeHost, Outcome,
+    notes::{self, Card},
 };
+use kastalia_plugin::{GetOwnPropertiesRequest, GetOwnPropertiesResponse, Property, SetOwnPropertiesRequest};
 
 /* === Constants === */
 
@@ -78,9 +79,9 @@ pub fn hash(value: impl Serialize) -> Outcome<String> {
     Ok(hex)
 }
 
-pub async fn read(host: &impl BridgeHost, card: &AnkiNote) -> Outcome<GetOwnPropertiesResponse> {
+pub async fn read(host: &impl BridgeHost, card: &Card) -> Outcome<GetOwnPropertiesResponse> {
     let mut props = host.call(GetOwnPropertiesRequest { blocks: vec![card.block.clone()] }).await.map_err(|_| "Cannot read Anki links.")?;
-    props.entries.retain(|p| p.block == card.block && p.card_key == card.card_key);
+    props.entries.retain(|p| p.block == card.block && p.card_key == card.key);
     if props.entries.len() > 32 {
         return Err("Too many device links for this card.".into());
     }
@@ -90,7 +91,7 @@ pub async fn read(host: &impl BridgeHost, card: &AnkiNote) -> Outcome<GetOwnProp
 /// Only a successful write against the original batch advances its revision.
 /// A retry verifies just this block and cannot rebase the rest of the batch.
 pub async fn save(
-    host: &impl BridgeHost, card: &AnkiNote, group: &[AnkiNote], revision: &mut u64, props: &GetOwnPropertiesResponse, receipt: Receipt,
+    host: &impl BridgeHost, card: &Card, group: &[Card], revision: &mut u64, props: &GetOwnPropertiesResponse, receipt: Receipt,
 ) -> Outcome<bool> {
     let value = serde_json::to_string(&receipt).map_err(|_| "Cannot encode Anki link.")?;
     let unchanged = local(props).and_then(|p| p.value.as_ref()) == Some(&value);
@@ -101,7 +102,7 @@ pub async fn save(
         expected_revision: *revision,
         changes: vec![Property {
             block: card.block.clone(),
-            card_key: card.card_key.clone(),
+            card_key: card.key.clone(),
             device_key: props.device_key.clone(),
             value: Some(value),
         }],
@@ -117,13 +118,8 @@ pub async fn save(
         }
     }
 
-    let evaluated =
-        host.call(EvaluateAnkiNotesRequest { blocks: vec![card.block.clone()] }).await.map_err(|_| "Cannot recheck Anki notes.")?;
-    if evaluated.notes.len() != group.len()
-        || evaluated.notes.iter().zip(group).any(|(new, old)| {
-            new.typst_error.is_some() || new.block != old.block || new.card_key != old.card_key || new.fingerprint != old.fingerprint
-        })
-    {
+    let (latest, found) = notes::read(host, vec![card.block.clone()]).await?;
+    if found != group {
         return Ok(false);
     }
     let fresh = read(host, card).await?;
@@ -131,9 +127,9 @@ pub async fn save(
         return Err("Anki link changed during send. Check the card before retrying.".into());
     }
     if unchanged {
-        return Ok(fresh.revision == evaluated.revision);
+        return Ok(fresh.revision == latest);
     }
-    request.expected_revision = evaluated.revision;
+    request.expected_revision = latest;
     match host.call(request).await {
         Ok(_) => Ok(true),
         Err(error) if error.code() == "stale" => Ok(false),

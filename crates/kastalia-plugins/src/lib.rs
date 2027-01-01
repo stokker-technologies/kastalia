@@ -44,23 +44,6 @@ use serde::Deserialize;
 
 /* === Constants === */
 
-/// Maximum authority a manifest can request through AnkiConnect.
-pub const ANKI_ACTIONS: &[&str] = &[
-    "version",
-    "requestPermission",
-    "deckNames",
-    "modelNames",
-    "modelFieldNames",
-    "findNotes",
-    "notesInfo",
-    "canAddNotesWithErrorDetail",
-    "addNotes",
-    "updateNoteFields",
-    "addTags",
-    "storeMediaFile",
-    "sync",
-];
-
 /* === Macros === */
 
 /* === Type Aliases === */
@@ -90,7 +73,7 @@ pub struct Permissions {
     pub graph: Option<GraphAccess>,
     pub attachments: Option<Attachments>,
     pub properties: Option<Properties>,
-    pub evaluated_anki_notes: bool,
+    pub typst: Option<TypstAccess>,
     pub network: Vec<Network>,
 }
 
@@ -104,8 +87,7 @@ pub struct Network {
     #[serde(default)]
     pub loopback: bool,
     pub methods: Vec<Method>,
-    /// AnkiConnect shorthand for a restriction on the top-level "action".
-    pub actions: Option<Vec<String>>,
+    /// The values one top-level field of the JSON sent may have.
     pub json: Option<JsonAllowlist>,
 }
 
@@ -124,6 +106,18 @@ pub struct Contributions {
     pub commands: Vec<Command>,
     pub badges: Vec<Badge>,
     pub settings: Option<Settings>,
+    pub typst: Option<Library>,
+}
+
+/// A Typst library a person can add to a graph's Typst folder. Its functions are slash commands.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "runtime", derive(serde::Serialize))]
+#[serde(deny_unknown_fields)]
+pub struct Library {
+    pub title: String,
+
+    /// The file's name, in the package and in the folder.
+    pub file: String,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -192,6 +186,13 @@ pub enum GraphAccess {
 #[cfg_attr(feature = "runtime", derive(serde::Serialize))]
 #[serde(rename_all = "lowercase")]
 pub enum Attachments {
+    Read,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "runtime", derive(serde::Serialize))]
+#[serde(rename_all = "lowercase")]
+pub enum TypstAccess {
     Read,
 }
 
@@ -346,9 +347,6 @@ impl Manifest {
 impl Network {
     /// The handler must check the actual JSON object against this restriction before sending it.
     pub fn restriction(&self) -> Option<(&str, &[String])> {
-        if let Some(actions) = &self.actions {
-            return Some(("action", actions));
-        }
         self.json.as_ref().map(|list| (list.field.as_str(), list.values.as_slice()))
     }
 
@@ -363,26 +361,12 @@ impl Network {
         if self.loopback != address.is_some_and(|ip| ip.is_loopback()) {
             return Err(Error::Invalid("loopback requires an explicit loopback IPv4 address and flag"));
         }
-        if self.actions.is_some() && self.json.is_some() {
-            return Err(Error::Invalid("choose one JSON restriction"));
-        }
         if let Some((field, values)) = self.restriction()
             && (!label(field) || values.is_empty() || !values.iter().all(|v| label(v)) || !unique(values))
         {
             return Err(Error::Invalid("expected a JSON field and distinct nonempty strings"));
         }
-        let anki = self.actions.is_some() || (self.loopback && self.port == 8765);
-        if anki && !self.valid_anki_grant() {
-            return Err(Error::Invalid("expected the AnkiConnect endpoint and allowed actions"));
-        }
         Ok(())
-    }
-
-    fn valid_anki_grant(&self) -> bool {
-        self.host == "127.0.0.1"
-            && self.scheme == Scheme::Http
-            && self.port == 8765
-            && matches!(self.restriction(), Some(("action", values)) if values.iter().all(|v| ANKI_ACTIONS.contains(&v.as_str())))
     }
 }
 
@@ -406,6 +390,13 @@ impl Contributions {
         for badge in &self.badges {
             if !kebab(&badge.id) || !badges.insert(&badge.id) {
                 return Err(Error::Invalid("invalid or duplicate badge"));
+            }
+        }
+        if let Some(library) = &self.typst {
+            let stem = library.file.strip_suffix(".typ").unwrap_or_default();
+            // The Folder's Own Files and the Built-In Helpers Keep Their Names.
+            if !label(&library.title) || !kebab(stem) || reserved(stem) || matches!(stem, "lib" | "template" | "kastalia") {
+                return Err(Error::Invalid("expected a title and a .typ file name of its own"));
             }
         }
         if let Some(settings) = &self.settings {

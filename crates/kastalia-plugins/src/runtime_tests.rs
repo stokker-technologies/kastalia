@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 
 use kastalia_domain::{NodeId, plugin::SettingKey};
 use kastalia_engine::{Graph, Host, Outline, model::BlockInfo};
-use kastalia_protocol::plugin::v1::{AnkiNote, BadgeState, InvokeCommandRequest, Severity, Surface};
+use kastalia_protocol::plugin::v1::{BadgeState, InvokeCommandRequest, Severity, Surface};
 use kastalia_runtime::{LinkState as _, Workspace};
 use tempfile::TempDir;
 use zip::write::SimpleFileOptions;
@@ -26,7 +26,7 @@ use zip::write::SimpleFileOptions;
 use crate::grants::{Plugin, Registry, Release};
 use crate::host;
 use crate::package::{COMPONENT, MIB, Package};
-use crate::runtime::{AnkiEvaluator, Diagnostic, Error, EvaluationContext, Manager};
+use crate::runtime::{Diagnostic, Error, EvaluationContext, Manager, TypstEvaluator};
 use crate::{Manifest, Value};
 
 /* === Constants === */
@@ -118,6 +118,49 @@ fn archive_attacks() {
     bomb.write_all(&vec![0; MIB]).unwrap();
     assert!(matches!(read(bomb.finish().unwrap().into_inner()), Err(Error::Invalid("zip expansion limit"))));
     assert!(!dir.path().join("escape").exists());
+}
+
+#[test]
+fn typst_library() {
+    let dir = temp();
+    let path = dir.path().join("dev.kastalia-plugin");
+    let source = format!("{SOURCE}\n[contributes.typst]\ntitle='Cards'\nfile='cards.typ'");
+    fs::write(&path, archive(&source, b"module", &[], false)).unwrap();
+    assert!(matches!(Package::read(&path), Err(Error::Invalid("missing Typst library"))));
+    fs::write(&path, archive(&source, b"module", &["cards.typ"], false)).unwrap();
+    let empty = Package::read(&path).unwrap();
+    assert_eq!(empty.library.as_deref(), Some(""));
+    empty.stage(dir.path()).unwrap();
+    let staged = dir.path().join(empty.digest());
+    assert_eq!(Package::read(&staged).unwrap().digest(), empty.digest());
+    fs::write(staged.join("cards.typ"), "#let card(body) = body").unwrap();
+    assert_ne!(Package::read(&staged).unwrap().digest(), empty.digest(), "approval covers the library");
+}
+
+#[test]
+fn records_of_older_versions() {
+    let root = temp();
+    let mut registry = Registry::open(root.path(), "local", "graph").unwrap();
+    for id in ["org.kept", "org.changed"] {
+        let mut manifest = preferences();
+        manifest.id = id.into();
+        manifest.guest = id.replace('.', "_");
+        let release = Release {
+            manifest,
+            digest: "a".repeat(64),
+            incompatible: None,
+        };
+        registry.save(id, Some(Plugin::new(release).unwrap())).unwrap();
+    }
+    let path = registry.packages().with_file_name("registry.json");
+    drop(registry);
+    let mut stored: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    stored["org.kept"]["current"]["manifest"]["permissions"]["evaluated_anki_notes"] = false.into();
+    stored["org.changed"]["current"]["manifest"]["permissions"]["evaluated_anki_notes"] = true.into();
+    fs::write(&path, stored.to_string()).unwrap();
+    let registry = Registry::open(root.path(), "local", "graph").unwrap();
+    assert!(registry.get("org.kept").is_ok() && registry.get("org.changed").is_err());
+    assert!(matches!(registry.unreadable.as_slice(), [(id, _)] if id == "org.changed"));
 }
 
 #[test]
@@ -644,8 +687,9 @@ fn real_anki_bridge() {
     #[derive(Default)]
     struct PlainText(Mutex<Vec<String>>);
 
-    impl AnkiEvaluator for PlainText {
-        fn evaluate(&self, blocks: &[BlockInfo], context: &EvaluationContext<'_>) -> Vec<Result<Vec<AnkiNote>, String>> {
+    impl TypstEvaluator for PlainText {
+        fn evaluate(&self, blocks: &[BlockInfo], label: &str, context: &EvaluationContext<'_>) -> Vec<Result<Vec<String>, String>> {
+            assert_eq!(label, "anki-note");
             context.check().unwrap();
             self.0.lock().unwrap().extend(blocks.iter().map(|b| b.content.clone()));
             vec![Ok(Vec::new()); blocks.len()]
@@ -695,6 +739,7 @@ fn real_anki_bridge() {
         let listed = manager.list().await;
         assert!(matches!(listed.as_slice(), [p] if p.current.manifest.id == BRIDGE && p.enabled && p.approved()));
         assert!(manager.running().await.contains(BRIDGE));
+        assert!(manager.library(BRIDGE).await.unwrap().contains("#let basic("));
 
         let request = InvokeCommandRequest {
             command: "send".into(),

@@ -72,7 +72,7 @@ const VARIABLES: &[&str] = &[
 
 /* === Structs === */
 
-/// A slash command from a snippets file or an Anki note kind.
+/// A slash command from a snippets file or a library's function.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Snippet {
     /// Its display name, the entry key for a snippets file.
@@ -90,7 +90,7 @@ pub struct Snippet {
 /// Slash commands and any problems loading them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snippets {
-    /// Snippets by name or Anki note kinds in declaration order.
+    /// Snippets by name or functions in declaration order.
     pub list: Vec<Snippet>,
 
     /// Why a file or entry was not read.

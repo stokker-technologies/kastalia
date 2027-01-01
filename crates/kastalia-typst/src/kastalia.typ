@@ -58,58 +58,30 @@
 #let example(title: none, body) = callout("example", title: title, body)
 #let question(title: none, body) = callout("question", title: title, body)
 
-// Emit one note for the worker and show its first two populated fields inline.
+// The words of `value` as they are read aloud, without its markup.
+#let words(value) = {
+  if type(value) != content { return str(value) }
+  // Shorthands and Escapes Are Symbols. Raw Text Also Carries a String.
+  if value.has("text") and type(value.text) == str { return value.text }
+  if value.has("children") { return value.children.map(words).sum(default: "") }
+  if value.has("body") { return words(value.body) }
+  let element = value.func()
+  if element == smartquote { return if value.at("double", default: true) { "\"" } else { "'" } }
+  if element == linebreak { "\n" } else if element == [ ].func() { " " } else { "" }
+}
+
+// What a block says, which Fill Missing Audio speaks. It draws nothing.
+#let spoken(value) = [#metadata(words(value))<kastalia-speech>]
+
+// Cards written before the Anki Bridge plugin brought its own helper in anki.typ call this one, so
+// it stays for graphs that have them.
 #let anki-note(model: none, deck: none, fields: (:), speak: none, tags: ()) = {
-  if type(model) != str or model.trim() == "" { panic("Anki model must be a non-empty string") }
-  if type(deck) != str or deck.trim() == "" { panic("Anki deck must be a non-empty string") }
-  if type(fields) != dictionary or not fields.values().any(v => v != none) {
-    panic("Anki fields must be a dictionary with at least one non-none value")
-  }
-  if type(tags) != array or not tags.all(t => type(t) == str) {
-    panic("Anki tags must be an array of strings")
-  }
-
-  let convert(value, html: true) = {
-    if type(value) == str {
-      if not html { return value }
-      return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    }
-    if type(value) in (int, float, decimal) { return str(value) }
-    let message = "Anki fields hold text, bold and italic. Unsupported: "
-    if type(value) != content { panic(message + repr(type(value))) }
-    let element = value.func()
-    // Shorthands and escapes are symbols. Raw text also carries a string.
-    if value.has("text") and type(value.text) == str {
-      return convert(value.text, html: html)
-    }
-    if element == [ ].func() { return " " }
-    if element == linebreak { return if html { "<br>" } else { "\n" } }
-    if element == smartquote { return if value.at("double", default: true) { "\"" } else { "'" } }
-    if element == [].func() {
-      return value.children.map(child => convert(child, html: html)).fold("", (a, b) => a + b)
-    }
-    if element == strong or element == emph {
-      let body = convert(value.body, html: html)
-      if not html { return body }
-      if element == strong { return "<b>" + body + "</b>" }
-      return "<i>" + body + "</i>"
-    }
-    panic(message + repr(element))
-  }
-
-  let values = fields.pairs().filter(((_, v)) => v != none)
-  let encoded = values.map(((key, v)) => (key, convert(v))).to-dict()
-  let speech = if speak != none { convert(speak, html: false) }
-  [#metadata((kind: "anki-note", version: 1, model: model, deck: deck,
-    fields: encoded, speak: speech, tags: tags))<kastalia-anki-note>]
-
+  let fields = fields.pairs().filter(((_, value)) => value != none).to-dict()
+  [#metadata((model: model, deck: deck, fields: fields, tags: tags))<anki-note>]
+  if speak != none { spoken(speak) }
   set text(size: 0.9em)
   box(stroke: 0.5pt + rule, radius: 2pt, inset: (x: 4pt, y: 2pt), {
-    [#(values.first().last())]
-    if values.len() > 1 {
-      h(4pt)
-      box(stroke: (left: 0.5pt + rule), inset: (left: 4pt), [#(values.at(1).last())])
-    }
+    fields.values().slice(0, calc.min(2, fields.len())).map(value => [#value]).join(h(4pt) + sym.bar.v + h(4pt))
   })
 }
 

@@ -19,7 +19,7 @@
 
 /* === Modules === */
 
-pub mod cards;
+pub mod metadata;
 
 /* === Re-Exports === */
 
@@ -31,12 +31,11 @@ pub use kastalia_bibliography::cited_keys;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 // Third Party Imports
-use kastalia_typst::{ANKI, BIBLIOGRAPHY, HELPERS, HELPERS_PATH, Project};
+use kastalia_typst::{BIBLIOGRAPHY, HELPERS, HELPERS_PATH, Project};
 use kastalia_worker::Limited;
 use serde::{Deserialize, Serialize};
 use typst::diag::{FileError, FileResult};
@@ -128,8 +127,8 @@ pub struct Snippet {
 /// Typesets snippets through worker processes, with a cache in front, shared across threads.
 pub struct Snippets {
     worker: Vec<PathBuf>,
-    memory: Mutex<HashMap<Key, Cached>>,
-    cards: Mutex<cards::Cache>,
+    memory: Mutex<HashMap<Key, Arc<Result<Snippet>>>>,
+    metadata: Mutex<metadata::Cache>,
     selections: Mutex<Selections>,
 }
 
@@ -143,23 +142,11 @@ struct Key {
     ink: [u8; 4],
 }
 
-struct Cached {
-    answer: Arc<Result<Snippet>>,
-    // Only check the full fingerprint if the worker tried to open /anki.typ.
-    with_anki: Option<[u8; 32]>,
-}
-
-#[derive(Debug, PartialEq)]
-struct Compilation<T> {
-    result: Result<T>,
-    read_anki: bool,
-}
-
 /// The header for a snippet reply. Only this reply kind carries RGBA pixels.
 #[derive(Debug, Serialize, Deserialize)]
 enum SnippetHeader {
-    Snippet { width: f32, height: f32, baseline: f32, pixel_width: u32, pixel_height: u32, read_anki: bool },
-    Invalid { message: String, read_anki: bool },
+    Snippet { width: f32, height: f32, baseline: f32, pixel_width: u32, pixel_height: u32 },
+    Invalid { message: String },
 }
 
 /// The fonts and standard library every snippet is laid out with.
@@ -173,7 +160,6 @@ struct Fonts {
 struct Sheet<'a> {
     fonts: &'a Fonts,
     project: Option<&'a Project>,
-    read_anki: AtomicBool,
     source: Source,
 }
 
@@ -207,7 +193,7 @@ impl Snippets {
         Self {
             worker,
             memory: Mutex::default(),
-            cards: Mutex::default(),
+            metadata: Mutex::default(),
             selections: Mutex::default(),
         }
     }
@@ -216,17 +202,11 @@ impl Snippets {
     pub fn cached<'a>(&self, request: impl Into<Job<'a>>) -> Option<Arc<Result<Snippet>>> {
         let job = request.into();
         let keys = self.selection(job, false)?;
-        let key = Self::key(job, &keys);
-        self.lookup(&key, job.project)
+        self.lookup(&Self::key(job, &keys))
     }
 
-    fn lookup(&self, key: &Key, project: Option<&Project>) -> Option<Arc<Result<Snippet>>> {
-        let memory = self.memory.lock().unwrap_or_else(|poison| poison.into_inner());
-        let cached = memory.get(key)?;
-        if cached.with_anki.is_some() && cached.with_anki != project.map(Project::snippet_fingerprint) {
-            return None;
-        }
-        Some(cached.answer.clone())
+    fn lookup(&self, key: &Key) -> Option<Arc<Result<Snippet>>> {
+        self.memory.lock().unwrap_or_else(|poison| poison.into_inner()).get(key).cloned()
     }
 
     /// The snippet for `request`, from memory or a worker. Blocks while a worker typesets, so call
@@ -235,23 +215,19 @@ impl Snippets {
         let request = request.into();
         let keys = self.selection(request, true).expect("selection populated");
         let key = Self::key(request, &keys);
-        if let Some(answer) = self.lookup(&key, request.project) {
+        if let Some(answer) = self.lookup(&key) {
             return answer;
         }
-        // Worker failures may have happened while resolving an import.
-        let Compilation { result, read_anki } =
-            self.ask(request, &keys).unwrap_or_else(|error| Compilation { result: Err(error), read_anki: true });
-        let answer = Arc::new(result);
-        let with_anki = if read_anki { request.project.map(Project::snippet_fingerprint) } else { None };
+        let answer = Arc::new(self.ask(request, &keys));
         let mut memory = self.memory.lock().unwrap_or_else(|poison| poison.into_inner());
         if memory.len() >= CACHE_LIMIT {
             memory.clear();
         }
-        memory.insert(key, Cached { answer: answer.clone(), with_anki });
+        memory.insert(key, answer.clone());
         answer
     }
 
-    fn ask(&self, job: Job<'_>, keys: &[String]) -> Result<Compilation<Snippet>> {
+    fn ask(&self, job: Job<'_>, keys: &[String]) -> Result<Snippet> {
         // Preserve the JSON Protocol for Standalone Snippets.
         let input = if let Some(project) = job.project {
             let mut input = vec![0];
@@ -294,7 +270,7 @@ impl Snippets {
         let request = job.request;
         let bibliography = keys.iter().filter_map(|key| job.project?.bibliography().fingerprint(key)).collect();
         Key {
-            project: job.project.map(Project::without_anki),
+            project: job.project.map(Project::snippet_fingerprint),
             bibliography,
             source: request.source.clone(),
             size: request.size.to_bits(),
@@ -357,9 +333,6 @@ impl World for Sheet<'_> {
             return Err(FileError::AccessDenied);
         }
         let path = id.vpath().get_without_slash();
-        if path == ANKI {
-            self.read_anki.store(true, Ordering::Relaxed);
-        }
         if path == HELPERS_PATH {
             return Ok(Bytes::new(HELPERS.as_bytes()));
         }
@@ -396,36 +369,28 @@ fn selected_project<'a>(project: &'a Project, keys: &[String]) -> Result<Cow<'a,
 
 /// Dispatch the request before choosing the reply format.
 fn answer(input: Vec<u8>) -> Option<Vec<u8>> {
-    if input.first() == Some(&cards::REQUEST) {
-        return cards::answer(input);
+    if input.first() == Some(&metadata::REQUEST) {
+        return metadata::answer(input);
     }
     let (request, project) = match input.strip_prefix(&[0]) {
         Some(binary) => postcard::from_bytes::<(Request, Project)>(binary).ok().map(|(request, project)| (request, Some(project))),
         None => serde_json::from_slice::<Request>(&input).ok().map(|request| (request, None)),
     }?;
     drop(input);
-    let compiled = typeset_tracked(&request, project.as_ref());
-    Some(write_snippet(&compiled.result, compiled.read_anki))
+    Some(write_snippet(&typeset(&request, project.as_ref())))
 }
 
 /// Typesets `request` in this process. Snippets may run Typst code, so only the worker calls this;
 /// the app goes through `Snippets`.
-fn typeset_tracked(request: &Request, project: Option<&Project>) -> Compilation<Snippet> {
+fn typeset(request: &Request, project: Option<&Project>) -> Result<Snippet> {
     if request.source.trim().is_empty() {
-        return Compilation {
-            result: Err(Error::Empty),
-            read_anki: false,
-        };
+        return Err(Error::Empty);
     }
-    let Compilation { result, read_anki } = compile(&Fonts::for_project(project), project, &document(request));
-    Compilation {
-        result: result.and_then(|doc| render(request, doc)),
-        read_anki,
-    }
+    render(request, compile(&Fonts::for_project(project), project, &document(request))?)
 }
 
 /// Compile one independent document inside the worker, without rasterizing it.
-fn compile(fonts: &Fonts, project: Option<&Project>, body: &str) -> Compilation<PagedDocument> {
+fn compile(fonts: &Fonts, project: Option<&Project>, body: &str) -> Result<PagedDocument> {
     let imports = project.map(Project::imports).unwrap_or_default();
     let sources = if project.is_some_and(|p| p.files().contains_key(BIBLIOGRAPHY)) {
         "#show bibliography: none\n#bibliography(\"/bibliography.yml\", style: \"chicago-author-date\")\n"
@@ -440,13 +405,8 @@ fn compile(fonts: &Fonts, project: Option<&Project>, body: &str) -> Compilation<
     } else {
         Source::detached(text)
     };
-    let sheet = Sheet {
-        fonts,
-        project,
-        source,
-        read_anki: AtomicBool::default(),
-    };
-    let result = typst::compile(&sheet).output.map_err(|errors| {
+    let sheet = Sheet { fonts, project, source };
+    typst::compile(&sheet).output.map_err(|errors| {
         Error::Typst(
             errors
                 .iter()
@@ -462,11 +422,7 @@ fn compile(fonts: &Fonts, project: Option<&Project>, body: &str) -> Compilation<
                 .collect::<Vec<_>>()
                 .join("; "),
         )
-    });
-    Compilation {
-        result,
-        read_anki: sheet.read_anki.into_inner(),
-    }
+    })
 }
 
 fn render(request: &Request, document: PagedDocument) -> Result<Snippet> {
@@ -531,7 +487,7 @@ fn read_frame<'a, H: Deserialize<'a>>(output: &'a [u8]) -> Result<(H, &'a [u8])>
     Ok((header, &output[newline + 1..]))
 }
 
-fn write_snippet(answer: &Result<Snippet>, read_anki: bool) -> Vec<u8> {
+fn write_snippet(answer: &Result<Snippet>) -> Vec<u8> {
     let (header, pixels) = match answer {
         Ok(snippet) => (
             SnippetHeader::Snippet {
@@ -540,43 +496,35 @@ fn write_snippet(answer: &Result<Snippet>, read_anki: bool) -> Vec<u8> {
                 baseline: snippet.baseline,
                 pixel_width: snippet.pixel_width,
                 pixel_height: snippet.pixel_height,
-                read_anki,
             },
             snippet.rgba.as_slice(),
         ),
-        Err(error) => (SnippetHeader::Invalid { message: error.to_string(), read_anki }, &[][..]),
+        Err(error) => (SnippetHeader::Invalid { message: error.to_string() }, &[][..]),
     };
     write_frame(&header, pixels)
 }
 
-fn read_snippet(output: &[u8]) -> Result<Compilation<Snippet>> {
+fn read_snippet(output: &[u8]) -> Result<Snippet> {
     let (header, pixels) = read_frame(output)?;
     match header {
-        SnippetHeader::Invalid { message, read_anki } => Ok(Compilation {
-            result: Err(Error::Typst(message)),
-            read_anki,
-        }),
+        SnippetHeader::Invalid { message } => Err(Error::Typst(message)),
         SnippetHeader::Snippet {
             width,
             height,
             baseline,
             pixel_width,
             pixel_height,
-            read_anki,
         } => {
             if (pixel_width as usize).checked_mul(pixel_height as usize).and_then(|count| count.checked_mul(4)) != Some(pixels.len()) {
                 return Err(Error::Stopped);
             }
-            Ok(Compilation {
-                result: Ok(Snippet {
-                    width,
-                    height,
-                    baseline,
-                    pixel_width,
-                    pixel_height,
-                    rgba: pixels.to_vec(),
-                }),
-                read_anki,
+            Ok(Snippet {
+                width,
+                height,
+                baseline,
+                pixel_width,
+                pixel_height,
+                rgba: pixels.to_vec(),
             })
         }
     }
@@ -589,7 +537,7 @@ mod tests {
     use super::*;
 
     fn typeset(request: &Request) -> Result<Snippet> {
-        typeset_tracked(request, None).result
+        super::typeset(request, None)
     }
 
     #[test]
@@ -612,10 +560,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         std::fs::write(root.join("kastalia.typ"), "#panic()").unwrap();
-        std::fs::write(root.join("anki.typ"), "#import \"/kastalia.typ\": *\n#let card(body) = reference(body)").unwrap();
+        std::fs::write(root.join("cards.typ"), "#import \"/kastalia.typ\": *\n#let card(body) = reference(body)").unwrap();
         let project = Project::load(&root.join("user"), root).unwrap();
         assert_eq!(project.skipped, ["kastalia.typ"]);
-        let block = request("#import \"anki.typ\": card\n#card[Notes]");
+        let block = request("#import \"cards.typ\": card\n#card[Notes]");
         let card = service.get(block.with_project(&project));
         let direct = service.get(&request("#import \"/kastalia.typ\": *\n#reference[Notes]"));
         assert_eq!(card.as_ref().as_ref().unwrap(), direct.as_ref().as_ref().unwrap());
@@ -703,9 +651,8 @@ mod tests {
     #[::core::prelude::v1::test]
     fn answers_survive_the_trip_from_the_worker() {
         let snippet = typeset(&request("#underline[x]")).unwrap();
-        for (result, read_anki) in [(Ok(snippet), true), (Err(Error::Typst("bad".into())), false)] {
-            let bytes = write_snippet(&result, read_anki);
-            assert_eq!(read_snippet(&bytes), Ok(Compilation { result, read_anki }));
+        for result in [Ok(snippet), Err(Error::Typst("bad".into()))] {
+            assert_eq!(read_snippet(&write_snippet(&result)), result);
         }
         assert_eq!(read_snippet(b"garbage"), Err(Error::Stopped));
     }

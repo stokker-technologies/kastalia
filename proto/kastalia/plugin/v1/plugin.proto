@@ -77,38 +77,28 @@ message ReadAttachmentResponse {
   string sha256 = 4;
 }
 
-// Batch of candidate note blocks.
-message EvaluateAnkiNotesRequest {
+// Reads the metadata Typst code in blocks holds under one label.
+message QueryTypstRequest {
   // Block ids in requested order.
   repeated string blocks = 1;
+  // The label, without angle brackets.
+  string label = 2;
 }
 
-// Host evaluation of one anki-note.
-message AnkiNote {
+// One block's answer.
+message TypstValues {
   // Source block id.
   string block = 1;
-  // Anki note type.
-  string model = 2;
-  // Target deck.
-  string deck = 3;
-  // Anki HTML by field name, limited to text, bold, italic, line breaks and entities.
-  map<string, string> fields = 4;
-  // One plain-text utterance when supplied, otherwise empty.
-  repeated string speak = 5;
-  // Anki tags.
-  repeated string tags = 6;
-  // Evaluation failure for this block only.
-  optional string typst_error = 7;
-  // SHA-256 covering the project fingerprint, block source and card position.
-  bytes fingerprint = 8;
-  // Zero-based decimal position within the block.
-  string card_key = 9;
+  // One JSON value per labelled metadata element, in document order.
+  repeated string values = 2;
+  // Why the block was not found or did not typeset.
+  optional string error = 3;
 }
 
 // Results in request order.
-message EvaluateAnkiNotesResponse {
-  // Zero or more notes per block in document order, or one entry with typst_error.
-  repeated AnkiNote notes = 1;
+message QueryTypstResponse {
+  // One entry per requested block.
+  repeated TypstValues blocks = 1;
   // Revision of the captured inputs.
   uint64 revision = 2;
 }

@@ -11,15 +11,15 @@
 
 /* === Modules === */
 
-mod cards;
 mod editor;
+mod library;
 mod snippets;
 mod watch;
 
 /* === Re-Exports === */
 
-pub use cards::anki_starters;
 pub use editor::{Editor, open};
+pub use library::add_library;
 pub use snippets::{Expansion, SNIPPETS, SNIPPETS_START, Snippet, Snippets, expand};
 pub use watch::{Watch, watch};
 
@@ -47,9 +47,6 @@ pub const OWNER: &str = ".kastalia-owner";
 pub const LIB: &str = "lib.typ";
 pub const TEMPLATE: &str = "template.typ";
 pub const BIBLIOGRAPHY: &str = "bibliography.yml";
-pub const ANKI: &str = "anki.typ";
-/// Optional starting point for the graph's note kinds. Scaffolding leaves it alone.
-pub const ANKI_STARTER: &str = include_str!("anki-starter.typ");
 
 /// Reserved at the virtual root in every worker, including requests without a project.
 pub const HELPERS_PATH: &str = "kastalia.typ";
@@ -60,8 +57,6 @@ const MANIFEST: &str = "[package]\nname = \"kastalia\"\nversion = \"0.1.0\"\nent
 const START: &str = "\
 // Definitions here are available in blocks and PDF exports.
 // #let accent(body) = text(fill: blue, body)
-// To show cards after creating anki.typ, uncomment the next line.
-// #import \"anki.typ\": *
 ";
 
 /* === Type Aliases === */
@@ -79,7 +74,6 @@ pub struct Project {
     templates: BTreeMap<String, String>,
     fingerprint: [u8; 32],
     snippet_fingerprint: [u8; 32],
-    without_anki: [u8; 32],
     #[serde(skip)]
     personal_sources: bool,
     #[serde(skip)]
@@ -92,9 +86,6 @@ pub struct Project {
     /// The slash snippets of both `snippets.json` files, which typesetting never reads.
     #[serde(skip)]
     snippets: Arc<Snippets>,
-
-    #[serde(skip)]
-    cards: Arc<Snippets>,
 }
 
 /// One side of the overlay. A missing directory differs from an empty directory.
@@ -195,7 +186,7 @@ impl Project {
         let mut hash = Sha256::new();
         for (name, bytes) in &files {
             // Snippets Only Feed the Slash Menu, So Editing Them Typesets Nothing Again.
-            if name == BIBLIOGRAPHY || name == ANKI || name == SNIPPETS {
+            if name == BIBLIOGRAPHY || name == SNIPPETS {
                 continue;
             }
             for part in [name.as_bytes(), bytes] {
@@ -208,12 +199,6 @@ impl Project {
             hash.update((path.len() as u64).to_le_bytes());
             hash.update(path.as_bytes());
         }
-        let without_anki = hash.clone().finalize().into();
-        if let Some(bytes) = files.get(ANKI) {
-            hash.update(ANKI);
-            hash.update((bytes.len() as u64).to_le_bytes());
-            hash.update(bytes);
-        }
         let snippet_fingerprint = hash.clone().finalize().into();
         if let Some(bytes) = files.get(BIBLIOGRAPHY) {
             hash.update(BIBLIOGRAPHY);
@@ -221,11 +206,9 @@ impl Project {
             hash.update(bytes);
         }
         let project = Self {
-            cards: Arc::new(files.get(ANKI).map_or_else(Snippets::default, |bytes| cards::read(bytes))),
             files,
             templates,
             snippet_fingerprint,
-            without_anki,
             personal_sources,
             bibliography: Arc::default(),
             citations: Arc::default(),
@@ -250,9 +233,10 @@ impl Project {
         &self.snippets
     }
 
-    /// Slash commands for note kinds in the effective `anki.typ`, in declaration order.
-    pub fn cards(&self) -> &Snippets {
-        &self.cards
+    /// Slash commands for the functions of the library `file` at the top of the folder, in declaration
+    /// order; none when neither folder has it.
+    pub fn functions(&self, file: &str) -> Snippets {
+        self.files.get(file).map_or_else(Snippets::default, |bytes| library::functions(file, bytes))
     }
 
     /// Named PDF templates and the winning entry path for each name.
@@ -315,11 +299,6 @@ impl Project {
         self.snippet_fingerprint
     }
 
-    /// Cache identity for snippets that did not access the optional card module.
-    pub fn without_anki(&self) -> [u8; 32] {
-        self.without_anki
-    }
-
     /// Worker snapshot containing only the selected entries of the bibliography.
     pub fn for_snippet(&self, yaml: Option<&str>) -> Self {
         let mut files: Files =
@@ -336,7 +315,6 @@ impl Project {
             files,
             fingerprint: hash.finalize().into(),
             snippet_fingerprint: self.snippet_fingerprint,
-            without_anki: self.without_anki,
             ..Self::default()
         }
     }
@@ -846,7 +824,6 @@ mod tests {
         fs::write(graph.join("same.txt"), "graph").unwrap();
         scaffold(&graph).unwrap();
         assert!(!graph.join(TEMPLATE).exists());
-        assert!(!graph.join(ANKI).exists());
         let loaded = Project::load(&user, &graph).unwrap();
         assert_eq!(loaded.files()[LIB], b"#let graph = 2");
         assert_eq!(loaded.files()["same.txt"], b"graph");

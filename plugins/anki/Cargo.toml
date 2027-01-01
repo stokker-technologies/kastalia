@@ -70,7 +70,10 @@ serde_json = { workspace = true, features = ["raw_value"] }
 
 [dev-dependencies]
 # Local
+kastalia-math.workspace = true
 kastalia-plugins.workspace = true
+kastalia-typst.workspace = true
+kastalia-worker.workspace = true
 
 # Git
 
@@ -85,6 +88,7 @@ kastalia-plugins.workspace = true
 # Configuration
 
 # Filesystem
+tempfile.workspace = true
 
 # Parsing
 

@@ -21,7 +21,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use kastalia_engine::model::BlockInfo;
-use kastalia_protocol::plugin::v1::{AnkiNote, InvokeCommandRequest, InvokeCommandResponse, SetBadgeRequest, ShowMessageRequest};
+use kastalia_protocol::plugin::v1::{InvokeCommandRequest, InvokeCommandResponse, SetBadgeRequest, ShowMessageRequest};
 use kastalia_registry::{Saved, Secrets};
 use kastalia_runtime::workspace::PluginSettings;
 use tokio::runtime::{Builder, Runtime};
@@ -70,24 +70,26 @@ pub struct Notice {
     pub badge: Option<SetBadgeRequest>,
 }
 
-/// Return one result per immutable block snapshot, in input order. A successful
-/// block yields zero or more notes in document order, each with its own fingerprint.
-pub trait AnkiEvaluator: Send + Sync {
-    fn evaluate(&self, blocks: &[BlockInfo], context: &EvaluationContext<'_>) -> Vec<std::result::Result<Vec<AnkiNote>, String>>;
+/// Typesets blocks and reads the metadata their code puts under a label, such as `#metadata(1)<label>`.
+/// Return one result per immutable block snapshot, in input order. A successful block yields its
+/// values as JSON, in document order.
+pub trait TypstEvaluator: Send + Sync {
+    fn evaluate(&self, blocks: &[BlockInfo], label: &str, context: &EvaluationContext<'_>)
+    -> Vec<std::result::Result<Vec<String>, String>>;
 }
 
 pub struct UnavailableEvaluator;
 
-impl AnkiEvaluator for UnavailableEvaluator {
-    fn evaluate(&self, blocks: &[BlockInfo], _: &EvaluationContext<'_>) -> Vec<std::result::Result<Vec<AnkiNote>, String>> {
-        vec![Err("Anki note evaluation is not available".into()); blocks.len()]
+impl TypstEvaluator for UnavailableEvaluator {
+    fn evaluate(&self, blocks: &[BlockInfo], _: &str, _: &EvaluationContext<'_>) -> Vec<std::result::Result<Vec<String>, String>> {
+        vec![Err("Typst is not available".into()); blocks.len()]
     }
 }
 
 pub(crate) struct Services {
     pub graph: Arc<PluginSettings>,
     pub queue: kastalia_engine::Host,
-    pub evaluator: Arc<dyn AnkiEvaluator>,
+    pub evaluator: Arc<dyn TypstEvaluator>,
     #[cfg(test)]
     pub check_post: Option<Box<PostCheck>>,
 }
@@ -126,6 +128,7 @@ struct State {
 #[derive(Debug)]
 pub enum Diagnostic {
     Incompatible { package: String, digest: String, reason: String },
+    Unreadable { package: String, reason: String },
     Startup { package: String, error: Error },
     Shutdown { package: String, error: Error },
     Credential { package: String, error: Error },
@@ -238,14 +241,14 @@ impl Manager {
 
     pub async fn open_with_evaluator(
         data: PathBuf, registration: String, graph: PluginSettings, queue: kastalia_engine::Host, policy: Policy,
-        evaluator: Arc<dyn AnkiEvaluator>,
+        evaluator: Arc<dyn TypstEvaluator>,
     ) -> Result<(Self, mpsc::Receiver<Notice>)> {
         Self::open_with_secrets(data, registration, graph, queue, policy, Arc::new(kastalia_registry::Keychain::default()), evaluator).await
     }
 
     pub(crate) async fn open_with_secrets(
         data: PathBuf, registration: String, graph: PluginSettings, queue: kastalia_engine::Host, policy: Policy,
-        secrets: Arc<dyn Secrets>, evaluator: Arc<dyn AnkiEvaluator>,
+        secrets: Arc<dyn Secrets>, evaluator: Arc<dyn TypstEvaluator>,
     ) -> Result<(Self, mpsc::Receiver<Notice>)> {
         let executor = Executor(Some(Builder::new_multi_thread().worker_threads(2).thread_name("kastalia-plugins").enable_all().build()?));
         let (notices, receiver) = mpsc::channel(64);
@@ -268,6 +271,9 @@ impl Manager {
                     notices,
                     diagnostics: Vec::new(),
                 };
+                for (package, reason) in std::mem::take(&mut state.registry.unreadable) {
+                    state.diagnostics.push(Diagnostic::Unreadable { package, reason });
+                }
                 for (id, plugin) in &state.registry.plugins {
                     for release in plugin.releases() {
                         if let Some(reason) = &release.incompatible {
@@ -343,6 +349,11 @@ impl Manager {
                 plugin
             })
             .collect()
+    }
+
+    /// The Typst library the running release of `id` brings, as its file holds it.
+    pub async fn library(&self, id: &str) -> Option<String> {
+        self.state.lock().await.hosts.get(id)?.library.clone()
     }
 
     #[cfg(test)]

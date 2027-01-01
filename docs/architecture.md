@@ -65,8 +65,8 @@ The GUI owns one engine queue per open workspace. It can also attach that
 queue to the embedded server. Plugin calls use a separate trusted job origin
 and bypass agent prompts. The owner checks the workspace instance, graph id
 and live activation before applying a job. The plugin host checks permissions
-at admission and dequeue. Attachment reads, JSON POSTs and note evaluation run
-outside the GUI thread. The desktop Anki evaluator shares the outline's Typst
+at admission and dequeue. Attachment reads, JSON POSTs and Typst queries run
+outside the GUI thread. The desktop's Typst evaluator shares the outline's Typst
 worker cache and takes one project snapshot per batch. See
 [host operations](plugins.md#calling-the-open-graph).
 
@@ -418,7 +418,7 @@ process as a D2, snippet or PDF worker when it was started as one.
 PDF and figure compilation runs in a separate `--render-pdf` process with a 30-second
 deadline and a 1536 MiB allocation limit. The parent prepares a document and passes its
 images and project bytes through pipes. The worker imports the built-in helpers, the
-libraries, the effective `anki.typ` and finally the template. A missing template leaves the default in force.
+libraries and finally the template. A missing template leaves the default in force.
 
 ## Bibliography
 
@@ -457,8 +457,8 @@ does the cache limit for those no longer shown. Formulas are set 1.2 times the t
 their lowercase matches Roboto's x-height. The math font is bundled, so nothing is fetched or read
 from the system.
 
-`Snippets::evaluate` uses the same worker to compile up to 64 independent blocks per batch
-and read labelled [Anki notes](anki.md) in document order. The deadline grows
+`Snippets::metadata` uses the same worker to compile up to 64 independent blocks per batch
+and read [labelled metadata](plugins.md#typst-libraries) in document order. The deadline grows
 with the batch up to 15 seconds, and the cache keys each result by source, helpers and project.
 
 ## Export

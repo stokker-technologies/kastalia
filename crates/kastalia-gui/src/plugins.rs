@@ -38,7 +38,7 @@ use gpui_kit::component::{Disableable as _, Icon, Sizable as _, WindowExt as _};
 use gpui_kit::*;
 use kastalia_engine::Host;
 use kastalia_plugins::runtime::{Diagnostic, Manager, Notice, Plugin, Release};
-use kastalia_plugins::{Attachments, GraphAccess, Kind, Manifest, Properties, Scheme, Value};
+use kastalia_plugins::{Attachments, GraphAccess, Kind, Manifest, Properties, Scheme, TypstAccess, Value};
 use kastalia_protocol::plugin::v1::{BadgeState, InvokeCommandRequest, SetBadgeRequest, Severity};
 
 // Local Imports
@@ -84,6 +84,17 @@ pub(crate) struct PluginCommand {
     pub surfaces: Vec<Surface>,
 }
 
+/// A Typst library an enabled, allowed plugin brings, which the slash menu adds to the graph's folder.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PluginLibrary {
+    pub package: String,
+    pub title: String,
+
+    /// The file it is kept as in the graph's Typst folder.
+    pub file: String,
+    pub source: String,
+}
+
 /// The open graph's plugins: the manager while it runs and what the Plugins page shows of it.
 /// The page draws from this snapshot, which every change reads again from the manager.
 #[derive(Default)]
@@ -105,6 +116,9 @@ pub(crate) struct Plugins {
 
     /// Commands of the plugins that run.
     pub(crate) commands: Vec<PluginCommand>,
+
+    /// Typst libraries of the plugins that run.
+    pub(crate) libraries: Vec<PluginLibrary>,
 
     /// How many changes are on their way to the manager.
     pending: usize,
@@ -133,6 +147,14 @@ pub(crate) struct Plugins {
     badge_generations: BTreeMap<String, u64>,
 }
 
+/// What the manager knows at one moment.
+struct Snapshot {
+    installed: Vec<Plugin>,
+    running: BTreeSet<String>,
+    libraries: Vec<PluginLibrary>,
+    diagnostics: Vec<Diagnostic>,
+}
+
 /// One badge a plugin set on a block.
 #[derive(Clone, Debug, PartialEq)]
 struct Badge {
@@ -156,6 +178,31 @@ pub(crate) enum State {
 /* === Traits === */
 
 /* === Implementations === */
+
+impl Snapshot {
+    async fn read(manager: &Manager) -> Self {
+        let (installed, running) = (manager.list().await, manager.running().await);
+        let mut libraries = Vec::new();
+        for plugin in installed.iter().filter(|plugin| running.contains(&plugin.current.manifest.id)) {
+            let manifest = &plugin.current.manifest;
+            let Some(library) = &manifest.contributes.typst else { continue };
+            if let Some(source) = manager.library(&manifest.id).await {
+                libraries.push(PluginLibrary {
+                    package: manifest.id.clone(),
+                    title: library.title.clone(),
+                    file: library.file.clone(),
+                    source,
+                });
+            }
+        }
+        Self {
+            installed,
+            running,
+            libraries,
+            diagnostics: manager.take_diagnostics().await,
+        }
+    }
+}
 
 impl Plugins {
     /// The page menu's commands.
@@ -197,12 +244,24 @@ impl Plugins {
         (self.manager.take(), self.opening.take())
     }
 
-    fn take_snapshot(&mut self, installed: Vec<Plugin>, running: BTreeSet<String>, diagnostics: Vec<Diagnostic>) {
+    fn take_snapshot(&mut self, snapshot: Snapshot) {
+        let Snapshot {
+            installed,
+            running,
+            libraries,
+            diagnostics,
+        } = snapshot;
         let mut warnings = Vec::new();
         for diagnostic in diagnostics {
             let (package, text) = match diagnostic {
                 Diagnostic::Incompatible { package, reason, .. } => {
                     (package, format!("Does not work with this version of the app: {reason}"))
+                }
+                // A Plugin Installed by an Earlier Version Has No Row Until It Is Installed Again.
+                Diagnostic::Unreadable { package, reason } => {
+                    warnings
+                        .push(format!("{package} was installed by an earlier version of the app. Install it again to use it: {reason}"));
+                    continue;
                 }
                 Diagnostic::Startup { package, error } => (package, format!("Could not start: {error}")),
                 Diagnostic::Shutdown { package, error } => (package, format!("Did not stop cleanly: {error}")),
@@ -240,6 +299,7 @@ impl Plugins {
             })
             .collect();
         self.installed = installed;
+        self.libraries = libraries;
         // A Plugin That Stopped Takes Its Badges With It.
         self.badges.retain(|_, set| {
             set.retain(|(package, _), _| running.contains(package));
@@ -433,8 +493,8 @@ impl Outliner {
         self.plugin_work(
             window,
             cx,
-            |manager| async move { (manager.list().await, manager.running().await, manager.take_diagnostics().await) },
-            |this, (installed, running, diagnostics), _, _| this.plugins.take_snapshot(installed, running, diagnostics),
+            |manager| async move { Snapshot::read(&manager).await },
+            |this, snapshot, _, _| this.plugins.take_snapshot(snapshot),
         );
     }
 
@@ -925,8 +985,8 @@ fn review_body(manifest: &Manifest, digest: &str, graph: &str, cx: &App) -> AnyE
     if permissions.attachments == Some(Attachments::Read) {
         lines.push(("Read attached files".into(), None));
     }
-    if permissions.evaluated_anki_notes {
-        lines.push(("Read the Anki notes made from blocks".into(), None));
+    if permissions.typst == Some(TypstAccess::Read) {
+        lines.push(("Read values that Typst works out from blocks".into(), None));
     }
     for network in &permissions.network {
         let scheme = match network.scheme {

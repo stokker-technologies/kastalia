@@ -30,7 +30,6 @@ use std::time::Duration;
 // Third Party Imports
 use gpui_kit::*;
 use image::{Frame, RgbaImage};
-use sha2::{Digest, Sha256};
 
 // Local Imports
 use crate::app::Outliner;
@@ -39,10 +38,8 @@ use crate::page::AtRest;
 use crate::theme::TEXT_SIZE;
 use kastalia_domain::markup::{Inline, InlineKind, parse};
 use kastalia_engine::model::BlockInfo;
-use kastalia_math::cards::BlockCards;
 use kastalia_math::snippet::{Job, Request};
-use kastalia_plugins::runtime::{AnkiEvaluator, EvaluationContext};
-use kastalia_protocol::plugin::v1::AnkiNote;
+use kastalia_plugins::runtime::{EvaluationContext, TypstEvaluator};
 use kastalia_typst::Project;
 
 /* === Constants === */
@@ -53,6 +50,9 @@ const IN_FLIGHT: usize = 4;
 
 /// Snippet images kept before the cache starts over.
 const IMAGE_LIMIT: usize = 512;
+
+/// The label `spoken` in `/kastalia.typ` puts on what a block says.
+const SPEECH: &str = "kastalia-speech";
 
 /* === Macros === */
 
@@ -95,7 +95,7 @@ struct Key {
 
 /* === Enums === */
 
-/// Every note on a block shares the same audio attachment.
+/// What a block says, which its one audio attachment speaks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum BlockSpeech {
     Silent,
@@ -269,10 +269,10 @@ impl Snippets {
     }
 }
 
-impl AnkiEvaluator for Evaluator {
-    fn evaluate(&self, blocks: &[BlockInfo], context: &EvaluationContext<'_>) -> Vec<Result<Vec<AnkiNote>, String>> {
+impl TypstEvaluator for Evaluator {
+    fn evaluate(&self, blocks: &[BlockInfo], label: &str, context: &EvaluationContext<'_>) -> Vec<Result<Vec<String>, String>> {
         let contents: Vec<&str> = blocks.iter().map(|block| block.content.as_str()).collect();
-        self.notes(&contents, || {
+        self.values(&self.project(), label, &contents, || {
             context.check().map_err(|_| kastalia_math::Error::Stopped)?;
             Ok(context.deadline().saturating_duration_since(tokio::time::Instant::now()))
         })
@@ -283,16 +283,8 @@ impl Evaluator {
     pub(crate) fn speech(&self, project: &Arc<Project>, contents: &[&str], within: Duration) -> Vec<Result<BlockSpeech, String>> {
         let deadline = std::time::Instant::now() + within;
         let remaining = || deadline.checked_duration_since(std::time::Instant::now()).ok_or(kastalia_math::Error::Stopped);
-        self.notes_for(project, contents, remaining)
-            .into_iter()
-            .map(|notes| {
-                notes.map(|notes| {
-                    let mut texts = notes.into_iter().flat_map(|note| note.speak).filter(|text| !text.trim().is_empty());
-                    let Some(first) = texts.next() else { return BlockSpeech::Silent };
-                    if texts.any(|text| text != first) { BlockSpeech::Different } else { BlockSpeech::Words(first) }
-                })
-            })
-            .collect()
+        let found = self.values(project, SPEECH, contents, remaining);
+        found.into_iter().map(|values| values.and_then(|values| block_speech(&values))).collect()
     }
 
     fn project(&self) -> Arc<Project> {
@@ -304,20 +296,17 @@ impl Evaluator {
         state.current.then(|| state.project.clone())
     }
 
-    fn notes(&self, blocks: &[&str], remaining: impl Fn() -> kastalia_math::Result<Duration>) -> Vec<Result<Vec<AnkiNote>, String>> {
-        self.notes_for(&self.project(), blocks, remaining)
-    }
-
-    fn notes_for(
-        &self, project: &Arc<Project>, blocks: &[&str], remaining: impl Fn() -> kastalia_math::Result<Duration>,
-    ) -> Vec<Result<Vec<AnkiNote>, String>> {
+    /// The metadata labelled `label` in each block, as JSON and in document order.
+    fn values(
+        &self, project: &Arc<Project>, label: &str, blocks: &[&str], remaining: impl Fn() -> kastalia_math::Result<Duration>,
+    ) -> Vec<Result<Vec<String>, String>> {
         let syncing = || vec![Err("Typst files are still syncing; try again in a moment".to_owned()); blocks.len()];
         let changed = || self.current_project().is_none_or(|latest| !Arc::ptr_eq(project, &latest));
         if changed() {
             return syncing();
         }
         // The renderer compiles each inline separately. Keep those boundaries
-        // (including citation selection), then regroup by block for the plugin.
+        // (including citation selection), then regroup by block.
         let mut sources = Vec::new();
         let mut ranges = Vec::with_capacity(blocks.len());
         for block in blocks {
@@ -331,20 +320,22 @@ impl Evaluator {
             ranges.push(start..sources.len());
         }
         let overlay = (!project.files().is_empty()).then_some(project.as_ref());
-        let cards = self.service.evaluate_with_budget(overlay, &sources, &remaining);
+        let found = self.service.metadata(overlay, label, &sources, &remaining);
         if changed() {
             return syncing();
         }
-        blocks
-            .iter()
-            .zip(ranges)
-            .map(|(block, range)| {
+        ranges
+            .into_iter()
+            .map(|range| {
                 remaining().map_err(|e| e.to_string())?;
                 if range.is_empty() {
                     return Ok(Vec::new());
                 }
-                let cards = cards.as_ref().map_err(|e| e.to_string())?;
-                block_notes(project, block, &cards[range])
+                let found = &found.as_ref().map_err(|e| e.to_string())?[range];
+                match found.iter().find_map(|values| values.error.clone()) {
+                    Some(error) => Err(error),
+                    None => Ok(found.iter().flat_map(|values| values.values.iter().cloned()).collect()),
+                }
             })
             .collect()
     }
@@ -352,7 +343,7 @@ impl Evaluator {
 
 /* === Public Functions === */
 
-/// Only these runs are sent to Typst, both for drawing and for card evaluation.
+/// Only these runs are sent to Typst, both for drawing and for reading values.
 pub fn source(inline: &Inline) -> Option<String> {
     match (inline.kind == InlineKind::Typst, inline.style.math) {
         (true, _) => Some(inline.text.clone()),
@@ -368,27 +359,12 @@ pub fn job<'a>(request: &'a Request, project: &'a Project) -> Job<'a> {
 
 /* === Private Functions === */
 
-fn block_notes(project: &Project, content: &str, cards: &[Arc<BlockCards>]) -> Result<Vec<AnkiNote>, String> {
-    if let Some(error) = cards.iter().find_map(|c| c.error.as_ref()) {
-        return Err(error.clone());
-    }
-    let mut hash = Sha256::new();
-    hash.update(kastalia_math::cards::fingerprint(Some(project), content));
-    Ok(cards
-        .iter()
-        .flat_map(|c| &c.notes)
-        .enumerate()
-        .map(|(index, note)| AnkiNote {
-            model: note.model.clone(),
-            deck: note.deck.clone(),
-            fields: note.fields.iter().map(|(name, value)| (name.clone(), value.clone())).collect(),
-            speak: note.speak.iter().cloned().collect(),
-            tags: note.tags.clone(),
-            card_key: index.to_string(),
-            fingerprint: hash.clone().chain_update((index as u64).to_le_bytes()).finalize().to_vec(),
-            ..Default::default()
-        })
-        .collect())
+fn block_speech(values: &[String]) -> Result<BlockSpeech, String> {
+    let texts = values.iter().map(|value| serde_json::from_str::<String>(value)).collect::<Result<Vec<_>, _>>();
+    let texts = texts.map_err(|error| format!("cannot read what the block says: {error}"))?;
+    let mut texts = texts.into_iter().filter(|text| !text.trim().is_empty());
+    let Some(first) = texts.next() else { return Ok(BlockSpeech::Silent) };
+    Ok(if texts.any(|text| text != first) { BlockSpeech::Different } else { BlockSpeech::Words(first) })
 }
 
 fn state_of(answer: &kastalia_math::Result<kastalia_math::snippet::Snippet>) -> State {
@@ -431,8 +407,7 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn plugin_cards() {
-        use kastalia_engine::{Graph, Outline};
+    fn blocks_give_their_labelled_values() {
         let mut snippets = Snippets::with_service(kastalia_math::snippet::Snippets::with_worker(vec![
             std::env::current_exe().unwrap(),
             "--exact".into(),
@@ -441,77 +416,60 @@ mod tests {
         ]));
         let evaluator = snippets.evaluator();
         let folder = tempfile::tempdir().unwrap();
-        let kinds = r#"#import "/kastalia.typ": anki-note
-            #let word(body) = anki-note(model: "Word", deck: "Study", fields: (Front: body), speak: body, tags: ("vocab",))
-            #let pair() = [#word[A] #anki-note(model: "Word", deck: "Study", fields: (Front: "B"))]"#;
+        let library = r#"#import "/kastalia.typ": spoken
+            #let word(body) = [#metadata((deck: "Study", front: body))<card>#spoken(body)]
+            #let pair() = [#word[A] #metadata((deck: "Study", front: "B"))<card>]"#;
         let reload = |text: &str| {
-            std::fs::write(folder.path().join("anki.typ"), text).unwrap();
+            std::fs::write(folder.path().join("lib.typ"), text).unwrap();
             snippets.set_project(Arc::new(Project::load(&folder.path().join("user"), folder.path()).unwrap()), true);
         };
-        reload(kinds);
-        let mut graph = Graph::in_memory().unwrap();
-        let inputs = [
+        reload(library);
+        let blocks = [
             "= #study [[Page]] #word[*First*] and #word[Second]",
             "#word[discard] #unknown()",
             "#pair()",
-            "Other text #word[*First*] and #word[Second]",
             "`#word[raw]` #box[ordinary]",
             "```typst\n#word[example]\n```",
             r"\#word[escaped]",
             "#columns(2)",
             "#grid(columns: 2)",
         ];
-        let page = graph.create_page("Study", &inputs.map(Outline::new)).unwrap();
-        let blocks = graph.children(page).unwrap();
-        let contents: Vec<&str> = blocks.iter().map(|block| block.content.as_str()).collect();
-        let evaluate = || evaluator.notes(&contents, || Ok(Duration::MAX));
+        let evaluate = || evaluator.values(&evaluator.project(), "card", &blocks, || Ok(Duration::MAX));
         let results = evaluate();
-        let first = results[0].as_ref().unwrap();
+        let read = |index: usize| -> Vec<serde_json::Value> {
+            results[index].as_ref().unwrap().iter().map(|value| serde_json::from_str(value).unwrap()).collect()
+        };
+        let first = read(0);
         assert_eq!(first.len(), 2);
-        assert_eq!(first[0].card_key, "0");
-        assert_eq!(first[1].card_key, "1");
-        assert_eq!(first[0].model, "Word");
-        assert_eq!(first[0].deck, "Study");
-        assert_eq!(first[0].fields["Front"], "<b>First</b>");
-        assert_eq!(first[0].speak, ["First"]);
-        assert_eq!(first[0].tags, ["vocab"]);
-        assert_eq!(first[1].fields["Front"], "Second");
-        let input = kastalia_math::cards::fingerprint(Some(&evaluator.project()), inputs[0]);
-        assert_eq!(first[0].fingerprint, Sha256::new().chain_update(input).chain_update(0u64.to_le_bytes()).finalize().to_vec());
-        assert_ne!(first[0].fingerprint, first[1].fingerprint);
+        assert_eq!(first[0]["deck"], "Study");
+        assert_eq!(first[0]["front"]["func"], "strong");
+        assert_eq!(first[1]["front"]["text"], "Second");
         assert!(results[1].as_ref().unwrap_err().contains("unknown"));
-        let pair = results[2].as_ref().unwrap();
-        let positions = pair.iter().map(|n| (n.card_key.as_str(), n.fields["Front"].as_str())).collect::<Vec<_>>();
-        assert_eq!(positions, [("0", "A"), ("1", "B")]);
-        assert!(pair[1].speak.is_empty());
+        let pair = read(2);
+        assert_eq!((&pair[0]["front"]["text"], &pair[1]["front"]), (&"A".into(), &"B".into()));
+        assert!(results[3..].iter().all(|values| values.as_ref().unwrap().is_empty()));
+
         let snapshot = evaluator.project();
-        let words = ["#word[Hello] #word[Hello]", "#pair()", "plain", "#word[cat] #word[dog]"];
-        let spoken = evaluator.speech(&snapshot, &words, Duration::from_secs(60));
-        assert_eq!(
-            spoken,
-            [
-                Ok(BlockSpeech::Words("Hello".into())),
-                Ok(BlockSpeech::Words("A".into())),
-                Ok(BlockSpeech::Silent),
-                Ok(BlockSpeech::Different)
-            ]
-        );
-        let other = &results[3].as_ref().unwrap()[0];
-        assert_eq!(other.fields, first[0].fields);
-        assert_ne!(other.fingerprint, first[0].fingerprint);
-        assert!(results[4..].iter().all(|r| r.as_ref().unwrap().is_empty()));
+        let words = ["#word[Hello] #word[*Hello*]", "#pair()", "plain", "#word[cat] #word[dog]"];
+        let speech = || evaluator.speech(&snapshot, &words, Duration::from_secs(60));
+        let spoken = [
+            Ok(BlockSpeech::Words("Hello".into())),
+            Ok(BlockSpeech::Words("A".into())),
+            Ok(BlockSpeech::Silent),
+            Ok(BlockSpeech::Different),
+        ];
+        assert_eq!(speech(), spoken);
+
         snippets.project_pending();
-        assert_eq!(evaluate(), vec![Err("Typst files are still syncing; try again in a moment".into()); inputs.len()]);
-        reload(kinds);
+        assert_eq!(evaluate(), vec![Err("Typst files are still syncing; try again in a moment".into()); blocks.len()]);
+        reload(library);
         assert_eq!(evaluate(), results);
-        reload(&kinds.replace("Study", "New"));
-        assert!(evaluator.speech(&snapshot, &words, Duration::from_secs(60)).iter().all(Result::is_err));
+        reload(&library.replace("Study", "New"));
+        assert!(speech().iter().all(Result::is_err), "another project answers for its own words");
         let changed = evaluate();
-        let updated = &changed[0].as_ref().unwrap()[0];
-        assert_eq!(updated.deck, "New");
-        assert_ne!(updated.fingerprint, first[0].fingerprint);
+        assert!(changed[0].as_ref().unwrap()[0].contains("New"));
         snippets.reset_project();
-        assert_eq!(evaluate(), changed);
+        assert_eq!(evaluate(), changed, "a retiring manager keeps the project it had");
         assert!(snippets.evaluator().project().files().is_empty());
     }
 

@@ -15,6 +15,7 @@ mod anki;
 mod cards;
 mod command;
 mod media;
+mod notes;
 mod properties;
 
 /* === Re-Exports === */
@@ -27,9 +28,8 @@ mod properties;
 
 // Local Imports
 use kastalia_plugin::{
-    Dependency, Error, EvaluateAnkiNotesRequest, GetOwnPropertiesRequest, GetSettingsRequest, Host, HttpPostJsonRequest,
-    InvokeCommandResponse, ReadAttachmentRequest, Registration, SetBadgeRequest, SetOwnPropertiesRequest, ShowMessageRequest, graph,
-    register,
+    Dependency, Error, GetOwnPropertiesRequest, GetSettingsRequest, Host, HttpPostJsonRequest, InvokeCommandResponse, QueryTypstRequest,
+    ReadAttachmentRequest, Registration, SetBadgeRequest, SetOwnPropertiesRequest, ShowMessageRequest, graph, register,
 };
 
 /* === Constants === */
@@ -48,7 +48,7 @@ type Outcome<T> = Result<T, String>;
 
 trait BridgeHost:
     Host<HttpPostJsonRequest>
-    + Host<EvaluateAnkiNotesRequest>
+    + Host<QueryTypstRequest>
     + Host<GetOwnPropertiesRequest>
     + Host<SetOwnPropertiesRequest>
     + Host<GetSettingsRequest>
@@ -74,7 +74,7 @@ pub fn harmos_register() -> Registration {
         "0.1.0",
         |ctx| {
             ctx.register(Dependency::<HttpPostJsonRequest>::new())?;
-            ctx.register(Dependency::<EvaluateAnkiNotesRequest>::new())?;
+            ctx.register(Dependency::<QueryTypstRequest>::new())?;
             ctx.register(Dependency::<GetOwnPropertiesRequest>::new())?;
             ctx.register(Dependency::<SetOwnPropertiesRequest>::new())?;
             ctx.register(Dependency::<GetSettingsRequest>::new())?;

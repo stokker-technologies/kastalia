@@ -12,7 +12,7 @@ host = "127.0.0.1"
 port = 8765
 loopback = true
 methods = ["POST"]
-actions = ["version"]
+json = { field = "action", values = ["version"] }
 
 [[contributes.commands]]
 id = "probe"

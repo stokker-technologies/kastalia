@@ -56,13 +56,14 @@ sets the speaking rate for new clips.
 
 ## Fill Missing Audio
 
-**Graph > Fill Missing Audio** (or `/fill-missing-audio`) speaks every card of the shown page whose `anki-note` has
-`speak:` text and that has no `kastalia-*.mp3` clip on its block or a child yet. It uses the language and voice Text
-to Speech last used and the speaking rate from Settings, at most 200 cards a run. A word already spoken comes from the
-device cache instead of Google. Each clip is added under its block as Text to Speech adds it, so Send to Anki uploads
-it to the note's Audio field.
+**Graph > Fill Missing Audio** (or `/fill-missing-audio`) speaks every block of the shown page that says what to speak
+and has no `kastalia-*.mp3` clip on its block or a child yet. A block says it with an [Anki card](anki.md) that has
+`speak:`, or with any function that calls `spoken` from [`/kastalia.typ`](typst.md#built-in-helpers). It uses the
+language and voice Text to Speech last used and the speaking rate from Settings, at most 200 blocks a run. A word
+already spoken comes from the device cache instead of Google. Each clip is added under its block as Text to Speech adds
+it, so Send to Anki uploads it to the note's Audio field.
 
-All notes on a block share its clip. If they speak different words, give each its own block.
+Everything a block says shares its clip. If that is several texts, give each its own block.
 Kastalia skips those blocks, text over 5,000 UTF-8 bytes and blocks that change while audio is
 being made. A change to the Typst project or switching graphs also prevents stale clips from
 being attached. You can undo all clips added by one run together.

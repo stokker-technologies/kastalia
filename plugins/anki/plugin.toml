@@ -10,7 +10,7 @@ module = "anki.wasm"
 graph = "read"
 attachments = "read"
 properties = "own"
-evaluated_anki_notes = true
+typst = "read"
 
 [[permissions.network]]
 scheme = "http"
@@ -18,11 +18,11 @@ host = "127.0.0.1"
 port = 8765
 loopback = true
 methods = ["POST"]
-actions = [
+json = { field = "action", values = [
   "version", "deckNames", "modelNames", "modelFieldNames",
   "findNotes", "notesInfo", "canAddNotesWithErrorDetail", "addNotes",
   "updateNoteFields", "addTags", "storeMediaFile", "sync",
-]
+] }
 
 [[contributes.commands]]
 id = "send"
@@ -32,6 +32,10 @@ surfaces = ["slash", "palette", "page"]
 
 [[contributes.badges]]
 id = "sync"
+
+[contributes.typst]
+title = "Anki Cards"
+file = "anki.typ"
 
 [contributes.settings]
 schema = 1

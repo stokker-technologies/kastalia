@@ -76,53 +76,35 @@ pub struct ReadAttachmentResponse {
     #[prost(string, tag = "4")]
     pub sha256: ::prost::alloc::string::String,
 }
-/// Batch of candidate note blocks.
+/// Reads the metadata Typst code in blocks holds under one label.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct EvaluateAnkiNotesRequest {
+pub struct QueryTypstRequest {
     /// Block ids in requested order.
     #[prost(string, repeated, tag = "1")]
     pub blocks: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// The label, without angle brackets.
+    #[prost(string, tag = "2")]
+    pub label: ::prost::alloc::string::String,
 }
-/// Host evaluation of one anki-note.
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct AnkiNote {
+/// One block's answer.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct TypstValues {
     /// Source block id.
     #[prost(string, tag = "1")]
     pub block: ::prost::alloc::string::String,
-    /// Anki note type.
-    #[prost(string, tag = "2")]
-    pub model: ::prost::alloc::string::String,
-    /// Target deck.
-    #[prost(string, tag = "3")]
-    pub deck: ::prost::alloc::string::String,
-    /// Anki HTML by field name, limited to text, bold, italic, line breaks and entities.
-    #[prost(map = "string, string", tag = "4")]
-    pub fields: ::std::collections::HashMap<
-        ::prost::alloc::string::String,
-        ::prost::alloc::string::String,
-    >,
-    /// One plain-text utterance when supplied, otherwise empty.
-    #[prost(string, repeated, tag = "5")]
-    pub speak: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
-    /// Anki tags.
-    #[prost(string, repeated, tag = "6")]
-    pub tags: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
-    /// Evaluation failure for this block only.
-    #[prost(string, optional, tag = "7")]
-    pub typst_error: ::core::option::Option<::prost::alloc::string::String>,
-    /// SHA-256 covering the project fingerprint, block source and card position.
-    #[prost(bytes = "vec", tag = "8")]
-    pub fingerprint: ::prost::alloc::vec::Vec<u8>,
-    /// Zero-based decimal position within the block.
-    #[prost(string, tag = "9")]
-    pub card_key: ::prost::alloc::string::String,
+    /// One JSON value per labelled metadata element, in document order.
+    #[prost(string, repeated, tag = "2")]
+    pub values: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// Why the block was not found or did not typeset.
+    #[prost(string, optional, tag = "3")]
+    pub error: ::core::option::Option<::prost::alloc::string::String>,
 }
 /// Results in request order.
 #[derive(Clone, PartialEq, ::prost::Message)]
-pub struct EvaluateAnkiNotesResponse {
-    /// Zero or more notes per block in document order, or one entry with typst_error.
+pub struct QueryTypstResponse {
+    /// One entry per requested block.
     #[prost(message, repeated, tag = "1")]
-    pub notes: ::prost::alloc::vec::Vec<AnkiNote>,
+    pub blocks: ::prost::alloc::vec::Vec<TypstValues>,
     /// Revision of the captured inputs.
     #[prost(uint64, tag = "2")]
     pub revision: u64,

@@ -40,6 +40,7 @@ def main() -> None:
     with ZipFile(package, "w") as archive:
         archive.write(manifest, manifest.name)
         archive.write(module, module.name)
+        archive.write(manifest.with_name("anki.typ"), "anki.typ")
     print(package)
 
 

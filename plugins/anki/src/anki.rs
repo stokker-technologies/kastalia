@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
 
 // Local Imports
-use crate::Outcome;
+use crate::{Outcome, notes::Card};
 use kastalia_plugin::{Host, HttpPostJsonRequest};
 
 /* === Constants === */
@@ -106,7 +106,7 @@ pub enum Action {
 /* === Implementations === */
 
 impl Catalog {
-    pub async fn validate(&mut self, host: &impl Host<HttpPostJsonRequest>, card: &kastalia_plugin::AnkiNote) -> Outcome<&[String]> {
+    pub async fn validate(&mut self, host: &impl Host<HttpPostJsonRequest>, card: &Card) -> Outcome<&[String]> {
         if !contains(host, &mut self.models, Action::ModelNames, &card.model).await? {
             return Err(format!("Missing Anki model {}", card.model));
         }
