@@ -1,0 +1,43 @@
+name: Temporary / Try the Signing Keys
+# Removed Once It Has Passed: Proves That the Keys in the Environment signing Belong to the Declared Public Keys.
+'on':
+  push:
+    branches:
+    - dev
+    paths:
+    - .github/workflows/try-signing-keys.yml
+permissions:
+  contents: read
+env:
+  MISE_TASK_RUN_AUTO_INSTALL: 'false'
+jobs:
+  sign:
+    name: Temporary / Signing Keys
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: signing
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+      with:
+        install: true
+        install_args: python rust aqua:jedisct1/minisign cargo:cargo-packager
+    - name: Write Files to Sign
+      run: |-
+        mkdir -p target/package target/update
+        echo rehearsal > target/package/file
+        (cd target/package && sha256sum file > SHA256SUMS)
+        echo rehearsal > target/update/kastalia-0.0.0-universal-apple-darwin.tar.gz
+    - name: Sign the Checksums and Check the Signature
+      run: |-
+        SIGNING_PUBLIC_KEY=$(sed -n 's/^  SIGNING_PUBLIC_KEY: //p' .github/workflows/publish.yml) mise run release:sign -- --tag rehearsal
+      env:
+        STKR_SIGNING_KEY: ${{ secrets.STKR_SIGNING_KEY }}
+        GH_TOKEN: ${{ github.token }}
+    - name: Sign an App Update and Check the Signature
+      run: python3 tools/scripts/update_feed.py --tag v0.0.0 --repository "$GITHUB_REPOSITORY" --directory target/update
+      env:
+        CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.UPDATE_SIGNING_KEY_PASSWORD }}

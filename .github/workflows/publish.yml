@@ -35,7 +35,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     # Holds the Signing Key, Which Only the Signing Step Reads.
-    environment: release
+    environment: signing
     outputs:
       signed: ${{ steps.sign.outputs.signed }}
     permissions:
