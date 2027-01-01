@@ -6,7 +6,7 @@ and print the result like a book.
 ![A project page with properties, a D2 diagram, goals and decisions](screenshots/project-light.png)
 
 - **Outline** with journals, `[[links]]`, `#tags`, references and embeds, edited in place.
-  [Pages and graphs](pages-and-graphs.md)
+  [Pages and graphs](pages-and-graphs.md) · [Syntax](syntax.md)
 - **Tasks** with priorities, deadlines, repeats and a running clock. [Tasks and time logs](tasks.md)
 - **Queries** that stay live, with results you edit where they stand. [Query language](queries.md)
 - **Math and typesetting** with Typst, and D2 diagrams, drawings and a whiteboard in any page.

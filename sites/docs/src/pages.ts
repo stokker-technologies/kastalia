@@ -89,6 +89,7 @@ export const SECTIONS: Section[] = [
   {
     label: "Reference",
     pages: [
+      { file: "docs/syntax.md", slug: "reference/syntax", label: "Syntax" },
       { file: "docs/keyboard.md", slug: "reference/keyboard", label: "Keyboard Shortcuts" },
       { file: "docs/queries.md", slug: "reference/queries", label: "Query Language", was: "queries" },
       { file: "docs/task-properties.md", slug: "reference/task-properties", label: "Task Properties" },
