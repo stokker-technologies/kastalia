@@ -67,5 +67,5 @@ or a supplement.
 #quote(block: true, attribution: [See #cite(<diaz2020>)])[A quotation.]
 ```
 
-PDF export lists the cited works at the end of the document. See
-[PDF templates](pdf-templates.md#citations-and-references) for styling.
+PDF export lists the cited works at the end of the document, and a [website](websites.md) at the end of
+each page. See [PDF templates](pdf-templates.md#citations-and-references) for styling the PDF's.

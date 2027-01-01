@@ -492,6 +492,15 @@ it directly; `ExportPages` on the graph service streams its files to everyone el
 keys, which never leave the person's devices, so a server that keeps graphs encrypted refuses with
 `FAILED_PRECONDITION` and is built without the feature. The export runs on a device instead.
 
+### What a Page Shows
+
+`kastalia_domain::reading` says what stands in place of an embed or a query block, for the app, the PDF
+and the website alike, so only the look is each one's own. `Source` is what an embed shows, `groups`
+puts a query's results under their headings, and `opens` stops embeds and queries that show each other.
+Before an export, the engine answers the queries on the pages, then those in what they found, and
+`reached` lists every block the export then shows, so its diagrams, formulas and snippets are drawn
+wherever they come from. Markdown keeps embeds, queries and citations as they are written.
+
 ### Websites
 
 `kastalia_export::website` writes pages as HTML files, with one style sheet, one script and a search
@@ -499,7 +508,8 @@ index beside them. `kastalia_domain::website` says which pages are public: a pag
 property, or else the graph's, which is the same property on the graph's project node, or else no.
 `Host::export` applies it for every caller, so no interface can publish a private page, and the writer
 is given only public pages and treats every other as missing. All text is escaped and links keep only
-web, mail and phone addresses.
+web, mail and phone addresses. Query results on pages it does not write are dropped and counted, and a
+cell or heading that names such a page is left empty.
 
 Formulas without code become inline SVG in the text's colour, set in process by
 `Typesetter::outline`. Typst snippets go through the sandbox once for each theme and become images, and

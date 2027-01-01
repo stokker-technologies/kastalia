@@ -40,6 +40,7 @@ use std::fmt::Write as _;
 // Third Party Imports
 use kastalia_bibliography::Bibliography;
 use kastalia_blobs::BlobStore;
+use kastalia_domain::reading::Answers;
 use kastalia_domain::{Graph, NodeId};
 use kastalia_typst::{BIBLIOGRAPHY, HELPERS, HELPERS_PATH};
 use typst::diag::{FileError, FileResult, SourceDiagnostic};
@@ -346,18 +347,22 @@ impl Compiler {
 
 impl Prepared {
     /// The Typst document of `pages`, each with its depth in the exported tree, in the order given
-    /// (see [`document::write_pages`]), with its attached images read from `blobs` and its D2
-    /// diagrams taken from `diagrams` (see [`document::diagram_sources_of`]); a diagram missing
-    /// there is printed as its source. Typst code runs only in the `snippets` given (see
-    /// [`document::snippet_sources_of`]).
-    pub fn new(graph: &Graph, pages: &[(NodeId, usize)], blobs: &dyn BlobStore, diagrams: &Diagrams, snippets: &Snippets) -> Result<Self> {
-        Ok(Self::without_images(graph, pages, diagrams, snippets)?.read_images(blobs))
+    /// (see [`document::write_pages`]), with its attached images read from `blobs`, its queries
+    /// answered by `answers` and its D2 diagrams taken from `diagrams` (see
+    /// [`document::diagram_sources`]); what is missing there is printed as its source. Typst code
+    /// runs only in the `snippets` given (see [`document::snippet_sources`]).
+    pub fn new(
+        graph: &Graph, pages: &[(NodeId, usize)], blobs: &dyn BlobStore, answers: &Answers, diagrams: &Diagrams, snippets: &Snippets,
+    ) -> Result<Self> {
+        Ok(Self::without_images(graph, pages, answers, diagrams, snippets)?.read_images(blobs))
     }
 
     /// The document alone, as `new` makes it, for `read_images` to finish where reading files may
     /// take a while, off the thread that holds the graph.
-    pub fn without_images(graph: &Graph, pages: &[(NodeId, usize)], diagrams: &Diagrams, snippets: &Snippets) -> Result<Self> {
-        let document = document::write_pages(graph, pages, diagrams, snippets).ok_or(Error::NoPage)?;
+    pub fn without_images(
+        graph: &Graph, pages: &[(NodeId, usize)], answers: &Answers, diagrams: &Diagrams, snippets: &Snippets,
+    ) -> Result<Self> {
+        let document = document::write_pages(graph, pages, answers, diagrams, snippets).ok_or(Error::NoPage)?;
         Ok(Self { document, images: Vec::new() })
     }
 
@@ -383,11 +388,7 @@ impl Assets {
         };
         let sources = Bibliography::read(text);
         if !sources.problems.is_empty() {
-            for problem in &sources.problems {
-                let line = problem.line.map(|n| format!(":{n}")).unwrap_or_default();
-                let key = problem.key.as_ref().map(|key| format!(" ({key})")).unwrap_or_default();
-                problems.push(format!("{BIBLIOGRAPHY}{line}{key}: {}", problem.message));
-            }
+            problems.extend(source_problems(&sources));
             if let Ok(yaml) = sources.yaml() {
                 self.files.insert(id, Bytes::new(yaml.into_bytes()));
             }
@@ -515,6 +516,20 @@ fn options(standard: Standard) -> Result<PdfOptions> {
     })
 }
 
+/// What could not be read of a bibliography, as sentences for the person who exports.
+pub(crate) fn source_problems(sources: &Bibliography) -> impl Iterator<Item = String> + '_ {
+    sources.problems.iter().map(|problem| {
+        let line = problem.line.map(|n| format!(":{n}")).unwrap_or_default();
+        let key = problem.key.as_ref().map(|key| format!(" ({key})")).unwrap_or_default();
+        format!("{BIBLIOGRAPHY}{line}{key}: {}", problem.message)
+    })
+}
+
+/// What an export says about a name two things have.
+pub(crate) fn clash(name: &str) -> String {
+    format!("@{name} names both a block and a bibliography entry")
+}
+
 fn messages(errors: &[SourceDiagnostic]) -> String {
     errors.iter().map(|error| error.message.to_string()).collect::<Vec<_>>().join("; ")
 }
@@ -528,6 +543,11 @@ mod tests {
     use kastalia_domain::{File, Node, Property, PropertyKind};
 
     const WORKS: &str = "k: {type: Book, title: Sunrise, author: Adams, date: 2020}\nunused: {type: Book, title: Unused}\n";
+
+    /// The blocks `page` shows.
+    fn blocks(graph: &Graph, page: NodeId) -> Vec<NodeId> {
+        kastalia_domain::reading::reached(graph, &[page], &Answers::new(), &|_| true)
+    }
 
     fn references(body: &str) -> Prepared {
         let mut graph = Graph::default();
@@ -543,8 +563,8 @@ mod tests {
             node.children.push(id);
         }
         graph.nodes.insert(page, node);
-        let snippets = document::snippet_sources_of(&graph, &[page]).into_iter().collect();
-        Prepared::without_images(&graph, &[(page, 0)], &Diagrams::new(), &snippets).unwrap()
+        let snippets = document::snippet_sources(&graph, &blocks(&graph, page)).into_iter().collect();
+        Prepared::without_images(&graph, &[(page, 0)], &Answers::new(), &Diagrams::new(), &snippets).unwrap()
     }
 
     /// Read the shaped text, including frames nested inside a quotation or a list.
@@ -701,7 +721,7 @@ mod tests {
     fn export_page(
         graph: &Graph, page: NodeId, blobs: &dyn BlobStore, standard: Standard, template: &Template, diagrams: &Diagrams,
     ) -> Result<Vec<u8>> {
-        Exporter::new().export(&Prepared::new(graph, &[(page, 0)], blobs, diagrams, &Snippets::new())?, template, standard)
+        Exporter::new().export(&Prepared::new(graph, &[(page, 0)], blobs, &Answers::new(), diagrams, &Snippets::new())?, template, standard)
     }
 
     /// A page with every kind of block content, including a broken formula and a missing image.
@@ -946,7 +966,7 @@ mod tests {
     #[::core::prelude::v1::test]
     fn diagrams_export_as_vector_images_and_code_as_code_blocks() {
         let (graph, page) = fenced();
-        assert_eq!(document::diagram_sources(&graph, page), vec!["a -> b".to_owned(), "broken".to_owned()]);
+        assert_eq!(document::diagram_sources(&graph, &blocks(&graph, page)), vec!["a -> b".to_owned(), "broken".to_owned()]);
         let diagrams = Diagrams::from([("a -> b".to_owned(), Diagram { svg: SVG.to_owned(), width: 120. })]);
         let document = document::write_with(&graph, page, &diagrams).unwrap();
         assert!(document.source.contains("picture(width: calc.min(270.0pt, size.width, "));
@@ -982,14 +1002,14 @@ mod tests {
             ids.push(page);
         }
         let pages = [(ids[0], 0), (ids[1], 1), (ids[2], 2)];
-        let document = document::write_pages(&graph, &pages, &Diagrams::new(), &Snippets::new()).unwrap();
+        let document = document::write_pages(&graph, &pages, &Answers::new(), &Diagrams::new(), &Snippets::new()).unwrap();
         assert!(document.source.contains("#show: template.with(title: \"Projects\", properties: ())"));
         assert!(document.source.contains("#section(title: \"Projects / Acme\", properties: (), depth: 1)"));
         assert!(document.source.contains("#section(title: \"Projects / Acme / Q1\", properties: (), depth: 2)"));
         assert!(!document.source.contains("\"parent\""), "the parent link is bookkeeping, not a property to print");
         let kickoff = document.source.find("Kickoff").unwrap();
         assert!(document.source.find("Overview").unwrap() < kickoff && kickoff < document.source.find("Plan").unwrap());
-        let prepared = Prepared::new(&graph, &pages, &Memory::default(), &Diagrams::new(), &Snippets::new()).unwrap();
+        let prepared = Prepared::new(&graph, &pages, &Memory::default(), &Answers::new(), &Diagrams::new(), &Snippets::new()).unwrap();
         let pdf = Exporter::new().export(&prepared, &Template::default(), Standard::Pdf).unwrap();
         assert!(pdf.starts_with(b"%PDF-"));
     }
@@ -1048,7 +1068,8 @@ mod tests {
             let top = add(second, "= Outer");
             let nested = add(top, "== Inner");
             add(nested, "Deepest");
-            let document = document::write_pages(&graph, &[(first, 0), (second, 1)], &Diagrams::new(), &Snippets::new()).unwrap();
+            let document =
+                document::write_pages(&graph, &[(first, 0), (second, 1)], &Answers::new(), &Diagrams::new(), &Snippets::new()).unwrap();
             let sheets = sheets(&document);
             for (index, chain) in [&["Guide", "Describes", "#project", "Opening"][..], &["Outer", "Inner", "Deepest"]].iter().enumerate() {
                 let sheet = sheets.iter().position(|sheet| sheet.contains(chain[0])).unwrap();
@@ -1135,10 +1156,10 @@ mod tests {
     fn formatting_exports_and_only_sandboxed_snippets_run() {
         let blobs = Memory::default();
         let (graph, page) = graph(&blobs);
-        let sources = document::snippet_sources_of(&graph, &[page]);
+        let sources = document::snippet_sources(&graph, &blocks(&graph, page));
         assert_eq!(sources, ["$#panic()$", "#box(stroke: red)[boxed]", "#nope(x)[y]", "$#calc.pow(2, 3)$", "#not-run[z]"]);
         let snippets = Snippets::from(["#box(stroke: red)[boxed]".to_owned(), "#nope(x)[y]".to_owned(), "$#calc.pow(2, 3)$".to_owned()]);
-        let prepared = Prepared::new(&graph, &[(page, 0)], &blobs, &Diagrams::new(), &snippets).unwrap();
+        let prepared = Prepared::new(&graph, &[(page, 0)], &blobs, &Answers::new(), &Diagrams::new(), &snippets).unwrap();
         let source = &prepared.document.source;
         assert!(source.contains("#heading(level: 1, outlined: false)[#\"Formatting\"]"));
         assert!(source.contains("#\"1. \"#strike(\"old\")"));
@@ -1150,6 +1171,61 @@ mod tests {
         assert!(source.contains("#raw(\"$#panic()$\")"));
         let pdf = Exporter::new().export(&prepared, &Template::default(), Standard::Pdf).unwrap();
         assert!(pdf.starts_with(b"%PDF-"), "the failing call falls back to its source");
+    }
+
+    #[::core::prelude::v1::test]
+    fn queries_print_what_they_found() {
+        use kastalia_domain::reading::{Answer, Results, Row};
+        let mut graph = Graph::default();
+        let mut page = |title: &str, texts: &[&str]| {
+            let id = NodeId::generate();
+            let mut node = Node::page(title, None);
+            for text in texts {
+                let block = NodeId::generate();
+                graph.nodes.insert(block, Node::block(id, *text));
+                node.children.push(block);
+            }
+            let blocks = node.children.clone();
+            graph.nodes.insert(id, node);
+            (id, blocks)
+        };
+        let (_, plan) = page("Plans", &["Pack the tent", "```d2\na -> b\n```"]);
+        let (home, query) = page("Home", &["```query\nlist\n```", "```query\ntable title, due\n```", "```query\nlost\n```"]);
+        let child = NodeId::generate();
+        graph.nodes.insert(child, Node::block(plan[0], "With the stove"));
+        graph.nodes.get_mut(&plan[0]).unwrap().children.push(child);
+        let found = |text: &str, rows: Vec<NodeId>| {
+            let statement = kastalia_domain::query::parse(text).statement;
+            let columns = if text.starts_with("table") { statement.table_columns() } else { Vec::new() };
+            let row = |id| Row {
+                id,
+                kind: kastalia_domain::Kind::Block,
+                page: graph.page_of(id),
+                group: None,
+                values: columns.iter().map(|_| None).collect(),
+            };
+            let results = Results {
+                rows: rows.into_iter().map(row).collect(),
+                columns: columns.clone(),
+                more: false,
+            };
+            Answer { statement, results }
+        };
+        // A Query Another One Finds Prints as Its Source, So Two That Find Each Other End.
+        let list = found("list", vec![plan[0], plan[1], query[1]]);
+        let table = found("table title, due", vec![plan[0]]);
+        let answers = Answers::from([(query[0], list), (query[1], table)]);
+        let reached = kastalia_domain::reading::reached(&graph, &[home], &answers, &|_| true);
+        assert_eq!(document::diagram_sources(&graph, &reached), ["a -> b"], "a diagram a query finds is drawn too");
+        let document = document::write_pages(&graph, &[(home, 0)], &answers, &Diagrams::new(), &Snippets::new()).unwrap();
+        let source = &document.source;
+        assert!(source.contains("#query-heading(\"Plans\")\n\n#\"Pack the tent\"\n\n#nested(1)[\n#\"With the stove\""), "{source}");
+        assert!(source.contains("#query-table((2fr, 1fr,), (\"Title\", \"Due\",), (\"Pack the tent\", \"—\",))"), "{source}");
+        assert!(source.contains("#raw(\"lost\", block: true, lang: \"query\")"), "one without an answer prints as its source");
+        assert!(!source.contains("#raw(\"list\"") && source.contains("#raw(\"table title, due\""), "{source}");
+        let prepared = Prepared::new(&graph, &[(home, 0)], &Memory::default(), &answers, &Diagrams::new(), &Snippets::new()).unwrap();
+        let pdf = Exporter::new().export(&prepared, &Template::default(), Standard::PdfA).unwrap();
+        assert!(pdf.starts_with(b"%PDF-"));
     }
 
     #[::core::prelude::v1::test]
@@ -1172,8 +1248,8 @@ mod tests {
         graph.nodes.get_mut(&cells[0]).unwrap().children.push(under);
         graph.nodes.get_mut(&grid).unwrap().children = cells;
         graph.nodes.insert(page, node);
-        assert!(document::snippet_sources_of(&graph, &[page]).is_empty(), "layouts are not sandbox snippets");
-        let prepared = Prepared::without_images(&graph, &[(page, 0)], &Diagrams::new(), &Snippets::new()).unwrap();
+        assert!(document::snippet_sources(&graph, &blocks(&graph, page)).is_empty(), "layouts are not sandbox snippets");
+        let prepared = Prepared::without_images(&graph, &[(page, 0)], &Answers::new(), &Diagrams::new(), &Snippets::new()).unwrap();
         let source = &prepared.document.source;
         assert!(source.contains("#columns(2)[\n#\"Left\"\n\n#colbreak()\n\n#\"Right\"\n\n]"), "{source}");
         assert!(source.contains("#grid(columns: 3, gutter: 1em, [\n#\"A\"\n\n#nested(1)["), "{source}");

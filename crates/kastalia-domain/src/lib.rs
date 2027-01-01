@@ -30,6 +30,7 @@ pub mod order;
 pub mod outline;
 pub mod plugin;
 pub mod query;
+pub mod reading;
 pub mod recording;
 pub mod rename;
 pub mod restructure;

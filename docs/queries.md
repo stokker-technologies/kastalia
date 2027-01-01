@@ -24,7 +24,7 @@ limit 50
 | `list` | Matching blocks grouped by page, with their children (the default view) |
 | `table a, b, …` | One row per match with the named columns; `title` and `page` when none |
 | `tasks` | Like `list`, limited to blocks with a status |
-| `from …` | `#tag` or `#tag("Two Words")`, `[[Page]]` (blocks on or linking to it), `journals`, `pages`, `blocks`, `tasks`, combined with `and`, `or`, `not` and parentheses |
+| `from …` | `#tag` or `#tag("Two Words")`, `[[Page]]` (blocks linking to it; `where page = [[Page]]` finds the ones on it), `journals`, `pages`, `blocks`, `tasks`, combined with `and`, `or`, `not` and parentheses |
 | `where …` | Conditions with `=`, `!=`, `<`, `<=`, `>`, `>=`, `in (a, b)`, `contains("text")`, a bare field (it is set), `not`, `and`, `or` |
 | `group by field` | Groups rows under headings |
 | `sort field [asc\|desc], …` | Orders rows; priorities and statuses sort by rank, numbers numerically, empty values last |
@@ -55,6 +55,11 @@ it. Clauses can follow (`#book rating >= 4 sort rating desc`), and a line that s
 clause word is a whole query. All Pages lists the pages it selects, with a column per property it
 names; Graph View draws only those pages; the Tasks view lists the tasks it selects under the status chips. A `:` compares like `=` in
 query blocks too.
+
+## Exports
+
+PDFs and [websites](websites.md) show what a query found when they were made. Markdown keeps the query
+itself. A query listed among another query's results shows its text instead of its own results.
 
 ## Graph Service, SDKs and MCP
 
