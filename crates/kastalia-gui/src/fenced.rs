@@ -137,12 +137,12 @@ impl Fenced {
 }
 
 impl Outliner {
-    /// A fenced block that is not being edited.
-    pub(crate) fn render_fenced(&self, id: NodeId, fenced: Fenced, cx: &mut Context<Self>) -> AnyElement {
+    /// A fenced block that is not being edited, shown inside the embeds and queries `hosts`.
+    pub(crate) fn render_fenced(&self, id: NodeId, fenced: Fenced, hosts: &[NodeId], cx: &mut Context<Self>) -> AnyElement {
         match fenced {
             Fenced::Diagram(source) => self.render_diagram(id, source, cx),
             Fenced::Drawing(body) => self.render_drawing(id, body, cx),
-            Fenced::Query(body) => self.render_query(id, &body, false, cx),
+            Fenced::Query(body) => self.render_query(id, &body, false, hosts, cx),
             Fenced::Code { language, body } => self.render_code(id, language, body, cx),
         }
     }
@@ -154,7 +154,7 @@ impl Outliner {
             && coding.language == kastalia_domain::query::LANGUAGE
         {
             let body = self.code_box.editor.read(cx).value().to_string();
-            let results = self.render_query(block, &body, true, cx);
+            let results = self.render_query(block, &body, true, &[], cx);
             return v_stack().w_full().gap_1().child(editor).child(results).into_any_element();
         }
         let Some(source) = self.diagram_preview.source.clone() else { return editor };

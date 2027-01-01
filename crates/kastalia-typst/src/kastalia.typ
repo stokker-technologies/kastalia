@@ -210,6 +210,27 @@
   }
 }
 
+// A query block that lists blocks sets this above each group of them: the title of their page, or what
+// the query groups by.
+#let query-heading(title) = block(above: 1em, below: 0.6em, sticky: true, text(size: 0.85em, weight: "bold", fill: muted, title))
+
+// A query block that shows a table: the widths and headings of its columns, then an array of strings for
+// each result. A string among them is the heading of the group under it.
+#let query-table(widths, headings, ..rows) = block(above: 0.8em, below: 0.8em, {
+  set text(size: 0.9em)
+  set par(leading: 0.5em)
+  table(
+    columns: widths,
+    stroke: (x, y) => (bottom: 0.5pt + rule),
+    inset: (x: 4pt, y: 5pt),
+    table.header(..headings.map(heading => text(weight: "bold", fill: muted, heading))),
+    ..rows
+      .pos()
+      .map(row => if type(row) == str { (table.cell(colspan: widths.len(), strong(row)),) } else { row })
+      .flatten(),
+  )
+})
+
 // The page: its style, its title and its properties (an array of (name, value) string pairs).
 #let template(title: none, properties: (), body) = {
   set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom: 2.6cm), numbering: "1", number-align: right)

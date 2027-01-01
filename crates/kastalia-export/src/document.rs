@@ -14,7 +14,7 @@
 // Block text is written as Typst string literals inside `#` expressions, never as markup, so no
 // character a person typed can turn into Typst syntax. Formulas and Typst function calls are the
 // exceptions, written as Typst. A formula or call that runs Typst code is written only when the
-// caller typeset it in the sandbox first and passes it in `Snippets` (see [`snippet_sources_of`]);
+// caller typeset it in the sandbox first and passes it in `Snippets` (see [`snippet_sources`]);
 // otherwise it prints as its source. Formulas, calls and attached images may still fail to
 // compile, so each records a fallback that the exporter swaps in when compiling reports an error
 // inside it.
@@ -38,10 +38,12 @@ use kastalia_domain::file_block::{self, InlineFile};
 use kastalia_domain::graph::FAVORITE;
 use kastalia_domain::highlight::BOOKKEEPING;
 use kastalia_domain::layout::MAX_GROWTH;
-use kastalia_domain::markup::{self, BlockType, DIAGRAM, Embed, Inline, InlineKind, Layout, LayoutKind, PrefixKind, ReferenceKind, prefix};
+use kastalia_domain::markup::{self, BlockType, DIAGRAM, Inline, InlineKind, Layout, LayoutKind, PrefixKind, ReferenceKind, prefix};
 use kastalia_domain::metadata::{self, DESCRIPTION};
+use kastalia_domain::query::{Field, View};
+use kastalia_domain::reading::{self, Answer, Answers, Source};
 use kastalia_domain::task::{Task, Workflow};
-use kastalia_domain::{Graph, NodeId, Property, PropertyKind, layout};
+use kastalia_domain::{Graph, Kind, NodeId, Property, PropertyKind, layout};
 
 /* === Constants === */
 
@@ -59,7 +61,7 @@ const HIDDEN: [&str; 2] = [FAVORITE, kastalia_domain::namespace::PARENT];
 /// so the caller draws the page's diagrams, named by [`diagram_sources`], and passes them in.
 pub type Diagrams = HashMap<String, Diagram>;
 
-/// Typst snippets, as [`snippet_sources_of`] names them, that typeset in the sandbox within its
+/// Typst snippets, as [`snippet_sources`] names them, that typeset in the sandbox within its
 /// limits, so the export may run them.
 pub type Snippets = HashSet<String>;
 
@@ -129,7 +131,7 @@ impl Document {
             }
             output.push_str(&self.source[before..label.range.start]);
             if label.block {
-                problems.push(format!("@{} names both a block and a bibliography entry", label.name));
+                problems.push(crate::clash(&label.name));
                 output.push_str(&label.literal);
             } else {
                 let start = output.len();
@@ -293,14 +295,17 @@ pub fn write(graph: &Graph, page: NodeId) -> Option<Document> {
 /// The Typst document for `page` with the drawn `diagrams` in place of their source, or `None`
 /// when the graph has no such page. A diagram missing from `diagrams` is written as code.
 pub fn write_with(graph: &Graph, page: NodeId, diagrams: &Diagrams) -> Option<Document> {
-    write_pages(graph, &[(page, 0)], diagrams, &Snippets::new())
+    write_pages(graph, &[(page, 0)], &Answers::new(), diagrams, &Snippets::new())
 }
 
 /// One Typst document for several pages, each given with its depth in the exported tree (0 for a
 /// page whose parent is not exported). The first page titles the document through the template;
 /// each later one starts with the `section` helper, its title set by its depth, then its blocks.
-/// `None` when the graph has none of the pages. Typst code runs only in the `snippets` given.
-pub fn write_pages(graph: &Graph, pages: &[(NodeId, usize)], diagrams: &Diagrams, snippets: &Snippets) -> Option<Document> {
+/// `None` when the graph has none of the pages. A query prints what it found in `answers`, or its
+/// source when it is missing there. Typst code runs only in the `snippets` given.
+pub fn write_pages(
+    graph: &Graph, pages: &[(NodeId, usize)], answers: &Answers, diagrams: &Diagrams, snippets: &Snippets,
+) -> Option<Document> {
     let pages: Vec<_> = pages
         .iter()
         .filter_map(|&(page, depth)| Some((graph.node(page).filter(|_| !graph.is_project(page))?, depth, graph.display_title(page))))
@@ -335,6 +340,7 @@ pub fn write_pages(graph: &Graph, pages: &[(NodeId, usize)], diagrams: &Diagrams
             graph,
             labels: &labels,
             workflow: &workflow,
+            answers,
             diagrams,
             snippets,
             embedding: Vec::new(),
@@ -411,64 +417,34 @@ fn task_line(task: &Task) -> String {
     )
 }
 
-/// Every D2 source of `pages`, in order without repeats.
-pub fn diagram_sources_of(graph: &Graph, pages: &[NodeId]) -> Vec<String> {
+/// The D2 sources of the diagrams among `blocks`, in order without repeats: what to draw before
+/// [`write_pages`]. `blocks` are all the pages show (see [`reading::reached`]).
+pub fn diagram_sources(graph: &Graph, blocks: &[NodeId]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for &page in pages {
-        for source in diagram_sources(graph, page) {
-            if !out.contains(&source) {
-                out.push(source);
-            }
-        }
-    }
-    out
-}
-
-/// The D2 sources of `page`'s diagram blocks, in outline order without repeats: what to draw
-/// before [`write_with`].
-pub fn diagram_sources(graph: &Graph, page: NodeId) -> Vec<String> {
-    fn walk(graph: &Graph, id: NodeId, out: &mut Vec<String>) {
-        let Some(node) = graph.node(id) else { return };
+    for node in blocks.iter().filter_map(|block| graph.node(*block)) {
         if let BlockType::Diagram(source) = BlockType::of(&node.content)
             && !source.trim().is_empty()
             && !out.iter().any(|held| held == source)
         {
             out.push(source.to_owned());
         }
-        for &child in &node.children {
-            walk(graph, child, out);
-        }
-    }
-    let mut out = Vec::new();
-    for &child in graph.node(page).map(|node| node.children.as_slice()).unwrap_or_default() {
-        walk(graph, child, &mut out);
     }
     out
 }
 
-/// The Typst snippets of `pages` that run code, in order without repeats: each Typst function call
+/// The Typst snippets in `blocks` that run code, in order without repeats: each Typst function call
 /// this does not write as styled text, as written, and each formula that uses code, between its
 /// dollar signs. Typeset them in the sandbox before [`write_pages`] and pass the ones that worked.
-pub fn snippet_sources_of(graph: &Graph, pages: &[NodeId]) -> Vec<String> {
-    fn walk(graph: &Graph, id: NodeId, out: &mut Vec<String>) {
-        let Some(node) = graph.node(id) else { return };
-        if BlockType::of(&node.content) == BlockType::Text {
-            for inline in markup::parse(&node.content) {
-                if let Some(source) = snippet_source(&inline)
-                    && !out.contains(&source)
-                {
-                    out.push(source);
-                }
+pub fn snippet_sources(graph: &Graph, blocks: &[NodeId]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for node in blocks.iter().filter_map(|block| graph.node(*block)) {
+        if BlockType::of(&node.content) != BlockType::Text {
+            continue;
+        }
+        for source in markup::parse(&node.content).iter().filter_map(snippet_source) {
+            if !out.contains(&source) {
+                out.push(source);
             }
-        }
-        for &child in &node.children {
-            walk(graph, child, out);
-        }
-    }
-    let mut out = Vec::new();
-    for &page in pages {
-        for &child in graph.node(page).map(|node| node.children.as_slice()).unwrap_or_default() {
-            walk(graph, child, &mut out);
         }
     }
     out
@@ -494,10 +470,11 @@ struct Writer<'a> {
 
     /// The graph's task statuses.
     workflow: &'a Workflow,
+    answers: &'a Answers,
     diagrams: &'a Diagrams,
     snippets: &'a Snippets,
 
-    /// The embeds being written, so one that embeds itself stops.
+    /// The embeds and queries being written, so one that shows itself stops.
     embedding: Vec<NodeId>,
     out: &'a mut Document,
 }
@@ -510,7 +487,62 @@ impl Writer<'_> {
             let numbered =
                 self.graph.node(child).and_then(|node| prefix(&node.content)).is_some_and(|prefix| prefix.kind == PrefixKind::Numbered);
             number = if numbered { number + 1 } else { 0 };
-            block(self, child, depth, number);
+            block(self, child, depth, number, true);
+        }
+    }
+
+    /// What a query found, as the app shows it: a table, or the blocks themselves under their headings.
+    fn answer(&mut self, answer: &Answer, depth: usize) {
+        let (graph, labels) = (self.graph, self.labels);
+        let (statement, results) = (&answer.statement, &answer.results);
+        if depth > 0 {
+            let _ = writeln!(self.out.source, "#nested({depth})[");
+        }
+        if results.rows.is_empty() {
+            self.out.source.push_str("#text(fill: muted)[Nothing Matches]\n\n");
+        } else if statement.view == View::Table {
+            let labelled = |name: &str| labels.get(name).copied();
+            let list = |parts: Vec<String>| format!("({},)", parts.join(", "));
+            let (widths, headings) = results
+                .columns
+                .iter()
+                .map(|column| {
+                    let width = if column.field.value == Field::Title { "2fr" } else { "1fr" };
+                    (width.to_owned(), string(&column.label.clone().unwrap_or_else(|| column.field.value.label())))
+                })
+                .unzip();
+            let _ = write!(self.out.source, "#query-table({}, {}", list(widths), list(headings));
+            for group in reading::groups(graph, statement, &results.rows) {
+                if statement.group.is_some() {
+                    let _ = write!(self.out.source, ", {}", string(&group.title));
+                }
+                for row in group.rows {
+                    let cells = results.columns.iter().enumerate();
+                    let cells = cells.map(|(index, column)| string(row.cell(graph, index, column, &labelled).as_deref().unwrap_or("—")));
+                    let _ = write!(self.out.source, ", {}", list(cells.collect()));
+                }
+            }
+            self.out.source.push_str(")\n\n");
+        } else {
+            for group in reading::groups(graph, statement, &results.rows) {
+                let _ = writeln!(self.out.source, "#query-heading({})\n", string(&group.title));
+                for row in group.rows {
+                    match row.kind {
+                        // Its Page Is the Heading Already.
+                        Kind::Page if statement.group.is_none() => {}
+                        Kind::Page => {
+                            let _ = writeln!(self.out.source, "#reference({})\n", string(&graph.display_title(row.id)));
+                        }
+                        Kind::Block => block(self, row.id, 0, 0, statement.view == View::List),
+                    }
+                }
+            }
+        }
+        if results.more && statement.limit.is_none() {
+            self.out.source.push_str("#text(fill: muted)[More Results Are Not Shown]\n\n");
+        }
+        if depth > 0 {
+            self.out.source.push_str("]\n\n");
         }
     }
 }
@@ -518,26 +550,28 @@ impl Writer<'_> {
 /// One block as a paragraph, indented by `depth` when nested, then its files and children under it.
 /// Blocks are a way of writing, not part of the text, so paper shows no bullets or guides.
 /// A block reference shows the referenced block's text, and an embed the embedded block or page in
-/// its place; the writer's `embedding` holds the embeds being written, so one that embeds itself stops.
-fn block(writer: &mut Writer, id: NodeId, depth: usize, number: usize) {
+/// its place, and a query what it found. The children follow when it is `whole`.
+fn block(writer: &mut Writer, id: NodeId, depth: usize, number: usize, whole: bool) {
     let (graph, diagrams, snippets) = (writer.graph, writer.diagrams, writer.snippets);
     let Some(node) = graph.node(id) else { return };
     if let Some(embed) = markup::embed(&node.content) {
-        let targets: Vec<NodeId> = match embed {
-            Embed::Block(target) => graph.node(target).map(|_| vec![target]).unwrap_or_default(),
-            Embed::Label(name) => {
-                writer.labels.get(&name).filter(|target| graph.node(**target).is_some()).map(|target| vec![*target]).unwrap_or_default()
-            }
-            Embed::Page(title) => {
-                graph.find_page(&title).and_then(|page| graph.node(page)).map(|page| page.children.clone()).unwrap_or_default()
-            }
-        };
-        if !writer.embedding.contains(&id) {
+        if reading::opens(graph, id, &writer.embedding) {
+            let source = Source::of(graph, &embed, &|name| writer.labels.get(name).copied());
             writer.embedding.push(id);
-            let targets: Vec<NodeId> = targets.into_iter().filter(|target| !writer.embedding.contains(target)).collect();
+            let targets = source.map(|source| source.blocks(graph)).unwrap_or_default();
             writer.children(&targets, depth);
             writer.embedding.pop();
         }
+        writer.children(&node.children, depth + 1);
+        return;
+    }
+    if let BlockType::Query(_) = BlockType::of(&node.content)
+        && let Some(answer) = writer.answers.get(&id)
+        && reading::opens(graph, id, &writer.embedding)
+    {
+        writer.embedding.push(id);
+        writer.answer(answer, depth);
+        writer.embedding.pop();
         writer.children(&node.children, depth + 1);
         return;
     }
@@ -710,8 +744,9 @@ fn block(writer: &mut Writer, id: NodeId, depth: usize, number: usize) {
             out.source.push_str(if sticky { "]]\n\n" } else { "]\n\n" });
         }
     }
-    let children = node.children.clone();
-    writer.children(&children, depth + 1);
+    if whole {
+        writer.children(&node.children, depth + 1);
+    }
 }
 
 /// A layout block as the Typst call it is written as, with its children as the body: one column
@@ -997,7 +1032,7 @@ mod tests {
         let looped = add(&mut graph, Node::block(page, markup::block_embed("looped")));
         graph.nodes.get_mut(&looped).unwrap().properties.insert(label::LABEL.into(), label::set(looped, "looped").value.unwrap());
         add(&mut graph, Node::block(page, markup::timestamp(42_500, Some("decision"))));
-        assert!(snippet_sources_of(&graph, &[page]).is_empty());
+        assert!(snippet_sources(&graph, &reading::reached(&graph, &[page], &Answers::new(), &|_| true)).is_empty());
         let source = write(&graph, page).unwrap().source;
         assert!(source.contains("\"0:42.500\""), "{source}");
         assert_eq!(source.matches("#reference(\"The decision\")").count(), 2, "{source}");
@@ -1016,7 +1051,11 @@ mod tests {
             graph.nodes.get_mut(&page).unwrap().children.push(id);
             graph.nodes.insert(id, Node::block(page, text));
         }
-        assert_eq!(snippet_sources_of(&graph, &[page]), ["#box[y]"], "only the body's snippets run in the sandbox");
+        assert_eq!(
+            snippet_sources(&graph, &reading::reached(&graph, &[page], &Answers::new(), &|_| true)),
+            ["#box[y]"],
+            "only the body's snippets run in the sandbox"
+        );
         let source = write(&graph, page).unwrap().source;
         assert!(source.contains("#warning(title: \"Careful\")["), "{source}");
         assert!(source.contains("#reference(\"Notes\")"), "{source}");

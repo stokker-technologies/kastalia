@@ -24,6 +24,7 @@ use criterion::{Criterion, criterion_group};
 // Local Imports
 use kastalia_blobs::Memory;
 use kastalia_domain::fixture::{self, Shape};
+use kastalia_domain::reading::Answers;
 use kastalia_export::{Diagrams, Exporter, Prepared, Standard, Template, document};
 
 /* === Constants === */
@@ -72,7 +73,7 @@ fn export(criterion: &mut Criterion) {
     group.bench_function("pdf", |bencher| {
         bencher.iter(|| {
             black_box(
-                Prepared::new(graph, &[(page, 0)], &blobs, &Diagrams::new(), &kastalia_export::Snippets::new())
+                Prepared::new(graph, &[(page, 0)], &blobs, &Answers::new(), &Diagrams::new(), &kastalia_export::Snippets::new())
                     .and_then(|prepared| exporter.export(&prepared, &Template::default(), Standard::Pdf)),
             )
         })
@@ -80,7 +81,7 @@ fn export(criterion: &mut Criterion) {
     group.bench_function("pdf_a", |bencher| {
         bencher.iter(|| {
             black_box(
-                Prepared::new(graph, &[(page, 0)], &blobs, &Diagrams::new(), &kastalia_export::Snippets::new())
+                Prepared::new(graph, &[(page, 0)], &blobs, &Answers::new(), &Diagrams::new(), &kastalia_export::Snippets::new())
                     .and_then(|prepared| exporter.export(&prepared, &Template::default(), Standard::PdfA)),
             )
         })

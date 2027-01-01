@@ -13,8 +13,9 @@
 // page, and `search.js` holds the words the search field looks through.
 //
 // The site shows the pages it is given and nothing else. A link to any other page is plain text, a
-// reference to a block on one reads Private Block, and an embed of one is left out, so no words of a
-// page nobody published are in any file. What was left out is counted in `Site::problems`.
+// reference to a block on one reads Private Block, and an embed of one and what a query finds there are
+// left out, so no words of a page nobody published are in any file. What was left out is counted in
+// `Site::problems`.
 //
 // A browser never runs what a person typed: all text is escaped, links keep only web, mail and phone
 // addresses, D2 diagrams and attached SVGs are images, and only SVG made here is written into a page.
@@ -26,14 +27,17 @@
 /* === Imports === */
 
 // Standard Library Imports
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::Cursor;
 use std::path::PathBuf;
 
 // Third Party Imports
+use kastalia_bibliography::{Bibliography, Citation, DEFAULT_STYLE, Run};
 use kastalia_domain::file_block::{self, InlineFile};
 use kastalia_domain::markup::{self, BlockType, Embed, Inline, InlineKind, LayoutKind, PrefixKind, ReferenceKind, Script};
+use kastalia_domain::query::{Column, Field, View};
+use kastalia_domain::reading::{self, Answer, Answers, Row, Source};
 use kastalia_domain::task::{Priority, Status, Task, Workflow};
 use kastalia_domain::{Graph, Kind, Node, NodeId, Property, PropertyKind, alias, label, layout, metadata, query};
 use kastalia_ink::{Drawing, Layer};
@@ -100,11 +104,14 @@ pub struct Site {
     pub problems: Vec<String>,
 }
 
-/// What was drawn for the site, by source: D2 diagrams, formulas as typed between their dollar signs
-/// (see [`formula_sources_of`]) and Typst snippets (see [`crate::document::snippet_sources_of`]). A
+/// What the site shows that the graph alone does not say: the answers of its queries, the works it
+/// cites and what was drawn for it, by source: D2 diagrams, formulas as typed between their dollar signs
+/// (see [`formula_sources`]) and Typst snippets (see [`crate::document::snippet_sources`]). A query or
 /// source missing here shows as code.
 #[derive(Clone, Debug, Default)]
 pub struct Figures {
+    pub answers: Answers,
+    pub bibliography: Bibliography,
     pub diagrams: Diagrams,
     pub formulas: HashMap<String, Outline>,
     pub snippets: HashMap<String, Picture>,
@@ -155,7 +162,12 @@ struct Builder<'a> {
 
     /// References, embeds and properties that would have shown something of a page not shown.
     private: usize,
-    queries: usize,
+
+    /// What queries found on pages not shown.
+    hidden: usize,
+
+    /// Names that are both a block's label and a source's key, which mean neither.
+    clashes: BTreeSet<String>,
 }
 
 /// One page being written.
@@ -165,12 +177,22 @@ struct Writer<'b, 'a> {
     /// What leads from the page's folder to the site's root.
     up: String,
 
-    /// The embeds being written, so one that embeds itself stops.
+    /// The embeds and queries being written, so one that shows itself stops.
     embedding: Vec<NodeId>,
     html: String,
 
     /// The page's words, for search.
     words: String,
+
+    /// The citations of the page, in order, written once all are known.
+    cited: Vec<Cited>,
+}
+
+/// A citation that belongs at the byte `at` of the page's HTML.
+struct Cited {
+    at: usize,
+    key: String,
+    supplement: Option<String>,
 }
 
 /// One page as the search field finds it.
@@ -236,11 +258,15 @@ impl<'a> Builder<'a> {
             drawn: HashMap::new(),
             files: Vec::new(),
             private: 0,
-            queries: 0,
+            hidden: 0,
+            clashes: BTreeSet::new(),
         };
         for &(page, _) in pages {
             site.link(page);
         }
+        // A Table's Titles Lead to the Blocks It Found.
+        let tables = figures.answers.values().filter(|answer| answer.statement.view == View::Table);
+        site.anchors.extend(tables.flat_map(|answer| &answer.results.rows).filter(|row| row.kind == Kind::Block).map(|row| row.id));
         site
     }
 
@@ -343,6 +369,7 @@ impl<'a> Builder<'a> {
             writer.html.push_str("</div>");
         }
         writer.html.push_str("</div>");
+        writer.citations();
         writer.foot(page);
         let Writer { html, words, up, .. } = writer;
         let shell = shell(&format!("{title} · {}", self.title), self.title, description.as_deref(), &up, &html);
@@ -410,6 +437,7 @@ impl<'b, 'a> Writer<'b, 'a> {
             embedding: Vec::new(),
             html: String::new(),
             words: String::new(),
+            cited: Vec::new(),
         }
     }
 
@@ -560,6 +588,11 @@ impl<'b, 'a> Writer<'b, 'a> {
 
     /// Sibling blocks as a list, numbering each run of numbered items from one.
     fn children(&mut self, children: &[NodeId]) {
+        self.list(children, true);
+    }
+
+    /// Blocks as a list, each with its own children when it is `whole`.
+    fn list(&mut self, children: &[NodeId], whole: bool) {
         if children.is_empty() {
             return;
         }
@@ -569,12 +602,13 @@ impl<'b, 'a> Writer<'b, 'a> {
             let Some(node) = self.site.graph.node(child) else { continue };
             let numbered = markup::prefix(&node.content).is_some_and(|prefix| prefix.kind == PrefixKind::Numbered);
             number = if numbered { number + 1 } else { 0 };
-            self.block(child, node, number);
+            self.block(child, node, number, whole);
         }
         self.html.push_str("</ul>");
     }
 
-    fn block(&mut self, id: NodeId, node: &Node, number: usize) {
+    fn block(&mut self, id: NodeId, node: &Node, number: usize, whole: bool) {
+        let (graph, figures) = (self.site.graph, self.site.figures);
         if let Some(embed) = markup::embed(&node.content) {
             return self.embed(id, node, &embed);
         }
@@ -598,11 +632,29 @@ impl<'b, 'a> Writer<'b, 'a> {
         if content.trim().is_empty() && loose.is_empty() && node.children.is_empty() {
             return;
         }
-        if matches!(BlockType::of(&content), BlockType::Query(_)) {
-            self.site.queries += 1;
-            return;
+        if let BlockType::Query(_) = BlockType::of(&content)
+            && let Some(answer) = figures.answers.get(&id)
+            && reading::opens(graph, id, &self.embedding)
+        {
+            return self.answer(id, node, answer);
         }
         self.html.push_str("<li");
+        self.identify(id, node);
+        self.html.push('>');
+        self.content(node, &content, number);
+        for file in loose {
+            self.html.push_str("<div class=\"text\">");
+            self.file(&InlineFile::new(file));
+            self.html.push_str("</div>");
+        }
+        if whole {
+            self.children(&node.children);
+        }
+        self.html.push_str("</li>");
+    }
+
+    /// Writes the name references find the block by into its tag.
+    fn identify(&mut self, id: NodeId, node: &Node) {
         // An Embedded Copy Has No Anchor, So Each Is on a Page Once.
         if self.embedding.is_empty()
             && let Some(anchor) = self.anchor(id, node)
@@ -611,15 +663,181 @@ impl<'b, 'a> Writer<'b, 'a> {
             escape(&anchor, &mut self.html);
             self.html.push('"');
         }
+    }
+
+    /// What the query block `id` found on the pages shown, as the app shows it: a table, or the blocks
+    /// themselves under their headings.
+    fn answer(&mut self, id: NodeId, node: &Node, answer: &Answer) {
+        let graph = self.site.graph;
+        let (statement, results) = (&answer.statement, &answer.results);
+        let found = results.rows.iter().filter(|row| self.site.path_of(row.id).is_some());
+        let found: Vec<&Row> = found.collect();
+        self.site.hidden += results.rows.len() - found.len();
+        self.html.push_str("<li class=\"query\"");
+        self.identify(id, node);
         self.html.push('>');
-        self.content(node, &content, number);
-        for file in loose {
-            self.html.push_str("<div class=\"text\">");
-            self.file(&InlineFile::new(file));
-            self.html.push_str("</div>");
+        self.embedding.push(id);
+        if found.is_empty() {
+            self.html.push_str("<p class=\"note\">Nothing Matches</p>");
+        } else if statement.view == View::Table {
+            self.table(&results.columns, statement.group.as_ref().map(|group| &group.value), &reading::groups(graph, statement, found));
+        } else {
+            for group in reading::groups(graph, statement, found) {
+                self.html.push_str("<p class=\"group\">");
+                self.heading(statement.group.as_ref().map(|group| &group.value), &group);
+                self.html.push_str("</p>");
+                for row in group.rows {
+                    match row.kind {
+                        // Its Page Is the Heading Already.
+                        Kind::Page if statement.group.is_none() => {}
+                        Kind::Page => {
+                            self.html.push_str("<p>");
+                            self.page_link(row.id, &graph.short_title(row.id));
+                            self.html.push_str("</p>");
+                        }
+                        Kind::Block => self.list(&[row.id], statement.view == View::List),
+                    }
+                }
+            }
         }
+        if results.more && statement.limit.is_none() {
+            self.html.push_str("<p class=\"note\">More Results Are Not Shown</p>");
+        }
+        self.embedding.pop();
         self.children(&node.children);
         self.html.push_str("</li>");
+    }
+
+    /// The results of a query as a table, with a heading over each group when they are grouped `by` a field.
+    fn table(&mut self, columns: &[Column], by: Option<&Field>, groups: &[reading::Group]) {
+        self.html.push_str("<div class=\"scroll\"><table><thead><tr>");
+        for column in columns {
+            self.html.push_str("<th>");
+            self.say(&column.label.clone().unwrap_or_else(|| column.field.value.label()));
+            self.html.push_str("</th>");
+        }
+        self.html.push_str("</tr></thead><tbody>");
+        for group in groups {
+            if by.is_some() {
+                let _ = write!(self.html, "<tr class=\"group\"><th colspan=\"{}\">", columns.len());
+                self.heading(by, group);
+                self.html.push_str("</th></tr>");
+            }
+            for row in &group.rows {
+                self.html.push_str("<tr>");
+                for (index, column) in columns.iter().enumerate() {
+                    let text = row.values.get(index).cloned().flatten();
+                    self.html.push_str("<td>");
+                    self.cell(row, &column.field.value, text.as_deref());
+                    self.html.push_str("</td>");
+                }
+                self.html.push_str("</tr>");
+            }
+        }
+        self.html.push_str("</tbody></table></div>");
+    }
+
+    /// The heading of `group`: its page, or the value of the field the query groups `by`.
+    fn heading(&mut self, by: Option<&Field>, group: &reading::Group) {
+        match (by, group.page, group.rows.first()) {
+            (Some(_), _, Some(row)) if row.group.is_none() => self.say("None"),
+            (Some(field), _, Some(row)) => self.cell(row, field, Some(&group.title)),
+            (_, Some(page), _) => self.page_link(page, &self.site.graph.short_title(page)),
+            _ => self.say(&group.title),
+        }
+    }
+
+    /// The `field` of a query's result, of which the database says `text`. What names another page is
+    /// read from the graph again, so a page not shown is not named.
+    fn cell(&mut self, row: &Row, field: &Field, text: Option<&str>) {
+        let graph = self.site.graph;
+        let shown = match field {
+            Field::Title if row.kind == Kind::Block => {
+                let (text, href) = self.reference(row.id, None);
+                let _ = write!(self.html, "<a href=\"{}\">", href.unwrap_or_default());
+                self.say(&text);
+                return self.html.push_str("</a>");
+            }
+            Field::Title => Some(row.id),
+            Field::Page => graph.page_of(row.id),
+            Field::Namespace => graph.page_of(row.id).and_then(|page| graph.page_ancestors(page).last().copied()),
+            Field::Property(key) => {
+                let name = |kept: &str| kept == key || kept.strip_prefix(key.as_str()).is_some_and(|rest| rest.starts_with('/'));
+                let kept = graph.node(row.id).into_iter().flat_map(|node| node.properties.iter());
+                let kept: Vec<&Property> = kept.filter(|(kept, _)| name(kept)).map(|(_, property)| property).collect();
+                let values: Vec<String> = kept.into_iter().filter_map(|property| self.value(property)).collect();
+                let values = values.join(", ");
+                return self.html.push_str(if values.is_empty() { "—" } else { &values });
+            }
+            Field::Created | Field::Updated | Field::Tags | Field::Kind => return self.say(text.unwrap_or("—")),
+        };
+        match shown.filter(|page| self.site.paths.contains_key(page)) {
+            Some(page) => self.page_link(page, &graph.short_title(page)),
+            None => {
+                self.site.private += usize::from(shown.is_some());
+                self.html.push('—');
+            }
+        }
+    }
+
+    /// Writes the page's citations where they belong, each told from the others as the style asks, and the
+    /// works cited under the page.
+    fn citations(&mut self) {
+        let cited = std::mem::take(&mut self.cited);
+        if cited.is_empty() {
+            return;
+        }
+        let asked: Vec<Citation> = cited
+            .iter()
+            .map(|cited| Citation {
+                key: &cited.key,
+                supplement: cited.supplement.as_deref(),
+                ..Citation::default()
+            })
+            .collect();
+        let written = self.site.figures.bibliography.cited(&asked, DEFAULT_STYLE);
+        // The Last One First, So the Places of Those Before It Stay Right.
+        for (cited, runs) in cited.iter().zip(&written.texts).rev() {
+            let text: String = match runs {
+                Some(runs) => runs.iter().map(|run| run.text.as_str()).collect(),
+                None => format!("@{}", cited.key),
+            };
+            let link = format!("<a class=\"cite\" href=\"#source:{}\">{}</a>", encoded(&cited.key), escaped(&text));
+            self.html.insert_str(cited.at, &link);
+        }
+        if written.references.is_empty() {
+            return;
+        }
+        self.html.push_str("<section class=\"sources\"><h2>Bibliography</h2><ul>");
+        for work in &written.references {
+            let _ = write!(self.html, "<li id=\"source:{}\">", escaped(&work.key));
+            for run in &work.runs {
+                self.run(run);
+            }
+            self.words.push(' ');
+            self.html.push_str("</li>");
+        }
+        self.html.push_str("</ul></section>");
+    }
+
+    /// A stretch of a work's reference.
+    fn run(&mut self, run: &Run) {
+        let link = run.link.as_deref().and_then(web_address);
+        let tags = [(run.italic, "em"), (run.bold, "strong")];
+        if let Some(url) = link {
+            let _ = write!(self.html, "<a href=\"{}\">", escaped(url));
+        }
+        for (_, tag) in tags.iter().filter(|(on, _)| *on) {
+            let _ = write!(self.html, "<{tag}>");
+        }
+        escape(&run.text, &mut self.html);
+        self.words.push_str(&run.text);
+        for (_, tag) in tags.iter().rev().filter(|(on, _)| *on) {
+            let _ = write!(self.html, "</{tag}>");
+        }
+        if link.is_some() {
+            self.html.push_str("</a>");
+        }
     }
 
     /// The name references find the block by, if any block has reason to.
@@ -630,27 +848,13 @@ impl<'b, 'a> Writer<'b, 'a> {
     /// The embedded block or page in the place of the block `id`.
     fn embed(&mut self, id: NodeId, node: &Node, embed: &Embed) {
         let graph = self.site.graph;
-        let block = match embed {
-            Embed::Block(target) => graph.node(*target).map(|_| *target),
-            Embed::Label(name) => self.site.labels.get(name).copied(),
-            Embed::Page(_) => None,
-        };
-        let page = match embed {
-            Embed::Page(title) => graph.find_page(title),
-            _ => None,
-        };
-        let shown = match (block, page) {
-            (Some(block), _) => self.site.path_of(block).is_some(),
-            (_, Some(page)) => self.site.paths.contains_key(&page),
-            _ => true,
-        };
+        let source = Source::of(graph, embed, &|name| self.site.labels.get(name).copied());
+        let shown = source.is_none_or(|source| source.page(graph).is_some_and(|page| self.site.paths.contains_key(&page)));
         let mut targets: Vec<NodeId> = Vec::new();
         if !shown {
             self.site.private += 1;
-        } else if !self.embedding.contains(&id) {
-            targets.extend(block);
-            targets.extend(page.and_then(|page| graph.node(page)).into_iter().flat_map(|page| page.children.iter().copied()));
-            targets.retain(|target| !self.embedding.contains(target));
+        } else if reading::opens(graph, id, &self.embedding) {
+            targets.extend(source.into_iter().flat_map(|source| source.blocks(graph)));
         }
         if targets.is_empty() && node.children.is_empty() {
             return;
@@ -790,6 +994,7 @@ impl<'b, 'a> Writer<'b, 'a> {
         }
         let mut href = None;
         let mut class = "";
+        let mut citation = None;
         match &inline.kind {
             InlineKind::File(file) => return self.file(file),
             InlineKind::Reference { title, kind } => {
@@ -803,16 +1008,29 @@ impl<'b, 'a> Writer<'b, 'a> {
                 class = "ref";
                 (inline.text, href) = self.reference(*target, None);
             }
-            InlineKind::Label { name, custom } => match self.site.labels.get(name).copied() {
-                Some(target) => {
-                    class = "ref";
-                    let text = custom.then(|| inline.text.clone());
-                    (inline.text, href) = self.reference(target, text);
+            InlineKind::Label { name, custom } => {
+                let written = &content[inline.source.clone()];
+                // Only a Name Written With Its `@` May Be a Source's.
+                let source = written.starts_with('@') && figures.bibliography.get(name).is_some();
+                match (self.site.labels.get(name).copied(), source) {
+                    (Some(_), true) => {
+                        self.site.clashes.insert(name.clone());
+                        inline.text = written.to_owned();
+                    }
+                    (Some(target), false) => {
+                        class = "ref";
+                        let text = custom.then(|| inline.text.clone());
+                        (inline.text, href) = self.reference(target, text);
+                    }
+                    (None, true) => {
+                        let supplement = custom.then(|| std::mem::take(&mut inline.text));
+                        inline.text.clear();
+                        citation = Some((name.clone(), supplement));
+                    }
+                    (None, false) if written.starts_with('@') => inline.text = written.to_owned(),
+                    (None, false) => inline.text = MISSING.to_owned(),
                 }
-                // A Name No Block Has May Be a Citation.
-                None if content[inline.source.clone()].starts_with('@') => inline.text = content[inline.source.clone()].to_owned(),
-                None => inline.text = MISSING.to_owned(),
-            },
+            }
             InlineKind::Plain | InlineKind::Typst | InlineKind::Timestamp { .. } | InlineKind::Variable(_) => {}
         }
         let mut close: Vec<&str> = Vec::new();
@@ -860,6 +1078,9 @@ impl<'b, 'a> Writer<'b, 'a> {
         }
         if style.raw {
             open(&mut self.html, "<code>", "</code>");
+        }
+        if let Some((key, supplement)) = citation {
+            self.cited.push(Cited { at: self.html.len(), key, supplement });
         }
         for (index, line) in inline.text.split('\n').enumerate() {
             if index > 0 {
@@ -1001,11 +1222,13 @@ pub fn folder(graph: &Graph, pages: &[(NodeId, usize)], title: &str, figures: &F
         1 => problems.push("One reference to a page that is not public was left out.".to_owned()),
         count => problems.push(format!("{count} references to pages that are not public were left out.")),
     }
-    match site.queries {
+    match site.hidden {
         0 => {}
-        1 => problems.push("One query block was left out, since a website does not run queries.".to_owned()),
-        count => problems.push(format!("{count} query blocks were left out, since a website does not run queries.")),
+        1 => problems.push("One query result on a page that is not public was left out.".to_owned()),
+        count => problems.push(format!("{count} query results on pages that are not public were left out.")),
     }
+    problems.extend(crate::source_problems(&figures.bibliography));
+    problems.extend(site.clashes.iter().map(|name| crate::clash(name)));
     let mut files = site.files;
     files.push((PathBuf::from("site.css"), STYLE.into()));
     files.push((PathBuf::from("site.js"), SCRIPT.into()));
@@ -1013,15 +1236,12 @@ pub fn folder(graph: &Graph, pages: &[(NodeId, usize)], title: &str, figures: &F
     Ok(Site { files, assets: site.assets.out, problems })
 }
 
-/// The formulas of `pages` that run no code, in order without repeats, as typed between their dollar
-/// signs.
-pub fn formula_sources_of(graph: &Graph, pages: &[NodeId]) -> Vec<String> {
+/// The formulas in `blocks` that run no code, in order without repeats, as typed between their dollar
+/// signs. `blocks` are all the site shows (see [`reading::reached`]).
+pub fn formula_sources(graph: &Graph, blocks: &[NodeId]) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    let mut stack: Vec<NodeId> = pages.iter().rev().copied().collect();
-    while let Some(id) = stack.pop() {
-        let Some(node) = graph.node(id) else { continue };
-        stack.extend(node.children.iter().rev());
+    for node in blocks.iter().filter_map(|block| graph.node(*block)) {
         if !node.content.contains('$') || markup::fence(&node.content).is_some() {
             continue;
         }
@@ -1324,7 +1544,7 @@ mod tests {
             size: 2048,
         });
         add(&mut graph, held);
-        let sources = formula_sources_of(&graph, &[page]);
+        let sources = formula_sources(&graph, &graph.node(page).unwrap().children);
         assert_eq!(sources.len(), 2);
         let mut figures = Figures::default();
         figures.diagrams.insert("a -> b".into(), Diagram { svg: "<svg/>".into(), width: 120. });
@@ -1345,6 +1565,7 @@ mod tests {
             "<code>c</code>",
             "style=\"width:1.200em;height:2.400em;vertical-align:-0.600em\"><svg id=\"x\"/></span>",
             "<code>$y$</code>",
+            "<pre><code class=\"language-query\">(task todo)</code></pre>",
             "<img class=\"diagram\" src=\"figures/1.svg\"",
             "href=\"assets/report.pdf\" download>report.pdf<small>2.0 KB</small></a>",
         ] {
@@ -1352,8 +1573,87 @@ mod tests {
         }
         assert_eq!(text(&site, "figures/1.svg"), "<svg/>");
         assert_eq!(site.assets, [(PathBuf::from("assets/report.pdf"), "ab".repeat(32))]);
-        assert_eq!(site.problems, ["One query block was left out, since a website does not run queries."]);
+        assert!(site.problems.is_empty(), "{:?}", site.problems);
         assert!(text(&site, "search.js").contains("{\"title\":\"Home\",\"path\":\"home.html\",\"text\":\"Ship it Heading a b c"));
+    }
+
+    #[test]
+    fn queries_show_what_they_found_on_public_pages() {
+        use kastalia_domain::reading::Results;
+        let mut graph = Graph::default();
+        let home = add(&mut graph, Node::page("Home", None));
+        let plans = add(&mut graph, Node::page("Plans", None));
+        let secret = add(&mut graph, Node::page("Secret", None));
+        let tent = block(&mut graph, plans, "Pack the *tent*");
+        block(&mut graph, tent, "With pegs");
+        let hidden = block(&mut graph, secret, "Buy the ring");
+        let about = Property {
+            kind: PropertyKind::Node,
+            value: secret.to_string(),
+        };
+        graph.nodes.get_mut(&tent).unwrap().properties.insert("about".into(), about);
+        let list = block(&mut graph, home, "```query\nlist\n```");
+        let table = block(&mut graph, home, "```query\ntable title, page, about\n```");
+        let grouped = block(&mut graph, home, "```query\nlist\ngroup by about\n```");
+        let answer = |text: &str, found: &[NodeId]| {
+            let statement = query::parse(text).statement;
+            let columns = if statement.view == View::Table { statement.table_columns() } else { Vec::new() };
+            let row = |id: &NodeId| Row {
+                id: *id,
+                kind: Kind::Block,
+                page: graph.page_of(*id),
+                group: Some("Secret".into()),
+                values: columns.iter().map(|_| Some("Secret".into())).collect(),
+            };
+            let results = Results {
+                rows: found.iter().map(row).collect(),
+                columns: columns.clone(),
+                more: false,
+            };
+            Answer { statement, results }
+        };
+        let figures = Figures {
+            answers: Answers::from([
+                (list, answer("list", &[tent, hidden])),
+                (table, answer("table title, page, about", &[tent])),
+                (grouped, answer("list\ngroup by about", &[tent])),
+            ]),
+            ..Figures::default()
+        };
+        let site = folder(&graph, &[(home, 0), (plans, 0)], "Notes", &figures).unwrap();
+        let html = text(&site, "home.html");
+        for shown in [
+            "<p class=\"group\"><a href=\"plans.html\">Plans</a></p><ul><li>".to_owned(),
+            "<strong>tent</strong>".to_owned(),
+            "With pegs".to_owned(),
+            format!("<td><a href=\"plans.html#{tent}\">Pack the tent</a></td><td><a href=\"plans.html\">Plans</a></td><td>—</td>"),
+        ] {
+            assert!(html.contains(&shown), "{shown} in {html}");
+        }
+        assert!(text(&site, "plans.html").contains(&format!("id=\"{tent}\"")), "the table's title leads somewhere");
+        for (path, _) in &site.files {
+            let written = text(&site, &path.to_string_lossy().replace('\\', "/"));
+            assert!(!written.contains("Secret") && !written.contains("the ring"), "{path:?} names a page that is not public");
+        }
+        assert!(site.problems.contains(&"One query result on a page that is not public was left out.".to_owned()), "{:?}", site.problems);
+    }
+
+    #[test]
+    fn citations_are_written_and_their_works_listed() {
+        let mut graph = Graph::default();
+        let page = add(&mut graph, Node::page("Home", None));
+        block(&mut graph, page, "As @lexicon and @lexicon[p. 7] say, not @nobody");
+        let both = block(&mut graph, page, "See @atlas");
+        graph.nodes.get_mut(&both).unwrap().properties.insert(label::LABEL.into(), label::set(both, "atlas").value.unwrap());
+        let source = |key: &str, title: &str| format!("{key}:\n  type: book\n  title: {title}\n  author: Liddell, Henry\n  date: 1843\n");
+        let bibliography = Bibliography::read(&(source("lexicon", "A Lexicon") + &source("atlas", "An Atlas")));
+        let figures = Figures { bibliography, ..Figures::default() };
+        let site = folder(&graph, &[(page, 0)], "Notes", &figures).unwrap();
+        let html = text(&site, "home.html");
+        assert_eq!(html.matches("<a class=\"cite\" href=\"#source:lexicon\">").count(), 2, "{html}");
+        assert!(html.contains("Liddell 1843") && !html.contains("@lexicon") && html.contains("@nobody"), "{html}");
+        assert!(html.contains("<section class=\"sources\"><h2>Bibliography</h2><ul><li id=\"source:lexicon\">"), "{html}");
+        assert_eq!(site.problems, ["@atlas names both a block and a bibliography entry"]);
     }
 
     #[test]

@@ -34,6 +34,8 @@
 
 /* === Re-Exports === */
 
+pub use kastalia_domain::reading::{Results, Row};
+
 /* === Imports === */
 
 // Standard Library Imports
@@ -49,7 +51,7 @@ use crate::error::Result;
 use crate::store::{Store, parse_id};
 use kastalia_domain::markup::normalize;
 use kastalia_domain::namespace::PARENT;
-use kastalia_domain::query::{Column, Context, Expr, Field, Op, Source, Spanned, Statement, Value, View};
+use kastalia_domain::query::{Context, Expr, Field, Op, Source, Spanned, Statement, Value, View};
 use kastalia_domain::task::Day;
 use kastalia_domain::template::TEMPLATE;
 use kastalia_domain::{Kind, NodeId};
@@ -117,29 +119,6 @@ pub struct Scope<'a> {
     /// The most rows a query without a lower limit returns, at most [`MAX_ROWS`] for a block on a
     /// page; lists such as All Pages ask for more.
     pub rows: usize,
-}
-
-/// What a query found.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Results {
-    /// The table's columns, or none for a list.
-    pub columns: Vec<Column>,
-    pub rows: Vec<Row>,
-    /// Whether more nodes matched than the rows hold: the query's limit, or the scope's, cut them.
-    pub more: bool,
-}
-
-/// One result.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Row {
-    pub id: NodeId,
-    pub kind: Kind,
-    /// The page the node is on; a page is on itself.
-    pub page: Option<NodeId>,
-    /// The group heading, when the query groups.
-    pub group: Option<String>,
-    /// One text per column, `None` when the node has no value.
-    pub values: Vec<Option<String>>,
 }
 
 /// SQL being built, with its parameters in order.

@@ -34,6 +34,9 @@ use crate::model::{
 use crate::plugin as pb;
 use kastalia_blobs::{BlobStore, Folder};
 use kastalia_domain::graph::FAVORITE;
+use kastalia_domain::markup::BlockType;
+use kastalia_domain::query::Statement;
+use kastalia_domain::reading::Answer;
 use kastalia_domain::{
     DeleteBlock, DeletePage, EditBlock, Entry, Graph as Model, ImportPage, ImportedBlock, Index, InsertBlock, Kind, MoveBlock, NewPage,
     Patch, Query, SetCollapsed, SetProperty,
@@ -347,24 +350,7 @@ impl<'w> Graph<'w> {
     /// query that sets no lower limit. A query that does not read fails with each problem, its line
     /// and column, and how to fix it.
     pub fn run_query(&self, text: &str, today: Option<Date>, rows: usize) -> Result<QueryResults> {
-        let parsed = kastalia_domain::query::parse(text);
-        let errors: Vec<String> = parsed
-            .problems
-            .iter()
-            .filter(|problem| !problem.warning)
-            .map(|problem| {
-                let before = &text[..problem.span.start.min(text.len())];
-                let line = before.matches('\n').count() + 1;
-                let column = before.len() - before.rfind('\n').map_or(0, |at| at + 1) + 1;
-                match &problem.hint {
-                    Some(hint) => format!("{line}:{column}: {} {hint}", problem.message),
-                    None => format!("{line}:{column}: {}", problem.message),
-                }
-            })
-            .collect();
-        if !errors.is_empty() {
-            return Err(Error::Invalid(format!("the query does not read: {}", errors.join("; "))));
-        }
+        let statement = statement(text)?;
         let mut scope = QueryScope { rows: rows.max(1), ..QueryScope::now() };
         if let Some(today) = today {
             let day = kastalia_domain::task::Day {
@@ -374,7 +360,23 @@ impl<'w> Graph<'w> {
             };
             scope.context = kastalia_domain::query::Context { today: day, ..scope.context };
         }
-        self.view(|graph| Ok(kastalia_runtime::run_query(graph.store, graph.graph, &parsed.statement, scope)?))
+        self.view(|graph| Ok(kastalia_runtime::run_query(graph.store, graph.graph, &statement, scope)?))
+    }
+
+    /// What the query block `block` finds, as the app shows it there. Fails when it does not read.
+    pub(crate) fn answer(&self, block: NodeId) -> Result<Answer> {
+        self.view(|graph| {
+            let kind = graph.node(block).map(|node| BlockType::of(&node.content));
+            let Some(BlockType::Query(text)) = kind else { return Err(Error::Missing { kind: "query", id: block }) };
+            let statement = statement(text)?;
+            let scope = QueryScope {
+                page: graph.page_of(block),
+                block: Some(block),
+                ..QueryScope::now()
+            };
+            let results = kastalia_runtime::run_query(graph.store, graph.graph, &statement, scope)?;
+            Ok(Answer { statement, results })
+        })
     }
 
     /// The page with id `id`.
@@ -1038,6 +1040,29 @@ impl std::fmt::Debug for Graph<'_> {
 /* === Public Functions === */
 
 /* === Private Functions === */
+
+/// The query `text` as it reads, or each of its problems with its line, its column and how to fix it.
+fn statement(text: &str) -> Result<Statement> {
+    let parsed = kastalia_domain::query::parse(text);
+    let errors: Vec<String> = parsed
+        .problems
+        .iter()
+        .filter(|problem| !problem.warning)
+        .map(|problem| {
+            let before = &text[..problem.span.start.min(text.len())];
+            let line = before.matches('\n').count() + 1;
+            let column = before.len() - before.rfind('\n').map_or(0, |at| at + 1) + 1;
+            match &problem.hint {
+                Some(hint) => format!("{line}:{column}: {} {hint}", problem.message),
+                None => format!("{line}:{column}: {}", problem.message),
+            }
+        })
+        .collect();
+    match errors.is_empty() {
+        true => Ok(parsed.statement),
+        false => Err(Error::Invalid(format!("the query does not read: {}", errors.join("; ")))),
+    }
+}
 
 /// The database file for `path`: `graph.db` in a graph folder, or the file itself.
 fn database(path: &Path, create: bool) -> Result<PathBuf> {

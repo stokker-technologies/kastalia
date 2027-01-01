@@ -56,6 +56,11 @@ clause word is a whole query. All Pages lists the pages it selects, with a colum
 names; Graph View draws only those pages; the Tasks view lists the tasks it selects under the status chips. A `:` compares like `=` in
 query blocks too.
 
+## Exports
+
+PDFs and [websites](websites.md) show what a query found when they were made. Markdown keeps the query
+itself. A query listed among another query's results shows its text instead of its own results.
+
 ## Graph Service, SDKs and MCP
 
 `RunQuery` on the graph service runs a query's text over the served graph and returns the table's
