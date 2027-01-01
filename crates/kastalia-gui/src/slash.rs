@@ -108,7 +108,6 @@ pub enum Group {
     Format,
     Templates,
     Snippets,
-    Cards,
     Plugins,
 }
 
@@ -181,13 +180,10 @@ pub enum Action {
     /// Opens the graph's snippets file in the Typst editor, writing a starter one first.
     EditSnippets,
 
-    /// Inserts the Anki note kind shown when the palette opened.
-    Card(kastalia_typst::Snippet),
+    /// Adds the Typst library of this plugin to the graph's folder and imports it in `lib.typ`.
+    SetUpLibrary(String),
 
-    /// Writes a starter `anki.typ` and imports it in `lib.typ`, so cards show in blocks.
-    SetUpCards,
-
-    /// Adds a spoken clip to every card of the page that speaks and has none.
+    /// Adds a spoken clip to every block of the page that says what to speak and has none.
     FillAudio,
 }
 
@@ -206,7 +202,6 @@ impl Group {
             Self::Callouts => "Callouts",
             Self::Templates => "Templates",
             Self::Snippets => "Snippets",
-            Self::Cards => "Anki Cards",
             Self::Plugins => "Plugins",
         }
     }
@@ -277,23 +272,26 @@ impl Commands {
         self
     }
 
-    /// These commands with one Anki Cards command per note kind of `anki.typ`, found by its
-    /// function name, and Set Up Anki Cards showing why `anki.typ` did not read, if it did not.
-    pub fn with_cards(mut self, cards: &kastalia_typst::Snippets) -> Self {
-        for card in &cards.list {
+    /// These commands with a Set Up command for a plugin's Typst library, which shows why the graph's
+    /// copy did not read, if it did not, and one command per function of that copy.
+    pub(crate) fn with_library(mut self, library: &crate::plugins::PluginLibrary, functions: &kastalia_typst::Snippets) -> Self {
+        self.add(Command {
+            id: format!("set-up-{}", kebab(&library.title)).into(),
+            name: format!("Set Up {}", library.title).into(),
+            group: Group::Plugins,
+            aliases: &[],
+            hint: functions.problems.first().cloned().unwrap_or_else(|| format!("typst/{}", library.file)).into(),
+            action: Action::SetUpLibrary(library.package.clone()),
+        });
+        for function in &functions.list {
             self.add(Command {
-                id: card.prefixes[0].to_lowercase().into(),
-                name: card.name.clone().into(),
-                group: Group::Cards,
-                aliases: &["anki", "card", "flashcard"],
-                hint: card.description.clone().unwrap_or_default().into(),
-                action: Action::Card(card.clone()),
+                id: function.prefixes[0].to_lowercase().into(),
+                name: function.name.clone().into(),
+                group: Group::Plugins,
+                aliases: &[],
+                hint: function.description.clone().unwrap_or_default().into(),
+                action: Action::Snippet(function.clone()),
             });
-        }
-        if let Some(problem) = cards.problems.first()
-            && let Some(set_up) = self.commands.iter_mut().find(|command| command.action == Action::SetUpCards)
-        {
-            set_up.hint = problem.clone().into();
         }
         self
     }
@@ -443,6 +441,14 @@ impl Default for Commands {
                     &["tts", "speak", "audio", "pronunciation", "voice"],
                     "Add Spoken Audio",
                     Action::Speak,
+                ),
+                command(
+                    "fill-missing-audio",
+                    "Fill Missing Audio",
+                    Group::Insert,
+                    &["tts", "pronunciation", "speak"],
+                    "Speak This Page's Blocks",
+                    Action::FillAudio,
                 ),
                 command(
                     "speech-to-text",
@@ -597,22 +603,6 @@ impl Default for Commands {
                     "typst/snippets.json",
                     Action::EditSnippets,
                 ),
-                command(
-                    "set-up-anki-cards",
-                    "Set Up Anki Cards",
-                    Group::Cards,
-                    &["anki", "card", "flashcard", "anki.typ"],
-                    "typst/anki.typ",
-                    Action::SetUpCards,
-                ),
-                command(
-                    "fill-missing-audio",
-                    "Fill Missing Audio",
-                    Group::Cards,
-                    &["anki", "audio", "tts", "pronunciation", "speak"],
-                    "Speak This Page's Cards",
-                    Action::FillAudio,
-                ),
             ],
         }
     }
@@ -626,13 +616,15 @@ impl Outliner {
         // The Graph's Templates Are Read Once as the Palette Opens, Not on Every Keystroke.
         if typing && self.slash.open.is_none() {
             let templates = self.workspace.read(|graph| graph.templates());
-            self.slash.offered = self
-                .slash
-                .commands
-                .with_templates(&templates)
-                .with_snippets(self.typst.project.snippets())
-                .with_cards(self.typst.project.cards())
-                .with_plugins(&self.plugins.commands);
+            let project = &self.typst.project;
+            let commands = self.slash.commands.with_templates(&templates).with_snippets(project.snippets());
+            // A Library's Functions Work Once the Graph Has Its File.
+            let commands = self
+                .plugins
+                .libraries
+                .iter()
+                .fold(commands, |commands, library| commands.with_library(library, &project.functions(&library.file)));
+            self.slash.offered = commands.with_plugins(&self.plugins.commands);
         }
         self.slash.open = match found {
             Some((start, _)) if self.slash.dismissed == Some(start) => None,
@@ -711,8 +703,7 @@ impl Outliner {
             | Action::Callout(_)
             | Action::Snippet(_)
             | Action::EditSnippets
-            | Action::Card(_)
-            | Action::SetUpCards
+            | Action::SetUpLibrary(_)
             | Action::FillAudio
             | Action::Prefix(_)
             | Action::Layout { .. } => (String::new(), 0),
@@ -776,7 +767,7 @@ impl Outliner {
         if let Action::Callout(kind) = command.action {
             self.make_callout(kind, slash.start, window, cx);
         }
-        if let Action::Snippet(snippet) | Action::Card(snippet) = &command.action {
+        if let Action::Snippet(snippet) = &command.action {
             self.insert_snippet(snippet, slash.start, window, cx);
         }
         if command.action == Action::EditSnippets {
@@ -786,9 +777,11 @@ impl Outliner {
         if command.action == Action::FillAudio {
             self.fill_missing_audio(window, cx);
         }
-        if command.action == Action::SetUpCards {
+        if let Action::SetUpLibrary(package) = &command.action
+            && let Some(library) = self.plugins.libraries.iter().find(|library| library.package == *package).cloned()
+        {
             self.commit_text(window, cx);
-            self.set_up_cards(cx);
+            self.set_up_library(library, cx);
         }
         if let Action::Template(template) = command.action
             && let Some(block) = self.editing
@@ -1093,26 +1086,33 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn anki_kinds_join_the_palette_by_name() {
-        let cards = kastalia_typst::Snippets {
+    fn a_plugins_typst_functions_join_the_palette_by_name() {
+        let library = crate::plugins::PluginLibrary {
+            package: "com.example.cards".into(),
+            title: "Word Cards".into(),
+            file: "cards.typ".into(),
+            source: String::new(),
+        };
+        let functions = kastalia_typst::Snippets {
             list: vec![kastalia_typst::Snippet {
                 name: "Ru Noun".into(),
                 prefixes: vec!["ru-noun".into()],
                 body: "#ru-noun[${1:noun}][${2:translation}]".into(),
-                description: Some("anki.typ".into()),
+                description: Some("cards.typ".into()),
             }],
             problems: Vec::new(),
         };
-        let commands = Commands::default().with_cards(&cards);
-        assert_eq!(commands.matching("ru-noun")[0].action, Action::Card(cards.list[0].clone()));
+        let commands = Commands::default().with_library(&library, &functions);
+        assert_eq!(commands.matching("ru-noun")[0].action, Action::Snippet(functions.list[0].clone()));
+        assert_eq!(commands.matching("set-up-word-cards")[0].hint.as_ref(), "typst/cards.typ");
         let broken = kastalia_typst::Snippets {
             list: Vec::new(),
-            problems: vec!["anki.typ: line 2: expected expression".into()],
+            problems: vec!["cards.typ: line 2: expected expression".into()],
         };
-        let commands = Commands::default().with_cards(&broken);
-        let set_up = commands.matching("set-up-anki")[0];
-        assert_eq!(set_up.action, Action::SetUpCards);
-        assert_eq!(set_up.hint.as_ref(), "anki.typ: line 2: expected expression");
+        let commands = Commands::default().with_library(&library, &broken);
+        let set_up = commands.matching("set-up-word")[0];
+        assert_eq!(set_up.action, Action::SetUpLibrary("com.example.cards".into()));
+        assert_eq!(set_up.hint.as_ref(), "cards.typ: line 2: expected expression");
     }
 
     #[::core::prelude::v1::test]
@@ -1161,10 +1161,7 @@ mod tests {
         let listed: Vec<_> = commands.matching("template").into_iter().map(|command| command.id.to_string()).collect();
         assert_eq!(listed, ["template-daily-review", "template-1-1-meeting", "make-template"]);
         let all: Vec<_> = commands.matching("").into_iter().map(|command| command.name.to_string()).collect();
-        assert_eq!(
-            all[all.len() - 6..],
-            ["Make Template", "Daily Review", "1:1 Meeting", "Edit Snippets", "Set Up Anki Cards", "Fill Missing Audio"]
-        );
+        assert_eq!(all[all.len() - 4..], ["Make Template", "Daily Review", "1:1 Meeting", "Edit Snippets"]);
         assert_eq!(commands.matching("meet")[0].action, Action::Template(NodeId(2)));
         assert_eq!(commands.matching("daily")[0].hint.as_ref(), "Page Template");
     }

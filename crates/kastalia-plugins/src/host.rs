@@ -44,6 +44,7 @@ struct Model;
 pub(crate) struct Host {
     runtime: Arc<Runtime<Model>>,
     pub active: Arc<Activation>,
+    pub library: Option<String>,
     entries: manager::Manager,
     slot: Arc<Semaphore>,
 }
@@ -117,6 +118,7 @@ impl Host {
             runtime,
             entries,
             active,
+            library: package.library,
             slot: Arc::new(Semaphore::new(1)),
         })
     }

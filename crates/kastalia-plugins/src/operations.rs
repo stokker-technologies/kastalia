@@ -103,7 +103,7 @@ operations! {
     host {
         HttpPostJson(v1::HttpPostJsonRequest, v1::HttpPostJsonResponse, post),
         ReadAttachment(v1::ReadAttachmentRequest, v1::ReadAttachmentResponse, attachment),
-        EvaluateAnkiNotes(v1::EvaluateAnkiNotesRequest, v1::EvaluateAnkiNotesResponse, evaluate),
+        QueryTypst(v1::QueryTypstRequest, v1::QueryTypstResponse, query_typst),
         GetOwnProperties(v1::GetOwnPropertiesRequest, v1::GetOwnPropertiesResponse, get_own),
         SetOwnProperties(v1::SetOwnPropertiesRequest, v1::SetOwnPropertiesResponse, set_own),
         GetSettings(v1::GetSettingsRequest, v1::GetSettingsResponse, get_settings),
@@ -212,7 +212,7 @@ impl EvaluationContext<'_> {
     }
 
     pub fn check(&self) -> Result<()> {
-        self.0.check(EvaluateAnkiNotes::ID)
+        self.0.check(QueryTypst::ID)
     }
 }
 
@@ -388,51 +388,40 @@ async fn attachment(command: &Invocation, id: &'static str, request: v1::ReadAtt
     })
 }
 
-async fn evaluate(command: &Invocation, id: &'static str, request: v1::EvaluateAnkiNotesRequest) -> Result<v1::EvaluateAnkiNotesResponse> {
+async fn query_typst(command: &Invocation, id: &'static str, request: v1::QueryTypstRequest) -> Result<v1::QueryTypstResponse> {
     if request.blocks.len() > 100 {
         return Err(Error::Denied("too many blocks"));
     }
-    let (revision, inputs, blocks) = command
+    let v1::QueryTypstRequest { blocks: ids, label } = request;
+    if label.is_empty() || label.len() > 128 || !label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        return Err(Error::Denied("invalid label"));
+    }
+    let (revision, ids, blocks) = command
         .job(id, Access::Read, move |graph, _| {
-            let mut blocks = Vec::new();
-            let mut inputs = Vec::with_capacity(request.blocks.len());
-            for block in request.blocks {
-                let input = kastalia_engine::convert::id(&block).ok().and_then(|id| graph.block(id));
-                inputs.push((block, input.is_some()));
-                blocks.extend(input);
-            }
-            Ok((graph.workspace_mut()?.revision(), inputs, blocks))
+            let found = ids.iter().map(|block| kastalia_engine::convert::id(block).ok().and_then(|id| graph.block(id)));
+            let found: Vec<_> = found.collect();
+            Ok((graph.workspace_mut()?.revision(), ids, found))
         })
         .await?;
-    let notes = command
+    let blocks = command
         .blocking(id, move |worker| {
             let context = EvaluationContext(worker);
-            let results = worker.active.services.evaluator.evaluate(&blocks, &context);
+            let known: Vec<_> = blocks.iter().flatten().cloned().collect();
+            let results = worker.active.services.evaluator.evaluate(&known, &label, &context);
             context.check()?;
-            if results.len() != blocks.len() {
-                return Err(Error::Unavailable("wrong number of Anki evaluation results".into()));
+            if results.len() != known.len() {
+                return Err(Error::Unavailable("wrong number of Typst results".into()));
             }
             let mut results = results.into_iter();
-            let mut notes = Vec::new();
-            for (block, found) in inputs {
-                context.check()?;
-                let result = if found { results.next().expect("one result per found block") } else { Err("block not found".into()) };
-                match result {
-                    Ok(cards) => notes.extend(cards.into_iter().map(|mut card| {
-                        card.block.clone_from(&block);
-                        card
-                    })),
-                    Err(error) => notes.push(v1::AnkiNote {
-                        block,
-                        typst_error: Some(error),
-                        ..Default::default()
-                    }),
-                }
-            }
-            Ok(notes)
+            let answer = |(block, found): (String, Option<_>)| {
+                let result = found.and_then(|_| results.next()).unwrap_or_else(|| Err("block not found".into()));
+                let (values, error) = result.map_or_else(|error| (Vec::new(), Some(error)), |values| (values, None));
+                v1::TypstValues { block, values, error }
+            };
+            Ok(ids.into_iter().zip(blocks).map(answer).collect())
         })
         .await?;
-    Ok(v1::EvaluateAnkiNotesResponse { revision, notes })
+    Ok(v1::QueryTypstResponse { blocks, revision })
 }
 
 async fn set_badge(command: &Invocation, id: &'static str, mut request: v1::SetBadgeRequest) -> Result<v1::SetBadgeResponse> {
@@ -481,7 +470,7 @@ fn allowed(manifest: &Manifest, id: &str) -> bool {
     match id {
         HttpPostJson::ID => !p.network.is_empty(),
         ReadAttachment::ID => p.attachments.is_some(),
-        EvaluateAnkiNotes::ID => p.evaluated_anki_notes,
+        QueryTypst::ID => p.typst.is_some(),
         GetOwnProperties::ID | SetOwnProperties::ID => p.properties.is_some(),
         SetBadge::ID => !manifest.contributes.badges.is_empty(),
         GetSettings::ID | ShowMessage::ID => true,
@@ -587,7 +576,7 @@ mod tests {
             GetOwnProperties::ID,
             SetOwnProperties::ID,
             SetBadge::ID,
-            EvaluateAnkiNotes::ID,
+            QueryTypst::ID,
             COMMAND,
             "other.plugin.v1.Plugin/Run",
         ] {
@@ -595,7 +584,7 @@ mod tests {
         }
     }
 
-    use crate::runtime::{AnkiEvaluator, UnavailableEvaluator};
+    use crate::runtime::{TypstEvaluator, UnavailableEvaluator};
     use kastalia_engine::{Host, Jobs, Outline};
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -608,7 +597,7 @@ mod tests {
         notices: mpsc::Receiver<Notice>,
     }
 
-    fn fixture(evaluator: impl AnkiEvaluator + 'static) -> (Owner, Invocation, kastalia_domain::NodeId) {
+    fn fixture(evaluator: impl TypstEvaluator + 'static) -> (Owner, Invocation, kastalia_domain::NodeId) {
         let mut graph = Graph::in_memory().unwrap();
         let page = graph.create_page("Study", &[Outline::new("front")]).unwrap();
         let block = graph.children(page).unwrap()[0].id;
@@ -618,7 +607,7 @@ mod tests {
         manifest.permissions.graph = Some(crate::GraphAccess::Read);
         manifest.permissions.attachments = Some(crate::Attachments::Read);
         manifest.permissions.properties = Some(crate::Properties::Own);
-        manifest.permissions.evaluated_anki_notes = true;
+        manifest.permissions.typst = Some(crate::TypstAccess::Read);
         manifest.contributes.badges.push(crate::Badge { id: "sync".into() });
         let (sender, notices) = mpsc::channel(4);
         let generation = Arc::new(AtomicU64::new(3));
@@ -822,7 +811,7 @@ mod tests {
         let (started, waiting) = tokio::sync::oneshot::channel();
         let (release, blocked) = std::sync::mpsc::channel();
         let (finished, done) = tokio::sync::oneshot::channel();
-        let mut work = Box::pin(invocation.blocking(EvaluateAnkiNotes::ID, move |worker| {
+        let mut work = Box::pin(invocation.blocking(QueryTypst::ID, move |worker| {
             let context = EvaluationContext(worker);
             context.check()?;
             started.send(()).unwrap();
@@ -871,43 +860,42 @@ mod tests {
 
     struct Fake;
 
-    impl AnkiEvaluator for Fake {
+    impl TypstEvaluator for Fake {
         fn evaluate(
-            &self, blocks: &[kastalia_engine::model::BlockInfo], context: &EvaluationContext<'_>,
-        ) -> Vec<std::result::Result<Vec<v1::AnkiNote>, String>> {
+            &self, blocks: &[kastalia_engine::model::BlockInfo], label: &str, context: &EvaluationContext<'_>,
+        ) -> Vec<std::result::Result<Vec<String>, String>> {
             context.check().unwrap();
+            assert_eq!(label, "note");
             assert_eq!(blocks.iter().map(|b| b.content.as_str()).collect::<Vec<_>>(), ["front", "broken", "empty", "last"]);
-            let note = |key: &str| v1::AnkiNote {
-                card_key: key.into(),
-                fingerprint: vec![42; 32],
-                ..Default::default()
-            };
-            vec![Ok(vec![note("0"), note("1")]), Err("bad Typst".into()), Ok(vec![]), Ok(vec![note("0")])]
+            vec![Ok(vec!["1".into(), "2".into()]), Err("bad Typst".into()), Ok(vec![]), Ok(vec!["3".into()])]
         }
     }
 
     #[test]
-    fn evaluation_results() {
+    fn typst_values() {
         let (mut owner, invocation, block) = fixture(UnavailableEvaluator);
-        let request = |block: kastalia_domain::NodeId| v1::EvaluateAnkiNotesRequest {
+        let request = |block: kastalia_domain::NodeId| v1::QueryTypstRequest {
             blocks: vec![block.to_string(), "bad".into()],
+            label: "note".into(),
         };
-        let notes = owner.drive(evaluate(&invocation, EvaluateAnkiNotes::ID, request(block))).unwrap().notes;
-        assert!(notes[0].typst_error.as_ref().unwrap().contains("not available"));
-        assert_eq!(notes[1].block, "bad");
+        let found = owner.drive(query_typst(&invocation, QueryTypst::ID, request(block))).unwrap().blocks;
+        assert!(found[0].error.as_ref().unwrap().contains("not available"));
+        assert_eq!(found[1].block, "bad");
+        for label in ["", "a b", "a>"] {
+            let request = v1::QueryTypstRequest { label: label.into(), ..request(block) };
+            assert!(matches!(owner.drive(query_typst(&invocation, QueryTypst::ID, request)), Err(Error::Denied("invalid label"))));
+        }
 
         let (mut owner, invocation, block) = fixture(Fake);
         let page = owner.graph.create_page("More", &["broken", "empty", "last"].map(Outline::new)).unwrap();
         let mut request = request(block);
         request.blocks.extend(owner.graph.children(page).unwrap().iter().map(|b| b.id.to_string()));
         let ids = request.blocks.clone();
-        let result = owner.drive(evaluate(&invocation, EvaluateAnkiNotes::ID, request)).unwrap();
+        let result = owner.drive(query_typst(&invocation, QueryTypst::ID, request)).unwrap();
         assert_eq!(result.revision, owner.graph.workspace_mut().unwrap().revision());
-        let positions = result.notes.iter().map(|n| (&n.block, n.card_key.as_str())).collect::<Vec<_>>();
-        assert_eq!(positions, [(&ids[0], "0"), (&ids[0], "1"), (&ids[1], ""), (&ids[2], ""), (&ids[4], "0")]);
-        assert_eq!(result.notes[0].fingerprint, vec![42; 32]);
-        assert_eq!(result.notes[2].typst_error.as_deref(), Some("block not found"));
-        assert_eq!(result.notes[3].typst_error.as_deref(), Some("bad Typst"));
+        assert_eq!(result.blocks.iter().map(|found| &found.block).collect::<Vec<_>>(), ids.iter().collect::<Vec<_>>());
+        let held: Vec<_> = result.blocks.iter().map(|found| (found.values.len(), found.error.as_deref())).collect();
+        assert_eq!(held, [(2, None), (0, Some("block not found")), (0, Some("bad Typst")), (0, None), (1, None)]);
     }
 
     #[test]

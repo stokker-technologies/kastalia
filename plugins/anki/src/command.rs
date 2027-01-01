@@ -24,10 +24,10 @@ use crate::{
     BridgeHost, Outcome,
     anki::{Action, Catalog, call},
     cards::{self, Change},
+    notes,
 };
 use kastalia_plugin::{
-    BadgeState, EvaluateAnkiNotesRequest, GetSettingsRequest, InvokeCommandRequest, SetBadgeRequest, Severity, ShowMessageRequest, Surface,
-    graph, typed_setting,
+    BadgeState, GetSettingsRequest, InvokeCommandRequest, SetBadgeRequest, Severity, ShowMessageRequest, Surface, graph, typed_setting,
 };
 
 /* === Constants === */
@@ -176,20 +176,19 @@ async fn run(host: &impl BridgeHost, request: InvokeCommandRequest, summary: &mu
     let mut claimed = BTreeSet::new();
     let mut remaining = LIMIT;
     for batch in blocks.chunks(100) {
-        let evaluated = host.call(EvaluateAnkiNotesRequest { blocks: batch.to_vec() }).await.map_err(|_| "Cannot evaluate Anki notes.")?;
-        remaining = remaining.checked_sub(evaluated.notes.len()).ok_or("Too many notes. Send a smaller selection.")?;
-        let mut revision = evaluated.revision;
+        let (mut revision, found) = notes::read(host, batch.to_vec()).await?;
+        remaining = remaining.checked_sub(found.len()).ok_or("Too many notes. Send a smaller selection.")?;
         for block in batch {
-            if !evaluated.notes.iter().any(|note| note.block == *block) {
+            if !found.iter().any(|card| card.block == *block) {
                 badge(host, block, BadgeState::Clear, "").await?;
             }
         }
-        for group in evaluated.notes.chunk_by(|a, b| a.block == b.block) {
+        for group in found.chunk_by(|a, b| a.block == b.block) {
             let mut error = None;
             let mut conflict = false;
             let mut edited = false;
             for card in group {
-                if let Some(message) = &card.typst_error {
+                if let Some(message) = &card.error {
                     summary.errors += 1;
                     error.get_or_insert(message.clone());
                     continue;

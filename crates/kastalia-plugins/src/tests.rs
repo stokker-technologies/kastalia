@@ -66,11 +66,10 @@ fn rejects(changes: &[(&str, &str)]) {
 /* === Tests === */
 
 #[test]
-fn documented_bridge_declares_the_full_anki_subset() {
+fn documented_manifest_parses() {
     let docs = include_str!("../../../docs/plugins.md");
     let source = docs.split_once("```toml\n").unwrap().1.split_once("```").unwrap().0;
-    let manifest = Manifest::parse(source).unwrap();
-    assert_eq!(manifest.permissions.network[0].actions.as_ref().unwrap(), ANKI_ACTIONS);
+    Manifest::parse(source).unwrap();
 }
 
 #[test]
@@ -83,10 +82,9 @@ fn parses_example_and_typed_contributions() {
     let empty = Manifest::parse(base).unwrap();
     assert!(empty.permissions.network.is_empty() && empty.permissions.graph.is_none());
     let full =
-        Manifest::parse(&format!("{base}\n[permissions]\ngraph='read'\nattachments='read'\nproperties='own'\nevaluated_anki_notes=true"))
-            .unwrap();
+        Manifest::parse(&format!("{base}\n[permissions]\ngraph='read'\nattachments='read'\nproperties='own'\ntypst='read'")).unwrap();
     assert_eq!(full.permissions.graph, Some(GraphAccess::Read));
-    assert!(full.permissions.evaluated_anki_notes);
+    assert_eq!(full.permissions.typst, Some(TypstAccess::Read));
 }
 
 #[test]
@@ -128,17 +126,11 @@ fn restricts_network_authority() {
         ("POST", "GET"),
         ("POST", "post"),
         ("POST", "POST\", \"POST"),
-        ("actions = [\"version\"]", ""),
-        ("actions = [\"version\"]", "actions = []"),
-        ("[\"version\"]", "[\"multi\"]"),
-        ("[\"version\"]", "[\"deleteNotes\"]"),
+        ("[\"version\"]", "[]"),
         ("[\"version\"]", "[\"version\", \"version\"]"),
-        ("actions = [\"version\"]", "json = { field='action', values=['multi'] }"),
     ]);
     let network = SAMPLE.split_once("[[permissions.network]]").unwrap().1.split("[[contributes").next().unwrap();
     assert!(Manifest::parse(&format!("{SAMPLE}\n[[permissions.network]]{network}")).is_err());
-    let all = SAMPLE.replace("[\"version\"]", &format!("{ANKI_ACTIONS:?}"));
-    Manifest::parse(&all).unwrap();
 }
 
 #[test]
@@ -148,7 +140,7 @@ fn rejects_unspecified_ipv4() {
     network.host = "0.0.0.0".into();
     network.port = 8765;
     network.loopback = false;
-    network.actions = None;
+    network.json = None;
     assert!(manifest.validate().is_err());
 }
 
@@ -156,7 +148,7 @@ fn rejects_unspecified_ipv4() {
 fn generic_json_restriction_is_optional_and_unambiguous() {
     let base =
         SAMPLE.replace("127.0.0.1", "api.example.org").replace("8765", "443").replace("http", "https").replace("loopback = true", "");
-    let restriction = "actions = [\"version\"]";
+    let restriction = "json = { field = \"action\", values = [\"version\"] }";
     Manifest::parse(&base.replace(restriction, "")).unwrap();
     let source = base.replace(restriction, "json = { field='op', values=['read'] }");
     let manifest = Manifest::parse(&source).unwrap();
@@ -166,6 +158,17 @@ fn generic_json_restriction_is_optional_and_unambiguous() {
     assert!(Manifest::parse(&source.replace("'read'", "")).is_err());
     assert!(Manifest::parse(&source.replace("'op'", "''")).is_err());
     assert!(Manifest::parse(&source.replace("api.example.org", "*.example.org")).is_err());
+}
+
+#[test]
+fn typst_libraries_have_names_of_their_own() {
+    let parse = |title: &str, file: &str| Manifest::parse(&format!("{SAMPLE}\n[contributes.typst]\ntitle = '{title}'\nfile = '{file}'"));
+    let library = parse("Cards", "my-cards.typ").unwrap().contributes.typst.unwrap();
+    assert_eq!((library.title.as_str(), library.file.as_str()), ("Cards", "my-cards.typ"));
+    for file in ["lib.typ", "template.typ", "kastalia.typ", "../cards.typ", "cards", ".typ", "Cards.typ", "con.typ"] {
+        assert!(parse("Cards", file).is_err(), "{file}");
+    }
+    assert!(parse(" ", "cards.typ").is_err());
 }
 
 #[test]

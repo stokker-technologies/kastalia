@@ -26,7 +26,7 @@ pub mod snippet;
 /* === Re-Exports === */
 
 pub use error::{Error, Result};
-pub use snippet::cards;
+pub use snippet::metadata;
 
 /* === Imports === */
 

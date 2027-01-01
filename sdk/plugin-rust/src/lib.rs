@@ -134,7 +134,7 @@ mod tests {
                 ctx.register(Dependency::<graph::RunQueryRequest>::new())?;
                 ctx.register(Dependency::<HttpPostJsonRequest>::new())?;
                 ctx.register(Dependency::<ReadAttachmentRequest>::new())?;
-                ctx.register(Dependency::<EvaluateAnkiNotesRequest>::new())?;
+                ctx.register(Dependency::<QueryTypstRequest>::new())?;
                 ctx.register(Dependency::<GetOwnPropertiesRequest>::new())?;
                 ctx.register(Dependency::<SetOwnPropertiesRequest>::new())?;
                 ctx.register(Dependency::<GetSettingsRequest>::new())?;

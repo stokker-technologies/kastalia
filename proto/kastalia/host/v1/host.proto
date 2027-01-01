@@ -13,8 +13,8 @@ service HostService {
   rpc HttpPostJson(kastalia.plugin.v1.HttpPostJsonRequest) returns (kastalia.plugin.v1.HttpPostJsonResponse);
   // Reads a file attached to a specific block.
   rpc ReadAttachment(kastalia.plugin.v1.ReadAttachmentRequest) returns (kastalia.plugin.v1.ReadAttachmentResponse);
-  // Evaluates anki-note metadata in the host.
-  rpc EvaluateAnkiNotes(kastalia.plugin.v1.EvaluateAnkiNotesRequest) returns (kastalia.plugin.v1.EvaluateAnkiNotesResponse);
+  // Reads labelled Typst metadata in blocks, evaluated in the host.
+  rpc QueryTypst(kastalia.plugin.v1.QueryTypstRequest) returns (kastalia.plugin.v1.QueryTypstResponse);
   // Reads the caller's entries across devices.
   rpc GetOwnProperties(kastalia.plugin.v1.GetOwnPropertiesRequest) returns (kastalia.plugin.v1.GetOwnPropertiesResponse);
   // Commits a single guarded edit for this device.

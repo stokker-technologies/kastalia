@@ -7,7 +7,7 @@
  * ***
  */
 
-// Fill Missing Audio: speaks every card of a page that has no clip yet and attaches the clips in one
+// Fill Missing Audio: speaks every block of a page that says what to speak and has no clip yet and attaches the clips in one
 // edit. The clips are made and staged on a worker, then checked against the graph as it is by then.
 
 /* === Modules === */
@@ -33,7 +33,7 @@ use kastalia_voice::{Clip, Error, Speech};
 
 /* === Constants === */
 
-/// The most cards Fill Missing Audio speaks in one go.
+/// The most blocks Fill Missing Audio speaks in one go.
 const FILL_LIMIT: usize = 200;
 
 /* === Macros === */
@@ -162,7 +162,7 @@ impl FillReport {
         if self.added > 0 || self.attachment.is_some() {
             let plural = if self.added == 1 { "" } else { "s" };
             let reused = if self.reused > 0 { format!(", {} already made", self.reused) } else { String::new() };
-            parts.push(format!("Added audio in {speaking} to {} card{plural}{reused}.", self.added));
+            parts.push(format!("Added audio in {speaking} to {} block{plural}{reused}.", self.added));
         }
         if let Some(error) = &self.attachment {
             if self.unsaved {
@@ -176,7 +176,7 @@ impl FillReport {
         }
         if self.different > 0 {
             let blocks = if self.different == 1 { "1 block has".to_owned() } else { format!("{} blocks have", self.different) };
-            parts.push(format!("{blocks} cards that speak different words; give each its own block."));
+            parts.push(format!("{blocks} several texts to speak; give each its own block."));
         }
         if self.changed > 0 {
             parts.push(format!("Skipped {} because the block, audio or Typst project changed.", self.changed));
@@ -184,12 +184,12 @@ impl FillReport {
         if let Some(error) = &self.problem {
             parts.push(format!("Skipped {}. {error}", self.skipped));
         }
-        if parts.is_empty() { "No cards on this page need audio.".to_owned() } else { parts.join(" ") }
+        if parts.is_empty() { "Nothing on this page needs audio.".to_owned() } else { parts.join(" ") }
     }
 }
 
 impl Outliner {
-    /// Adds a spoken clip under every card of the shown page that speaks and has none yet, in the
+    /// Adds a spoken clip under every block of the shown page that says what to speak and has none yet, in the
     /// language and voice Text to Speech last used. A word already spoken comes from the cache.
     pub(crate) fn fill_missing_audio(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.read_only() {
@@ -197,7 +197,7 @@ impl Outliner {
             return cx.notify();
         }
         let Some(page) = self.shown_page() else {
-            self.inform("Open a page with cards first.");
+            self.inform("Open a page first.");
             return cx.notify();
         };
         let Some(services) = self.voice_services() else {
@@ -212,7 +212,7 @@ impl Outliner {
             return cx.notify();
         };
         let rate = speech.rate;
-        // The Block Being Typed In Is Usually the Card to Speak, so Its Text Reaches the Graph First.
+        // The Block Being Typed In Is Usually One to Speak, so Its Text Reaches the Graph First.
         if !self.commit_text(window, cx) {
             return cx.notify();
         }
@@ -234,7 +234,7 @@ impl Outliner {
                 .collect()
         });
         if blocks.is_empty() {
-            self.inform("No cards on this page need audio.");
+            self.inform("Nothing on this page needs audio.");
             return cx.notify();
         }
         self.inform(format!("Filling missing audio in {speaking}…"));
@@ -385,7 +385,7 @@ mod tests {
         assert_eq!((report.added, report.changed), (1, 3));
         assert_eq!(ws.read(|g| ids.map(|id| g.node(id).unwrap().children.len())), [0, 0, 1, 1]);
         let message = report.message("en-A");
-        assert!(message.contains("1 card") && message.contains("first failure"));
+        assert!(message.contains("1 block") && message.contains("first failure"));
         let failed = FillReport {
             attachment: Some("disk full".into()),
             ..FillReport::default()

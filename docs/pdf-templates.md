@@ -43,7 +43,6 @@ For a project with both libraries and a root template, the default export starts
 #set bibliography(style: "chicago-author-date")
 #import "/.kastalia-user-lib.typ": *  // user definitions when both libraries exist
 #import "/lib.typ": *                 // effective library when present
-#import "/anki.typ": *                // effective Anki note kinds when present
 #import "/template.typ": *            // the chosen template, whose names win
 #set document(title: "Page Title")
 #show: template.with(title: "Page Title", properties: (("status", "draft"), ))

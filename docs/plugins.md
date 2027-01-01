@@ -11,16 +11,16 @@ Build the [Anki Bridge](../plugins/anki/README.md) with `mise run plugin:anki`.
 Install `plugins/anki-bridge.kastalia-plugin` from Cargo's target directory
 (default `target/`) in Developer Mode. Open Anki with AnkiConnect and use
 **Send to Anki** on a block, selection or page.
-The guest uses the host's evaluated Typst notes and keeps per-device links
-in its own properties. Both local and synced IDs require a matching model
+The guest reads the notes its [Typst library](../plugins/anki/anki.typ) leaves in blocks and keeps
+per-device links in its own properties. The app itself knows nothing about Anki. Both local and synced IDs require a matching model
 and a match on the saved fields or first field. Multi-card positions also
 require the source first field to match. Searches exclude subdecks and each
 Anki note can be claimed only once per send. Media uploads preserve existing
 files. AnkiConnect responses can be up to 4 MiB.
 
 The bridge bases receipt writes on the evaluation revision. On a stale
-write it re-evaluates the block and checks the fingerprints and local link
-before retrying the write. An edited block gets a **Changed** badge. A
+write it reads the block's notes again and checks that they and the local link
+are the same before retrying the write. An edited block gets a **Changed** badge. A
 block without notes loses its sync badge. A stale badge update for a
 deleted block does not interrupt the rest of the command.
 
@@ -42,7 +42,7 @@ mise exec -- cargo test --locked -p kastalia-plugins --features runtime --lib re
 
 The test installs the package in Developer Mode, approves its digest and
 checks that the guest is running. It invokes `send` on a temporary page
-with two plain-text blocks. A test evaluator returns no notes for those
+with two plain-text blocks. A test evaluator returns no values for those
 blocks. The host permits just one read-only `version` request to
 `http://127.0.0.1:8765/` and blocks all other requests, including sync.
 The live run must print “Sent 0 cards to Anki: 0 new, 0 updated, 0 unchanged.”
@@ -97,7 +97,7 @@ module = "anki.wasm"
 graph = "read"
 attachments = "read"
 properties = "own"
-evaluated_anki_notes = true
+typst = "read"
 
 [[permissions.network]]
 scheme = "http"
@@ -105,11 +105,11 @@ host = "127.0.0.1"
 port = 8765
 loopback = true
 methods = ["POST"]
-actions = [
-  "version", "requestPermission", "deckNames", "modelNames", "modelFieldNames",
+json = { field = "action", values = [
+  "version", "deckNames", "modelNames", "modelFieldNames",
   "findNotes", "notesInfo", "canAddNotesWithErrorDetail", "addNotes",
   "updateNoteFields", "addTags", "storeMediaFile", "sync",
-]
+] }
 
 [[contributes.commands]]
 id = "send"
@@ -119,6 +119,10 @@ surfaces = ["slash", "palette", "page"]
 
 [[contributes.badges]]
 id = "sync"
+
+[contributes.typst]
+title = "Anki Cards"
+file = "anki.typ"
 
 [contributes.settings]
 schema = 1
@@ -130,9 +134,9 @@ fields = [
 ```
 
 Permissions default to none. Graph access is `read` or `write`. Attachment reads,
-evaluation and writing a plugin's own values have separate permissions.
+Typst values and writing a plugin's own values have separate permissions.
 Commands need at least one distinct surface and a unique slash name exactly when
-they use `slash`. Settings have a positive schema version, unique field ids and
+they use `slash`. A Typst library is one file of up to 256 KiB in the package, and needs a title. Settings have a positive schema version, unique field ids and
 typed defaults. The installer must compare the inspected guest identity, version,
 dependencies and settings declarations with the approved manifest.
 
@@ -153,7 +157,7 @@ boundary. No listener is required.
 | Every edit of the graph service, such as `CreatePage`, `InsertOutline`, `SetProperty`, `DeleteBlock` and `Undo` | Change the graph with graph write permission |
 | `HttpPostJson` | POST JSON to an approved endpoint and return HTTP status and bounded body |
 | `ReadAttachment` | Resolve the block and file id together, then return name, media type, bytes and SHA-256 |
-| `EvaluateAnkiNotes` | Evaluate `anki-note` blocks on the host, with model, deck, fields, speech, tags, card key, input fingerprint and per-block Typst errors |
+| `QueryTypst` | Typeset blocks and return the JSON of each `#metadata(…)` with the requested label, or the block's Typst error |
 | `GetOwnProperties` | Return the local device key, revision and this package's entries across devices |
 | `SetOwnProperties` | Set or delete local entries atomically at an expected revision |
 | `GetSettings` | Return the effective typed settings and schema version |
@@ -176,18 +180,27 @@ widen, the publisher changes or executable trust changes. Agent approval grants
 no plugin access. Disallow guest-to-guest calls in v1.
 
 Each network entry names an exact scheme, host, port and method. V1 serves POST
-at `/` only. Generic JSON APIs may add `json = { field = "op", values = ["read"] }`.
+at `/` only. An entry may add `json = { field = "op", values = ["read"] }` to limit what a body may ask for.
 The host must parse the body before sending and reject missing, duplicate, non-string
 or unlisted values of the restricted top-level field. Match strings exactly.
-AnkiConnect requires the literal endpoint above and an `action` allowlist.
-`actions` is shorthand for that restriction. The example lists the complete
-permitted set. Request only the subset needed. Always refuse `multi`.
-An approved call can still change an Anki collection.
+Request only the subset needed: the review lists the values, and an approved call can still change
+what the other program holds. Leave out calls that wrap others, such as AnkiConnect's `multi`.
 
 Build the URL from the grant. Disable proxies, redirects, cookies, arbitrary
 headers and transparent decompression. Prevent DNS resolution from bypassing
 loopback restrictions. Bound reads while streaming. Initial budgets are 12 MiB
 per request, 4 MiB per response, one second to connect and ten seconds overall.
+
+## Typst libraries
+
+A plugin can bring Typst functions for blocks. `[contributes.typst]` names a file in the package and a title.
+While the plugin runs, the slash menu offers **Set Up** with that title, which writes the file to the graph's
+[Typst folder](typst.md) unless one is there and imports it in `lib.typ`, then one command for each public function
+of the graph's copy. That copy belongs to the graph: it syncs, people edit it, and it stays when the plugin goes.
+
+A function hands data to its plugin with labelled metadata, such as `#metadata((front: body))<card>`, which draws
+nothing. The plugin reads it with `QueryTypst` and the label. A function that also calls `spoken` from
+`/kastalia.typ` gives Fill Missing Audio the words to speak.
 
 ## Graph settings
 
@@ -249,6 +262,8 @@ command palette (`Plugins › Name`) and the page menu, each only on its declare
 surfaces. Built-in slash names and aliases win collisions. A command receives
 the focused block, the selection, the page and the revision read before focus
 moves. It does not run if the edited text could not be saved.
+
+A plugin installed by a version of the app whose manifests differ is set aside, with a note above the list to install it again.
 
 Each plugin's settings follow its installed list in Settings. Flags use a
 switch, text and integers use a field that saves on Enter or blur, and a reset
@@ -366,31 +381,21 @@ Harmos requires the `host.v1` executor segment. Register dependencies such as
 service messages and implementations. General graph access does not include
 raw log, path, file or private property operations.
 
-The desktop uses `Manager::open_with_evaluator` to pass an `AnkiEvaluator`.
+The desktop uses `Manager::open_with_evaluator` to pass a `TypstEvaluator`.
 It receives a batch of immutable block snapshots off the GUI thread, calls
 `EvaluationContext::check` between stages and bounds worker waits by `deadline`.
-Each batch uses one snapshot of the open graph's Typst project. The worker
-evaluates the same snippets the outline draws and imports the effective
-`/anki.typ` after the libraries. Whole-block layouts, embeds and
+Each batch uses one snapshot of the open graph's Typst project and evaluates
+the same snippets the outline draws. Whole-block layouts, embeds and
 fences bypass inline evaluation. While a reload is pending, incomplete or
 failed, every block reports a sync error until a complete project is ready.
-The worker and host each budget 4 MiB for note data, including field names,
-values, tags, speech and estimated container overhead. Cached results count
-on every use. An overflow produces a block error before protobuf expansion.
+The worker and host each budget 4 MiB for values, and cached results count
+on every use. An overflow produces a block error.
 
-`EvaluateAnkiNotes` returns notes in request order and, within each block,
-in document order. A block without notes contributes nothing. A missing
-block or a Typst error contributes one entry with the requested block id
-and `typst_error`, replacing any notes from that block. The response includes
+`QueryTypst` returns one entry per requested block, in request order, with its
+values in document order. A missing block or a Typst error fills `error` and
+leaves `values` empty. Each value is the JSON Typst's own `query` command writes,
+so content keeps its structure: `{"func":"strong","body":…}`. The response includes
 the graph snapshot's revision for a guarded bookkeeping edit.
-
-Each note's `card_key` is its zero-based position in the block as decimal
-text (`"0"`, `"1"`, …). Reordering notes changes which note occupies each key.
-The SHA-256 fingerprint covers the built-in Typst helpers, the project
-fingerprint, the original block source and the card position. Fields contain
-Anki HTML limited to text,
-`<b>`, `<i>`, `<br>` and escaped entities. The `speak` list contains one
-plain-text utterance when supplied and is empty otherwise.
 
 Each notice carries a graph id, package and activation generation. After
 `is_current`, key badge updates by graph, package and block. Apply the

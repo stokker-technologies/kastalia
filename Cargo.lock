@@ -7256,7 +7256,6 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
- "sha2 0.11.3",
  "tempfile",
  "thiserror 2.0.21",
  "time",
@@ -7396,11 +7395,15 @@ version = "0.1.13"
 dependencies = [
  "base64 0.22.1",
  "harmos",
+ "kastalia-math",
  "kastalia-plugin",
  "kastalia-plugins",
+ "kastalia-typst",
+ "kastalia-worker",
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "tempfile",
 ]
 
 [[package]]

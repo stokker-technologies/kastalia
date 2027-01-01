@@ -26,9 +26,10 @@ use crate::{
     anki::{self, Action, Catalog, Note, call},
     command::badge,
     media,
+    notes::Card,
     properties::{self, Receipt, hash},
 };
-use kastalia_plugin::{AnkiNote, BadgeState, GetOwnPropertiesResponse};
+use kastalia_plugin::{BadgeState, GetOwnPropertiesResponse};
 
 /* === Constants === */
 
@@ -65,7 +66,7 @@ pub enum Change {
 /* === Public Functions === */
 
 pub async fn send(
-    host: &impl BridgeHost, catalog: &mut Catalog, claimed: &mut BTreeSet<i64>, card: &AnkiNote, group: &[AnkiNote], revision: &mut u64,
+    host: &impl BridgeHost, catalog: &mut Catalog, claimed: &mut BTreeSet<i64>, card: &Card, group: &[Card], revision: &mut u64,
 ) -> Outcome<Change> {
     if card.fields.is_empty()
         || card.fields.len() > 200
@@ -76,10 +77,10 @@ pub async fn send(
     }
     let model = catalog.validate(host, card).await?;
     let props = properties::read(host, card).await?;
-    let mut fields: Fields = card.fields.clone().into_iter().collect();
+    let mut fields: Fields = card.fields.clone();
     let tags: Tags = card.tags.iter().cloned().collect();
     let source = hash((&card.model, &fields, &tags))?;
-    // Protobuf maps have no order. Match the first supplied field in model order.
+    // Match the first supplied field in model order.
     let (name, value) = model.iter().find_map(|name| card.fields.get_key_value(name)).ok_or("No Anki fields.")?;
     if value.trim().is_empty() {
         return Err(format!("Cannot match an empty {name} field."));
@@ -157,7 +158,7 @@ fn claim(claimed: &mut BTreeSet<i64>, id: i64) -> Outcome<()> {
 }
 
 async fn locate(
-    host: &impl BridgeHost, card: &AnkiNote, name: &str, props: &GetOwnPropertiesResponse, source: &str, required_first: Option<&str>,
+    host: &impl BridgeHost, card: &Card, name: &str, props: &GetOwnPropertiesResponse, source: &str, required_first: Option<&str>,
 ) -> Outcome<Option<(Note, bool)>> {
     for local in [true, false] {
         for entry in props.entries.iter().filter(|p| (p.device_key == props.device_key) == local) {
@@ -193,13 +194,13 @@ async fn locate(
     }
 }
 
-fn params(card: &AnkiNote, fields: &Fields, tags: &Tags) -> serde_json::Value {
+fn params(card: &Card, fields: &Fields, tags: &Tags) -> serde_json::Value {
     json!({"notes":[{
         "modelName":card.model, "deckName":card.deck, "fields":fields, "tags":tags,
     }]})
 }
 
-async fn check_add(host: &impl BridgeHost, card: &AnkiNote, fields: &Fields, tags: &Tags) -> Outcome<()> {
+async fn check_add(host: &impl BridgeHost, card: &Card, fields: &Fields, tags: &Tags) -> Outcome<()> {
     let params = params(card, fields, tags);
     let [check]: [Eligibility; 1] = call(host, Action::CanAddNotesWithErrorDetail, &params).await?;
     if !check.can_add || check.error.is_some_and(|s| !s.is_empty()) {

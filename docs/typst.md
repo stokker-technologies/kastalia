@@ -24,7 +24,7 @@ copies of `typst.toml` and `lib.typ`.
 | `templates/<name>.typ` | Named PDF template in Page Settings |
 | `templates/<name>/template.typ` | Named PDF template with its own sibling modules and assets |
 | `bibliography.yml` | [Hayagriva sources](citations.md) for use with Typst |
-| `anki.typ` | [Anki note kinds](anki.md) for slash commands and card evaluation, available by import in blocks and PDF exports |
+| `anki.typ` and others | Functions a [plugin](plugins.md#typst-libraries) brought, such as [Anki note kinds](anki.md), imported by `lib.typ` |
 | `snippets.json` | [Slash snippets](#snippets) in the VS Code and Zed format |
 
 Other modules, images, fonts and data may live in subfolders. For example, put this in

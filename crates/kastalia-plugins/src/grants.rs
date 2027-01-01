@@ -57,6 +57,9 @@ pub(crate) struct Registry {
     root: PathBuf,
     scope: String,
     pub plugins: BTreeMap<String, Plugin>,
+
+    /// Packages whose record this version cannot read, each with the reason. They need to be installed again.
+    pub unreadable: Vec<(String, String)>,
     _lock: File,
 }
 
@@ -140,11 +143,19 @@ impl Registry {
         fs::create_dir_all(&root)?;
         let lock = File::options().create(true).truncate(false).read(true).write(true).open(root.join("lock"))?;
         lock.try_lock().map_err(|_| Error::Denied("plugin manager already open"))?;
-        let mut plugins: BTreeMap<String, Plugin> = match File::open(root.join("registry.json")) {
+        let stored: BTreeMap<String, serde_json::Value> = match File::open(root.join("registry.json")) {
             Ok(file) => serde_json::from_reader(file)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
             Err(e) => return Err(e.into()),
         };
+        let (mut plugins, mut unreadable) = (BTreeMap::<String, Plugin>::new(), Vec::new());
+        for (id, mut record) in stored {
+            modernize(&mut record);
+            match serde_json::from_value(record) {
+                Ok(plugin) => _ = plugins.insert(id, plugin),
+                Err(error) => unreadable.push((id, error.to_string())),
+            }
+        }
         let mut guests = HashSet::new();
         for (id, plugin) in &mut plugins {
             // Cleanup still uses the package id as a directory name.
@@ -160,7 +171,13 @@ impl Registry {
                 plugin.enabled = false;
             }
         }
-        Ok(Self { root, scope, plugins, _lock: lock })
+        Ok(Self {
+            root,
+            scope,
+            plugins,
+            unreadable,
+            _lock: lock,
+        })
     }
 
     // An uninstall/reinstall gets a new device key even if credential cleanup failed.
@@ -203,5 +220,23 @@ impl Registry {
             }
         }
         Ok(())
+    }
+}
+
+/* === Private Functions === */
+
+/// Drops what versions up to 0.1.13 wrote for every plugin and no manifest has anymore.
+fn modernize(record: &mut serde_json::Value) {
+    match record {
+        serde_json::Value::Object(fields) => {
+            fields.retain(|name, value| match name.as_str() {
+                "evaluated_anki_notes" => *value != false,
+                "actions" => !value.is_null(),
+                _ => true,
+            });
+            fields.values_mut().for_each(modernize);
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(modernize),
+        _ => {}
     }
 }

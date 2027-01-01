@@ -30,6 +30,7 @@ use gpui_kit::*;
 
 // Local Imports
 use crate::app::Outliner;
+use crate::plugins::PluginLibrary;
 use crate::settings::TypstEditor;
 use kastalia_export::template::Migration;
 use kastalia_runtime::project::Report;
@@ -303,8 +304,9 @@ impl Outliner {
         self.open_typst_folder(cx);
     }
 
-    /// Writes a starter `anki.typ` and imports it in the graph's `lib.typ`, keeping what is there.
-    pub(crate) fn set_up_cards(&mut self, cx: &mut Context<Self>) {
+    /// Writes a plugin's Typst library to the graph's folder and imports it in `lib.typ`, keeping what
+    /// is there.
+    pub(crate) fn set_up_library(&mut self, library: PluginLibrary, cx: &mut Context<Self>) {
         if self.read_only() {
             self.inform("You can only read this graph, so its Typst files stay as they are.");
             return cx.notify();
@@ -319,26 +321,28 @@ impl Outliner {
         let task = match self.workspace.prepare_project(&user, self.read_only()) {
             Ok(task) => task,
             Err(error) => {
-                self.status = Some(format!("Cannot set up Anki cards: {error}").into());
+                self.status = Some(format!("Cannot set up {}: {error}", library.title).into());
                 return cx.notify();
             }
         };
-        let working = cx.background_spawn(async move { task.start_anki() });
+        let PluginLibrary { title, file, source, .. } = library;
+        let name = file.clone();
+        let working = cx.background_spawn(async move { task.add_library(&name, &source) });
         self.typst.setup = Some(cx.spawn(async move |this, cx| {
             let result = working.await;
             this.update(cx, |this, cx| {
                 this.typst.setup = None;
                 match result {
-                    Ok(started) => {
+                    Ok(added) => {
                         this.refresh_typst(cx);
-                        this.inform(match (started.created, started.imported) {
-                            (true, true) => "Added Basic, Basic Reversed and Cloze in anki.typ and imported them in lib.typ.",
-                            (true, false) => "Added Basic, Basic Reversed and Cloze in anki.typ. Type / and a card's name.",
-                            (false, true) => "Imported anki.typ in lib.typ, so its cards show in blocks.",
-                            (false, false) => "Anki cards are set up. Edit anki.typ in the Typst folder to add your own kinds.",
+                        this.inform(match (added.created, added.imported) {
+                            (true, true) => format!("Added {title} in {file} and imported it in lib.typ. Type / and a name from it."),
+                            (true, false) => format!("Added {title} in {file}. Type / and a name from it."),
+                            (false, true) => format!("Imported {file} in lib.typ, so blocks can use it."),
+                            (false, false) => format!("{title} is set up. Edit {file} in the Typst folder to add your own."),
                         });
                     }
-                    Err(error) => this.status = Some(format!("Cannot set up Anki cards: {error}").into()),
+                    Err(error) => this.status = Some(format!("Cannot set up {title}: {error}").into()),
                 }
                 cx.notify();
             })
@@ -488,14 +492,20 @@ mod tests {
             let user = this.user_typst_folder().unwrap();
             assert!(this.workspace.sync_project(&user, false).unwrap().published.is_empty(), "the refresh already synced it");
         });
-        outliner.update(cx, |this, cx| this.set_up_cards(cx));
+        let library = PluginLibrary {
+            package: "com.example.cards".into(),
+            title: "Word Cards".into(),
+            file: "cards.typ".into(),
+            source: "#let word(front, back) = [#front #back]\n".into(),
+        };
+        outliner.update(cx, |this, cx| this.set_up_library(library, cx));
         cx.run_until_parked();
         outliner.update(cx, |this, _| {
             assert_eq!(this.status, None);
-            assert_eq!(this.typst.project.cards().list.len(), 3);
+            assert_eq!(this.typst.project.functions("cards.typ").list.len(), 1);
             let library = std::fs::read_to_string(folder.join("typst/lib.typ")).unwrap();
             assert!(library.starts_with("#let callout(body) = box(body)"));
-            assert!(library.ends_with("#import \"anki.typ\": *\n"));
+            assert!(library.ends_with("#import \"cards.typ\": *\n"));
             assert!(this.workspace.sync_project(&this.user_typst_folder().unwrap(), false).unwrap().published.is_empty());
         });
         assert!(folder.join("config/templates/Report.typ").exists(), "the old template stays");
