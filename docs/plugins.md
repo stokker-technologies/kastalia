@@ -1,8 +1,8 @@
 # Plugins
 
 **Status: in development.** You can write a plugin in Rust, build it and install it in Developer Mode.
-It can add commands, settings and badges, read the graph, edit block text and post JSON to addresses
-you approve. There are no signed plugins, no catalog and no plugin in the app's downloads yet, and the
+It can add commands, settings and badges, read and edit the graph as agents do, and post JSON to
+addresses you approve. There are no signed plugins, no catalog and no plugin in the app's downloads yet, and the
 interface may still change.
 
 ## Anki Bridge
@@ -141,14 +141,16 @@ dependencies and settings declarations with the approved manifest.
 The [guest service](../proto/kastalia/plugin/v1/plugin.proto) takes
 `InvokeCommand` with a command id, surface, focused block, ordered selection,
 page and revision. The [host service](../proto/kastalia/host/v1/host.proto)
-uses plugin messages and a subset of the existing graph messages. Harmos routes operations by the `plugin.v1` and
+uses plugin messages and the graph service's own, so a plugin reads and edits the graph with the calls
+agents and the SDKs use, run by the same code. It lacks the calls that name files on disk, carry attached
+files, read the change log or export. Harmos routes operations by the `plugin.v1` and
 `host.v1` package segments. These are unary operations inside the component
 boundary. No listener is required.
 
 | Host operation | Result or effect |
 | --- | --- |
-| `GetBlock`, `GetPage`, `GetTree`, `ListChildren`, `Search`, `QueryBlocks` | Read with graph read or write permission |
-| `SetContent` | Edit a block with graph write permission |
+| Every read of the [graph service](sdk.md), such as `GetPage`, `GetTree`, `RunQuery`, `ListTasks` and `ListBacklinks` | Read with graph read or write permission |
+| Every edit of the graph service, such as `CreatePage`, `InsertOutline`, `SetProperty`, `DeleteBlock` and `Undo` | Change the graph with graph write permission |
 | `HttpPostJson` | POST JSON to an approved endpoint and return HTTP status and bounded body |
 | `ReadAttachment` | Resolve the block and file id together, then return name, media type, bytes and SHA-256 |
 | `EvaluateAnkiNotes` | Evaluate `anki-note` blocks on the host, with model, deck, fields, speech, tags, card key, input fingerprint and per-block Typst errors |
@@ -237,6 +239,8 @@ menu with Review Permissions, Reload, Revoke Permissions and Uninstall.
 Turning on a plugin whose release this device has not approved opens
 **Allow “Name”?**. It lists every permission, the exact network destination and
 the allowed action values, then approves exactly the release digest shown.
+Plugins allowed to edit the graph are listed with the agents that are, under
+Allowed to Edit in the Agent Edits panel.
 Uninstall removes the plugin, its grant and its credential from this device.
 Data the plugin stored in the graph stays. A reinstall gets a new device key.
 
@@ -269,8 +273,8 @@ The host limits components to 16 MiB, one memory to 64 MiB, each dispatch to
 The host accepts up to 100 blocks per batch and attachments up to 8 MiB.
 The 8 MiB attachment and 12 MiB HTTP request limits leave space for framing
 within the 16 MiB Harmos guest child call envelope.
-Search and block queries return at most 100 hits. Larger trees and sibling
-lists are refused to avoid presenting incomplete outlines as complete.
+A read that would return more than 1 MiB is refused rather than cut short, so
+ask for less at a time.
 The host resolves the file id on the specified block, reads with a hard byte limit
 on a worker, checks length and SHA-256, and rechecks the file row before
 returning the bytes. A guest cannot request bytes by content hash.

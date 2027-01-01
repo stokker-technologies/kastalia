@@ -38,7 +38,8 @@ The first time an agent writes to a graph open in the app, the app holds the cal
 "Allow Agent Edits?", naming the agent. Allow runs the held calls and remembers the agent for that
 graph (`agents` in the app's `settings.toml`); Don't Allow, or closing the dialog, answers the held
 calls with `PERMISSION_DENIED` and refuses the agent's later writes until the app restarts. Reads
-never ask. Stop Allowing in the Agent Edits panel forgets an approval.
+never ask. Allowed to Edit in the Agent Edits panel lists every
+agent and [plugin](plugins.md) that may change the graph, and Stop Allowing takes that back.
 
 ## Follow What It Does
 
@@ -48,7 +49,7 @@ each agent gets a name, badge and colour from its id (`agent:claude-code` is "Cl
 cursor, a caret and a name tag in its colour, slides onto the block it last changed and stays for
 45 seconds, and every block it changes flashes in its colour for 2.4 seconds. View > Panels > Agent Edits
 (or the Agent Edits tab of the right sidebar) lists recent changes per agent: a change opens its page, Undo Last
-takes back that agent's latest edit, and Stop Allowing revokes its approval.
+takes back that agent's latest edit, and Allowed to Edit below lists who may change the graph.
 
 ## Without the App
 

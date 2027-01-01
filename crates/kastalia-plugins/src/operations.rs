@@ -31,72 +31,125 @@ use crate::runtime::{Error, Notice, Result, Services};
 pub(crate) const COMMAND: &str = "kastalia.plugin.v1.PluginService/InvokeCommand";
 const GRAPH: &str = "kastalia.host.v1.GraphService/";
 
+/// The most a call on the graph returns to a guest, in bytes.
+const ANSWER: usize = 1024 * 1024;
+
 /* === Macros === */
 
-macro_rules! operations {
-    ($($service:ident.$name:ident($request:path, $response:path, $handler:ident)),+ $(,)?) => {
-        $(
-            struct $name;
-            impl ProtobufOperation for $name {
-                type Request = $request;
-                type Response = $response;
-                type Endpoints = ();
-                const ID: &'static str = concat!("kastalia.host.v1.", stringify!($service), "/", stringify!($name));
-                const POLICY: harmos_runtime::OperationPolicy = harmos_operations::host::POLICY;
-                const VISIBILITY: Visibility = Visibility::Public;
+/// One operation a guest can call: its contract and what runs it for the command it belongs to.
+macro_rules! operation {
+    ($service:ident.$name:ident($request:path, $response:path), |$command:ident, $id:ident, $input:ident| $answer:expr) => {
+        struct $name;
+        impl ProtobufOperation for $name {
+            type Request = $request;
+            type Response = $response;
+            type Endpoints = ();
+            const ID: &'static str = concat!("kastalia.host.v1.", stringify!($service), "/", stringify!($name));
+            const POLICY: harmos_runtime::OperationPolicy = harmos_operations::host::POLICY;
+            const VISIBILITY: Visibility = Visibility::Public;
 
-                async fn run(context: ExecutionContext, request: Self::Request, _: &()) -> std::result::Result<Self::Response,ServingError> {
-                    async {
-                        let command = authorize(&context, Self::ID)?;
-                        let result = tokio::select! {
-                            biased;
-                            _ = tokio::time::sleep_until(command.deadline) => Err(Error::Timeout),
-                            _ = command.cancel.cancelled() => Err(Error::Cancelled),
-                            _ = command.active.cancelled.cancelled() => Err(Error::Cancelled),
-                            _ = command.active.services.queue.closed() => Err(Error::Cancelled),
-                            result = $handler(command, Self::ID, request) => result,
-                        }?;
-                        command.check(Self::ID)?;
-                        Ok(result)
-                    }.await.map_err(|error| failure(Self::ID, error))
+            async fn run(context: ExecutionContext, $input: Self::Request, _: &()) -> std::result::Result<Self::Response, ServingError> {
+                async {
+                    let $id = Self::ID;
+                    let $command = authorize(&context, $id)?;
+                    let result = tokio::select! {
+                        biased;
+                        _ = tokio::time::sleep_until($command.deadline) => Err(Error::Timeout),
+                        _ = $command.cancel.cancelled() => Err(Error::Cancelled),
+                        _ = $command.active.cancelled.cancelled() => Err(Error::Cancelled),
+                        _ = $command.active.services.queue.closed() => Err(Error::Cancelled),
+                        result = $answer => result,
+                    }?;
+                    $command.check($id)?;
+                    Ok(result)
                 }
+                .await
+                .map_err(|error| failure(Self::ID, error))
             }
+        }
+    };
+}
+
+/// The operations only plugins have, each with its handler, and the graph service's own calls, each
+/// with what it needs the graph for.
+macro_rules! operations {
+    (
+        host { $($name:ident($request:path, $response:path, $handler:ident),)+ }
+        graph { $($access:ident $call:ident($input:path, $output:path, $run:path),)+ }
+    ) => {
+        $(operation!(HostService.$name($request, $response), |command, id, request| $handler(command, id, request));)+
+        $(
+            operation!(
+                GraphService.$call($input, $output),
+                |command, id, request| on_graph(command, id, Access::$access, $run, request)
+            );
         )+
+
         pub(crate) fn registration(lane: Lane) -> Result<Registration> {
-            Ok(Registration::new(lane)$(.protobuf::<$name>()?)+)
+            Ok(Registration::new(lane)$(.protobuf::<$name>()?)+$(.protobuf::<$call>()?)+)
+        }
+
+        /// What a call of the graph service needs the graph for, if `id` is one.
+        fn graph_access(id: &str) -> Option<Access> {
+            match id {
+                $($call::ID => Some(Access::$access),)+
+                _ => None,
+            }
         }
     }
 }
 
 operations! {
-    HostService.HttpPostJson(v1::HttpPostJsonRequest, v1::HttpPostJsonResponse, post),
-    HostService.ReadAttachment(v1::ReadAttachmentRequest, v1::ReadAttachmentResponse, attachment),
-    HostService.EvaluateAnkiNotes(v1::EvaluateAnkiNotesRequest, v1::EvaluateAnkiNotesResponse, evaluate),
-    HostService.GetOwnProperties(v1::GetOwnPropertiesRequest, v1::GetOwnPropertiesResponse, get_own),
-    HostService.SetOwnProperties(v1::SetOwnPropertiesRequest, v1::SetOwnPropertiesResponse, set_own),
-    HostService.GetSettings(v1::GetSettingsRequest, v1::GetSettingsResponse, get_settings),
-    HostService.SetBadge(v1::SetBadgeRequest, v1::SetBadgeResponse, set_badge),
-    HostService.ShowMessage(v1::ShowMessageRequest, v1::ShowMessageResponse, show_message),
-    GraphService.GetBlock(graph::GetBlockRequest, graph::GetBlockResponse, get_block),
-    GraphService.GetTree(graph::GetTreeRequest, graph::GetTreeResponse, get_tree),
-    GraphService.GetPage(graph::GetPageRequest, graph::GetPageResponse, get_page),
-    GraphService.QueryBlocks(graph::QueryBlocksRequest, graph::QueryBlocksResponse, query_blocks),
-    GraphService.ListChildren(graph::ListChildrenRequest, graph::ListChildrenResponse, list_children),
-    GraphService.Search(graph::SearchRequest, graph::SearchResponse, search),
-    GraphService.SetContent(graph::SetContentRequest, graph::SetContentResponse, set_content),
+    host {
+        HttpPostJson(v1::HttpPostJsonRequest, v1::HttpPostJsonResponse, post),
+        ReadAttachment(v1::ReadAttachmentRequest, v1::ReadAttachmentResponse, attachment),
+        EvaluateAnkiNotes(v1::EvaluateAnkiNotesRequest, v1::EvaluateAnkiNotesResponse, evaluate),
+        GetOwnProperties(v1::GetOwnPropertiesRequest, v1::GetOwnPropertiesResponse, get_own),
+        SetOwnProperties(v1::SetOwnPropertiesRequest, v1::SetOwnPropertiesResponse, set_own),
+        GetSettings(v1::GetSettingsRequest, v1::GetSettingsResponse, get_settings),
+        SetBadge(v1::SetBadgeRequest, v1::SetBadgeResponse, set_badge),
+        ShowMessage(v1::ShowMessageRequest, v1::ShowMessageResponse, show_message),
+    }
+    graph {
+        Read ListPages(graph::ListPagesRequest, graph::ListPagesResponse, service::list_pages),
+        Read GetPage(graph::GetPageRequest, graph::GetPageResponse, service::get_page),
+        Read QueryPages(graph::QueryPagesRequest, graph::QueryPagesResponse, service::query_pages),
+        Read QueryBlocks(graph::QueryBlocksRequest, graph::QueryBlocksResponse, service::query_blocks),
+        Read RunQuery(graph::RunQueryRequest, graph::RunQueryResponse, service::run_query),
+        Read GetTree(graph::GetTreeRequest, graph::GetTreeResponse, service::get_tree),
+        Read ListJournals(graph::ListJournalsRequest, graph::ListJournalsResponse, service::list_journals),
+        Read ListFavorites(graph::ListFavoritesRequest, graph::ListFavoritesResponse, service::list_favorites),
+        Read GetBlock(graph::GetBlockRequest, graph::GetBlockResponse, service::get_block),
+        Read ListChildren(graph::ListChildrenRequest, graph::ListChildrenResponse, service::list_children),
+        Read Search(graph::SearchRequest, graph::SearchResponse, service::search),
+        Read ListTags(graph::ListTagsRequest, graph::ListTagsResponse, service::list_tags),
+        Read ListTagged(graph::ListTaggedRequest, graph::ListTaggedResponse, service::list_tagged),
+        Read ListTasks(graph::ListTasksRequest, graph::ListTasksResponse, service::list_tasks),
+        Read ListBacklinks(graph::ListBacklinksRequest, graph::ListBacklinksResponse, service::list_backlinks),
+        Read ListUnlinkedReferences(graph::ListUnlinkedReferencesRequest, graph::ListUnlinkedReferencesResponse, service::list_unlinked_references),
+        Read ListReferences(graph::ListReferencesRequest, graph::ListReferencesResponse, service::list_references),
+        Read ListBlockReferences(graph::ListBlockReferencesRequest, graph::ListBlockReferencesResponse, service::list_block_references),
+        Write CreatePage(graph::CreatePageRequest, graph::CreatePageResponse, service::create_page),
+        Write EnsurePage(graph::EnsurePageRequest, graph::EnsurePageResponse, service::ensure_page),
+        Write RenamePage(graph::RenamePageRequest, graph::RenamePageResponse, service::rename_page),
+        Write DeletePage(graph::DeletePageRequest, graph::DeletePageResponse, service::delete_page),
+        Write EnsureJournal(graph::EnsureJournalRequest, graph::EnsureJournalResponse, service::ensure_journal),
+        Write AppendOutline(graph::AppendOutlineRequest, graph::AppendOutlineResponse, service::append_outline),
+        Write InsertOutline(graph::InsertOutlineRequest, graph::InsertOutlineResponse, service::insert_outline),
+        Write InsertBlock(graph::InsertBlockRequest, graph::InsertBlockResponse, service::insert_block),
+        Write SetContent(graph::SetContentRequest, graph::SetContentResponse, service::set_content),
+        Write MoveBlock(graph::MoveBlockRequest, graph::MoveBlockResponse, service::move_block),
+        Write DeleteBlock(graph::DeleteBlockRequest, graph::DeleteBlockResponse, service::delete_block),
+        Write SetCollapsed(graph::SetCollapsedRequest, graph::SetCollapsedResponse, service::set_collapsed),
+        Write SetProperty(graph::SetPropertyRequest, graph::SetPropertyResponse, service::set_property),
+        Write SetTaskStatus(graph::SetTaskStatusRequest, graph::SetTaskStatusResponse, service::set_task_status),
+        Write SetFavorite(graph::SetFavoriteRequest, graph::SetFavoriteResponse, service::set_favorite),
+        Write SetDescription(graph::SetDescriptionRequest, graph::SetDescriptionResponse, service::set_description),
+        Write SetTags(graph::SetTagsRequest, graph::SetTagsResponse, service::set_tags),
+        Write Undo(graph::UndoRequest, graph::UndoResponse, service::undo),
+        Write Redo(graph::RedoRequest, graph::RedoResponse, service::redo),
+    }
 }
-
-macro_rules! graph_call {
-    ($name:ident, $access:ident, $request:ident, $response:ident) => {
-        async fn $name(command: &Invocation, id: &'static str, request: graph::$request) -> Result<graph::$response> {
-            command.job(id, Access::$access, move |graph, _| Ok(service::$name(graph, request)?)).await
-        }
-    };
-}
-
-graph_call!(get_block, Read, GetBlockRequest, GetBlockResponse);
-graph_call!(get_page, Read, GetPageRequest, GetPageResponse);
-graph_call!(set_content, Write, SetContentRequest, SetContentResponse);
 
 /* === Structs === */
 
@@ -265,45 +318,16 @@ fn authorize<'a>(context: &'a ExecutionContext, id: &str) -> Result<&'a Invocati
     Ok(command)
 }
 
-// Queries have an explicit limit. For whole outlines and sibling lists, refuse
-// oversized results rather than returning an apparently complete partial snapshot.
-async fn search(command: &Invocation, id: &'static str, mut request: graph::SearchRequest) -> Result<graph::SearchResponse> {
-    request.limit = request.limit.min(100);
-    command.job(id, Access::Read, move |graph, _| Ok(service::search(graph, request)?)).await
-}
-
-async fn query_blocks(
-    command: &Invocation, id: &'static str, mut request: graph::QueryBlocksRequest,
-) -> Result<graph::QueryBlocksResponse> {
-    let query = request.query.get_or_insert_default();
-    if query.limit == 0 || query.limit > 100 {
-        query.limit = 100;
+/// Runs a call of the graph service for the plugin, as it runs for agents. An answer too large to hand
+/// over is refused, since a guest could take a part of it for the whole.
+async fn on_graph<Q: Send + 'static, R: Message + 'static>(
+    command: &Invocation, id: &'static str, access: Access, call: fn(&mut Graph<'_>, Q) -> kastalia_engine::Result<R>, request: Q,
+) -> Result<R> {
+    let answer = command.job(id, access, move |graph, _| Ok(call(graph, request)?)).await?;
+    if access == Access::Read && answer.encoded_len() > ANSWER {
+        return Err(Error::Denied("too much to return"));
     }
-    command.job(id, Access::Read, move |graph, _| Ok(service::query_blocks(graph, request)?)).await
-}
-
-async fn get_tree(command: &Invocation, id: &'static str, request: graph::GetTreeRequest) -> Result<graph::GetTreeResponse> {
-    command
-        .job(id, Access::Read, move |graph, _| {
-            let page = kastalia_engine::convert::id(&request.page)?;
-            if graph.workspace_mut()?.read(|g| g.block_count(page)) > 100 {
-                return Err(Error::Denied("too many blocks"));
-            }
-            Ok(service::get_tree(graph, request)?)
-        })
-        .await
-}
-
-async fn list_children(command: &Invocation, id: &'static str, request: graph::ListChildrenRequest) -> Result<graph::ListChildrenResponse> {
-    command
-        .job(id, Access::Read, move |graph, _| {
-            let parent = kastalia_engine::convert::id(&request.parent)?;
-            if graph.workspace_mut()?.read(|g| g.node(parent).is_some_and(|n| n.children.len() > 100)) {
-                return Err(Error::Denied("too many blocks"));
-            }
-            Ok(service::list_children(graph, request)?)
-        })
-        .await
+    Ok(answer)
 }
 
 async fn post(command: &Invocation, id: &str, request: v1::HttpPostJsonRequest) -> Result<v1::HttpPostJsonResponse> {
@@ -448,9 +472,13 @@ async fn show_message(command: &Invocation, _: &str, message: v1::ShowMessageReq
 
 fn allowed(manifest: &Manifest, id: &str) -> bool {
     let p = &manifest.permissions;
+    if let Some(access) = graph_access(id) {
+        return match access {
+            Access::Read => p.graph.is_some(),
+            Access::Write => p.graph == Some(crate::GraphAccess::Write),
+        };
+    }
     match id {
-        GetPage::ID | GetBlock::ID | QueryBlocks::ID | GetTree::ID | ListChildren::ID | Search::ID => p.graph.is_some(),
-        SetContent::ID => p.graph == Some(crate::GraphAccess::Write),
         HttpPostJson::ID => !p.network.is_empty(),
         ReadAttachment::ID => p.attachments.is_some(),
         EvaluateAnkiNotes::ID => p.evaluated_anki_notes,
@@ -481,7 +509,7 @@ pub(crate) fn verify(manifest: &Manifest, guest: &harmos_protocol::plugin::Guest
     {
         return Err(Error::Invalid("invalid command contract"));
     }
-    if guest.requirements.len() > 15 || guest.requirements.len() != declarations.requires.len() {
+    if guest.requirements.len() != declarations.requires.len() {
         return Err(Error::Invalid("inconsistent dependencies"));
     }
     let mut seen = std::collections::BTreeSet::new();
@@ -553,6 +581,8 @@ mod tests {
         let manifest = Manifest::parse(include_str!("../../../sdk/plugin-rust/examples/plugin.toml")).unwrap();
         assert!(allowed(&manifest, HttpPostJson::ID));
         for id in [
+            ListPages::ID,
+            DeletePage::ID,
             ReadAttachment::ID,
             GetOwnProperties::ID,
             SetOwnProperties::ID,
@@ -656,14 +686,18 @@ mod tests {
     fn grants_are_independent() {
         let (mut owner, mut invocation, block) = fixture(UnavailableEvaluator);
         let read = graph::GetBlockRequest { block: block.to_string() };
-        let found = owner.drive(get_block(&invocation, GetBlock::ID, read.clone())).unwrap().block.unwrap();
+        let found =
+            owner.drive(on_graph(&invocation, GetBlock::ID, Access::Read, service::get_block, read.clone())).unwrap().block.unwrap();
         assert_eq!(found.content, "front");
         let edit = graph::SetContentRequest {
             block: block.to_string(),
             content: "updated".into(),
             collapsed: None,
         };
-        assert!(matches!(owner.drive(set_content(&invocation, SetContent::ID, edit.clone())), Err(Error::Denied(_))));
+        assert!(matches!(
+            owner.drive(on_graph(&invocation, SetContent::ID, Access::Write, service::set_content, edit.clone())),
+            Err(Error::Denied(_))
+        ));
         let get = v1::GetOwnPropertiesRequest { blocks: vec![block.to_string()] };
         let before = owner.drive(get_own(&invocation, GetOwnProperties::ID, get.clone())).unwrap();
         let mut set = v1::SetOwnPropertiesRequest {
@@ -684,7 +718,7 @@ mod tests {
         perms.graph = Some(crate::GraphAccess::Write);
         perms.properties = None;
         assert!(matches!(owner.drive(get_own(&invocation, GetOwnProperties::ID, get)), Err(Error::Denied(_))));
-        owner.drive(set_content(&invocation, SetContent::ID, edit)).unwrap();
+        owner.drive(on_graph(&invocation, SetContent::ID, Access::Write, service::set_content, edit)).unwrap();
         assert_eq!(owner.graph.block(block).unwrap().content, "updated");
         assert!(matches!(
             owner.drive(invocation.active.services.queue.run("plugin:registry.json".into(), Access::Write, |_| panic!())),
@@ -693,26 +727,27 @@ mod tests {
     }
 
     #[test]
-    fn graph_limits() {
-        let (mut owner, invocation, _) = fixture(UnavailableEvaluator);
-        let page = owner.graph.create_page("Large", &(0..101).map(|_| Outline::new("word")).collect::<Vec<_>>()).unwrap().to_string();
-        let found = owner
-            .drive(get_page(
-                &invocation,
-                GetPage::ID,
-                graph::GetPageRequest {
-                    page: Some(graph::get_page_request::Page::Id(page.clone())),
-                },
-            ))
-            .unwrap();
-        assert_eq!(found.page.unwrap().title, "Large");
-        assert!(owner.drive(get_tree(&invocation, GetTree::ID, graph::GetTreeRequest { page: page.clone() })).is_err());
-        assert!(owner.drive(list_children(&invocation, ListChildren::ID, graph::ListChildrenRequest { parent: page })).is_err());
-        assert_eq!(owner.drive(query_blocks(&invocation, QueryBlocks::ID, Default::default())).unwrap().blocks.len(), 100);
-        assert_eq!(
-            owner.drive(search(&invocation, Search::ID, graph::SearchRequest { query: "word".into(), limit: 999 })).unwrap().hits.len(),
-            100
-        );
+    fn answers_are_whole_or_refused() {
+        let (mut owner, mut invocation, _) = fixture(UnavailableEvaluator);
+        let text = "word ".repeat(ANSWER / 8);
+        let page = owner.graph.create_page("Large", &[Outline::new(&text), Outline::new(&text)]).unwrap().to_string();
+        let children = graph::ListChildrenRequest { parent: page.clone() };
+        assert!(matches!(
+            owner.drive(on_graph(&invocation, ListChildren::ID, Access::Read, service::list_children, children)),
+            Err(Error::Denied("too much to return"))
+        ));
+        let pages = owner.drive(on_graph(&invocation, ListPages::ID, Access::Read, service::list_pages, Default::default())).unwrap().pages;
+        assert!(pages.iter().any(|found| found.id == page && found.title == "Large"));
+        // Reading the Graph Does Not Let a Plugin Change It.
+        let delete = graph::DeletePageRequest { page };
+        let refused = owner.drive(on_graph(&invocation, DeletePage::ID, Access::Write, service::delete_page, delete.clone()));
+        assert!(matches!(refused, Err(Error::Denied(_))));
+        Arc::get_mut(&mut invocation.active).unwrap().manifest.permissions.graph = Some(crate::GraphAccess::Write);
+        owner.drive(on_graph(&invocation, DeletePage::ID, Access::Write, service::delete_page, delete)).unwrap();
+        assert!(owner.graph.page("Large").is_none());
+        // It Takes Back Its Own Edit, as an Agent Does.
+        assert!(owner.drive(on_graph(&invocation, Undo::ID, Access::Write, service::undo, Default::default())).unwrap().undone);
+        assert!(owner.graph.page("Large").is_some());
     }
 
     #[test]

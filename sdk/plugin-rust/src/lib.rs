@@ -130,6 +130,8 @@ mod tests {
                 ctx.register(Dependency::<graph::SearchRequest>::new())?;
                 ctx.register(Dependency::<graph::QueryBlocksRequest>::new())?;
                 ctx.register(Dependency::<graph::SetContentRequest>::new())?;
+                ctx.register(Dependency::<graph::CreatePageRequest>::new())?;
+                ctx.register(Dependency::<graph::RunQueryRequest>::new())?;
                 ctx.register(Dependency::<HttpPostJsonRequest>::new())?;
                 ctx.register(Dependency::<ReadAttachmentRequest>::new())?;
                 ctx.register(Dependency::<EvaluateAnkiNotesRequest>::new())?;
@@ -150,7 +152,7 @@ mod tests {
         harmos_protocol::schema::plugin_operation_identity(&command.id).unwrap();
         check_fingerprint(&command.id, &command.fingerprint);
         let mut fingerprints = std::collections::HashSet::from([command.fingerprint.as_slice()]);
-        assert_eq!(metadata.requirements.len(), 15);
+        assert_eq!(metadata.requirements.len(), 17);
         for required in &metadata.requirements {
             assert_eq!(harmos_protocol::schema::operation_identity(&required.id).unwrap(), harmos_protocol::schema::Executor::Host);
             check_fingerprint(&required.id, &required.fingerprint);

@@ -27,20 +27,81 @@ service HostService {
   rpc ShowMessage(kastalia.plugin.v1.ShowMessageRequest) returns (kastalia.plugin.v1.ShowMessageResponse);
 }
 
-// Harmos requires a host executor. Reuse the graph service's unary contracts.
+// Harmos requires a host executor. Reuses the graph service's unary contracts, all an agent can call
+// except what names or carries files, reads the change log or exports.
 service GraphService {
-  // See kastalia.graph.v1.GraphService.GetBlock.
-  rpc GetBlock(kastalia.graph.v1.GetBlockRequest) returns (kastalia.graph.v1.GetBlockResponse);
-  // See kastalia.graph.v1.GraphService.GetTree.
-  rpc GetTree(kastalia.graph.v1.GetTreeRequest) returns (kastalia.graph.v1.GetTreeResponse);
+  // See kastalia.graph.v1.GraphService.ListPages.
+  rpc ListPages(kastalia.graph.v1.ListPagesRequest) returns (kastalia.graph.v1.ListPagesResponse);
   // See kastalia.graph.v1.GraphService.GetPage.
   rpc GetPage(kastalia.graph.v1.GetPageRequest) returns (kastalia.graph.v1.GetPageResponse);
+  // See kastalia.graph.v1.GraphService.QueryPages.
+  rpc QueryPages(kastalia.graph.v1.QueryPagesRequest) returns (kastalia.graph.v1.QueryPagesResponse);
+  // See kastalia.graph.v1.GraphService.QueryBlocks.
+  rpc QueryBlocks(kastalia.graph.v1.QueryBlocksRequest) returns (kastalia.graph.v1.QueryBlocksResponse);
+  // See kastalia.graph.v1.GraphService.RunQuery.
+  rpc RunQuery(kastalia.graph.v1.RunQueryRequest) returns (kastalia.graph.v1.RunQueryResponse);
+  // See kastalia.graph.v1.GraphService.GetTree.
+  rpc GetTree(kastalia.graph.v1.GetTreeRequest) returns (kastalia.graph.v1.GetTreeResponse);
+  // See kastalia.graph.v1.GraphService.ListJournals.
+  rpc ListJournals(kastalia.graph.v1.ListJournalsRequest) returns (kastalia.graph.v1.ListJournalsResponse);
+  // See kastalia.graph.v1.GraphService.ListFavorites.
+  rpc ListFavorites(kastalia.graph.v1.ListFavoritesRequest) returns (kastalia.graph.v1.ListFavoritesResponse);
+  // See kastalia.graph.v1.GraphService.GetBlock.
+  rpc GetBlock(kastalia.graph.v1.GetBlockRequest) returns (kastalia.graph.v1.GetBlockResponse);
   // See kastalia.graph.v1.GraphService.ListChildren.
   rpc ListChildren(kastalia.graph.v1.ListChildrenRequest) returns (kastalia.graph.v1.ListChildrenResponse);
   // See kastalia.graph.v1.GraphService.Search.
   rpc Search(kastalia.graph.v1.SearchRequest) returns (kastalia.graph.v1.SearchResponse);
-  // See kastalia.graph.v1.GraphService.QueryBlocks.
-  rpc QueryBlocks(kastalia.graph.v1.QueryBlocksRequest) returns (kastalia.graph.v1.QueryBlocksResponse);
+  // See kastalia.graph.v1.GraphService.ListTags.
+  rpc ListTags(kastalia.graph.v1.ListTagsRequest) returns (kastalia.graph.v1.ListTagsResponse);
+  // See kastalia.graph.v1.GraphService.ListTagged.
+  rpc ListTagged(kastalia.graph.v1.ListTaggedRequest) returns (kastalia.graph.v1.ListTaggedResponse);
+  // See kastalia.graph.v1.GraphService.ListTasks.
+  rpc ListTasks(kastalia.graph.v1.ListTasksRequest) returns (kastalia.graph.v1.ListTasksResponse);
+  // See kastalia.graph.v1.GraphService.ListBacklinks.
+  rpc ListBacklinks(kastalia.graph.v1.ListBacklinksRequest) returns (kastalia.graph.v1.ListBacklinksResponse);
+  // See kastalia.graph.v1.GraphService.ListUnlinkedReferences.
+  rpc ListUnlinkedReferences(kastalia.graph.v1.ListUnlinkedReferencesRequest) returns (kastalia.graph.v1.ListUnlinkedReferencesResponse);
+  // See kastalia.graph.v1.GraphService.ListReferences.
+  rpc ListReferences(kastalia.graph.v1.ListReferencesRequest) returns (kastalia.graph.v1.ListReferencesResponse);
+  // See kastalia.graph.v1.GraphService.ListBlockReferences.
+  rpc ListBlockReferences(kastalia.graph.v1.ListBlockReferencesRequest) returns (kastalia.graph.v1.ListBlockReferencesResponse);
+  // See kastalia.graph.v1.GraphService.CreatePage.
+  rpc CreatePage(kastalia.graph.v1.CreatePageRequest) returns (kastalia.graph.v1.CreatePageResponse);
+  // See kastalia.graph.v1.GraphService.EnsurePage.
+  rpc EnsurePage(kastalia.graph.v1.EnsurePageRequest) returns (kastalia.graph.v1.EnsurePageResponse);
+  // See kastalia.graph.v1.GraphService.RenamePage.
+  rpc RenamePage(kastalia.graph.v1.RenamePageRequest) returns (kastalia.graph.v1.RenamePageResponse);
+  // See kastalia.graph.v1.GraphService.DeletePage.
+  rpc DeletePage(kastalia.graph.v1.DeletePageRequest) returns (kastalia.graph.v1.DeletePageResponse);
+  // See kastalia.graph.v1.GraphService.EnsureJournal.
+  rpc EnsureJournal(kastalia.graph.v1.EnsureJournalRequest) returns (kastalia.graph.v1.EnsureJournalResponse);
+  // See kastalia.graph.v1.GraphService.AppendOutline.
+  rpc AppendOutline(kastalia.graph.v1.AppendOutlineRequest) returns (kastalia.graph.v1.AppendOutlineResponse);
+  // See kastalia.graph.v1.GraphService.InsertOutline.
+  rpc InsertOutline(kastalia.graph.v1.InsertOutlineRequest) returns (kastalia.graph.v1.InsertOutlineResponse);
+  // See kastalia.graph.v1.GraphService.InsertBlock.
+  rpc InsertBlock(kastalia.graph.v1.InsertBlockRequest) returns (kastalia.graph.v1.InsertBlockResponse);
   // See kastalia.graph.v1.GraphService.SetContent.
   rpc SetContent(kastalia.graph.v1.SetContentRequest) returns (kastalia.graph.v1.SetContentResponse);
+  // See kastalia.graph.v1.GraphService.MoveBlock.
+  rpc MoveBlock(kastalia.graph.v1.MoveBlockRequest) returns (kastalia.graph.v1.MoveBlockResponse);
+  // See kastalia.graph.v1.GraphService.DeleteBlock.
+  rpc DeleteBlock(kastalia.graph.v1.DeleteBlockRequest) returns (kastalia.graph.v1.DeleteBlockResponse);
+  // See kastalia.graph.v1.GraphService.SetCollapsed.
+  rpc SetCollapsed(kastalia.graph.v1.SetCollapsedRequest) returns (kastalia.graph.v1.SetCollapsedResponse);
+  // See kastalia.graph.v1.GraphService.SetProperty.
+  rpc SetProperty(kastalia.graph.v1.SetPropertyRequest) returns (kastalia.graph.v1.SetPropertyResponse);
+  // See kastalia.graph.v1.GraphService.SetTaskStatus.
+  rpc SetTaskStatus(kastalia.graph.v1.SetTaskStatusRequest) returns (kastalia.graph.v1.SetTaskStatusResponse);
+  // See kastalia.graph.v1.GraphService.SetFavorite.
+  rpc SetFavorite(kastalia.graph.v1.SetFavoriteRequest) returns (kastalia.graph.v1.SetFavoriteResponse);
+  // See kastalia.graph.v1.GraphService.SetDescription.
+  rpc SetDescription(kastalia.graph.v1.SetDescriptionRequest) returns (kastalia.graph.v1.SetDescriptionResponse);
+  // See kastalia.graph.v1.GraphService.SetTags.
+  rpc SetTags(kastalia.graph.v1.SetTagsRequest) returns (kastalia.graph.v1.SetTagsResponse);
+  // See kastalia.graph.v1.GraphService.Undo.
+  rpc Undo(kastalia.graph.v1.UndoRequest) returns (kastalia.graph.v1.UndoResponse);
+  // See kastalia.graph.v1.GraphService.Redo.
+  rpc Redo(kastalia.graph.v1.RedoRequest) returns (kastalia.graph.v1.RedoResponse);
 }
