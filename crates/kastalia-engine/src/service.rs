@@ -56,6 +56,10 @@ pub const MESSAGE_LIMIT: usize = 256 * 1024 * 1024;
 /* === Type Aliases === */
 
 type CallResult<T> = Result<Response<T>, Status>;
+
+/// What a call does on the graph.
+type Call<T, R> = fn(&mut Graph<'_>, T) -> crate::Result<R>;
+
 type Exported = Pin<Box<dyn Stream<Item = Result<pb::ExportPagesResponse, Status>> + Send>>;
 type Changes = Pin<Box<dyn Stream<Item = Result<pb::WatchChangesResponse, Status>> + Send>>;
 
@@ -78,34 +82,32 @@ impl GraphServer {
         Self { host }
     }
 
-    /// Runs `call` on the graph for the request's principal.
-    async fn call<T, R, F>(&self, request: &Request<T>, call: F) -> CallResult<R>
-    where
-        R: Send + 'static,
-        F: for<'w> FnOnce(&mut Graph<'w>) -> crate::Result<R> + Send + 'static,
-    {
-        self.run(request, Access::Read, call).await
+    /// Answers a call that only reads the graph.
+    async fn read<T: Send + 'static, R: Send + 'static>(&self, request: Request<T>, call: Call<T, R>) -> CallResult<R> {
+        self.answer(request, Access::Read, call).await
     }
 
-    /// Runs a call that may change the graph; the app may ask the person before it runs.
-    async fn edit<T, R, F>(&self, request: &Request<T>, call: F) -> CallResult<R>
-    where
-        R: Send + 'static,
-        F: for<'w> FnOnce(&mut Graph<'w>) -> crate::Result<R> + Send + 'static,
-    {
-        self.run(request, Access::Write, call).await
+    /// Answers a call that may change the graph; the app may ask the person before it runs.
+    async fn edit<T: Send + 'static, R: Send + 'static>(&self, request: Request<T>, call: Call<T, R>) -> CallResult<R> {
+        self.answer(request, Access::Write, call).await
     }
 
-    async fn run<T, R, F>(&self, request: &Request<T>, access: Access, call: F) -> CallResult<R>
+    async fn answer<T: Send + 'static, R: Send + 'static>(&self, request: Request<T>, access: Access, call: Call<T, R>) -> CallResult<R> {
+        let principal = principal(&request)?;
+        let request = request.into_inner();
+        self.run(principal, access, move |graph| call(graph, request)).await.map(Response::new)
+    }
+
+    /// Runs `call` on the graph as `principal`.
+    async fn run<R, F>(&self, principal: String, access: Access, call: F) -> Result<R, Status>
     where
         R: Send + 'static,
         F: for<'w> FnOnce(&mut Graph<'w>) -> crate::Result<R> + Send + 'static,
     {
-        let principal = principal(request)?;
         if self.host.is_full() {
             return Err(busy());
         }
-        ran(self.host.run(principal, access, call).await).map(Response::new)
+        ran(self.host.run(principal, access, call).await)
     }
 }
 
@@ -115,180 +117,87 @@ impl GraphService for GraphServer {
     type ExportPagesStream = Exported;
 
     async fn get_graph(&self, request: Request<pb::GetGraphRequest>) -> CallResult<pb::GetGraphResponse> {
-        self.call(&request, |graph| {
-            Ok(pb::GetGraphResponse {
-                graph: Some(pb::GraphInfo {
-                    id: graph.id().to_string(),
-                    path: graph.path().map(|path| path.display().to_string()).unwrap_or_default(),
-                    read_only: graph.is_read_only(),
-                    principal: graph.principal().unwrap_or_default().to_owned(),
-                    last_change: graph.last_change()?,
-                }),
-            })
-        })
-        .await
+        self.read(request, get_graph).await
     }
 
     async fn list_pages(&self, request: Request<pb::ListPagesRequest>) -> CallResult<pb::ListPagesResponse> {
-        self.call(&request, |graph| {
-            Ok(pb::ListPagesResponse {
-                pages: graph.pages().iter().map(convert::page_info).collect(),
-            })
-        })
-        .await
+        self.read(request, list_pages).await
     }
 
     async fn get_page(&self, request: Request<pb::GetPageRequest>) -> CallResult<pb::GetPageResponse> {
-        let input = request.get_ref().clone();
-        self.call(&request, move |graph| get_page(graph, input)).await
+        self.read(request, get_page).await
     }
 
     async fn query_pages(&self, request: Request<pb::QueryPagesRequest>) -> CallResult<pb::QueryPagesResponse> {
-        let query = convert::query(request.get_ref().query.as_ref());
-        self.call(&request, move |graph| {
-            Ok(pb::QueryPagesResponse {
-                pages: graph.query_pages(&query?).iter().map(convert::page_info).collect(),
-            })
-        })
-        .await
+        self.read(request, query_pages).await
     }
 
     async fn run_query(&self, request: Request<pb::RunQueryRequest>) -> CallResult<pb::RunQueryResponse> {
-        let (text, today, limit) = {
-            let request = request.get_ref();
-            (request.text.clone(), request.today, request.limit)
-        };
-        self.call(&request, move |graph| {
-            let today = today.as_ref().map(convert::date_from).transpose()?;
-            let rows = match limit {
-                0 => kastalia_storage::query::MAX_ROWS,
-                limit => limit as usize,
-            };
-            Ok(convert::query_results(&graph.run_query(&text, today, rows)?))
-        })
-        .await
+        self.read(request, run_query).await
     }
 
     async fn query_blocks(&self, request: Request<pb::QueryBlocksRequest>) -> CallResult<pb::QueryBlocksResponse> {
-        let input = request.get_ref().clone();
-        self.call(&request, move |graph| query_blocks(graph, input)).await
+        self.read(request, query_blocks).await
     }
 
     async fn get_tree(&self, request: Request<pb::GetTreeRequest>) -> CallResult<pb::GetTreeResponse> {
-        let input = request.get_ref().clone();
-        self.call(&request, move |graph| get_tree(graph, input)).await
+        self.read(request, get_tree).await
     }
 
     async fn list_journals(&self, request: Request<pb::ListJournalsRequest>) -> CallResult<pb::ListJournalsResponse> {
-        self.call(&request, |graph| {
-            Ok(pb::ListJournalsResponse {
-                pages: graph.journals().iter().map(convert::page_info).collect(),
-            })
-        })
-        .await
+        self.read(request, list_journals).await
     }
 
     async fn list_favorites(&self, request: Request<pb::ListFavoritesRequest>) -> CallResult<pb::ListFavoritesResponse> {
-        self.call(&request, |graph| {
-            Ok(pb::ListFavoritesResponse {
-                pages: graph.favorites().iter().map(convert::page_info).collect(),
-            })
-        })
-        .await
+        self.read(request, list_favorites).await
     }
 
     async fn get_block(&self, request: Request<pb::GetBlockRequest>) -> CallResult<pb::GetBlockResponse> {
-        let input = request.get_ref().clone();
-        self.call(&request, move |graph| get_block(graph, input)).await
+        self.read(request, get_block).await
     }
 
     async fn list_children(&self, request: Request<pb::ListChildrenRequest>) -> CallResult<pb::ListChildrenResponse> {
-        let input = request.get_ref().clone();
-        self.call(&request, move |graph| list_children(graph, input)).await
+        self.read(request, list_children).await
     }
 
     async fn search(&self, request: Request<pb::SearchRequest>) -> CallResult<pb::SearchResponse> {
-        let input = request.get_ref().clone();
-        self.call(&request, move |graph| search(graph, input)).await
+        self.read(request, search).await
     }
 
     async fn list_tags(&self, request: Request<pb::ListTagsRequest>) -> CallResult<pb::ListTagsResponse> {
-        self.call(&request, |graph| {
-            Ok(pb::ListTagsResponse {
-                tags: graph.tags().iter().map(convert::tag).collect(),
-            })
-        })
-        .await
+        self.read(request, list_tags).await
     }
 
     async fn list_tagged(&self, request: Request<pb::ListTaggedRequest>) -> CallResult<pb::ListTaggedResponse> {
-        let tag = request.get_ref().tag.clone();
-        self.call(&request, move |graph| {
-            Ok(pb::ListTaggedResponse {
-                blocks: graph.tagged(&tag).iter().map(convert::block_info).collect(),
-                pages: graph.tagged_pages(&tag).iter().map(convert::page_info).collect(),
-            })
-        })
-        .await
+        self.read(request, list_tagged).await
     }
 
     async fn list_tasks(&self, request: Request<pb::ListTasksRequest>) -> CallResult<pb::ListTasksResponse> {
-        let statuses: Vec<_> = request.get_ref().statuses().filter_map(convert::status_from).collect();
-        let states = request.get_ref().states.clone();
-        self.call(&request, move |graph| {
-            Ok(pb::ListTasksResponse {
-                blocks: graph.tasks_in(&statuses, &states).iter().map(convert::block_info).collect(),
-            })
-        })
-        .await
+        self.read(request, list_tasks).await
     }
 
     async fn list_backlinks(&self, request: Request<pb::ListBacklinksRequest>) -> CallResult<pb::ListBacklinksResponse> {
-        let page = request.get_ref().page.clone();
-        self.call(&request, move |graph| {
-            Ok(pb::ListBacklinksResponse {
-                groups: graph.backlinks(convert::id(&page)?).iter().map(convert::backlinks).collect(),
-            })
-        })
-        .await
+        self.read(request, list_backlinks).await
     }
 
     async fn list_unlinked_references(
         &self, request: Request<pb::ListUnlinkedReferencesRequest>,
     ) -> CallResult<pb::ListUnlinkedReferencesResponse> {
-        let page = request.get_ref().page.clone();
-        self.call(&request, move |graph| {
-            Ok(pb::ListUnlinkedReferencesResponse {
-                groups: graph.unlinked_references(convert::id(&page)?).iter().map(convert::backlinks).collect(),
-            })
-        })
-        .await
+        self.read(request, list_unlinked_references).await
     }
 
     async fn list_block_references(&self, request: Request<pb::ListBlockReferencesRequest>) -> CallResult<pb::ListBlockReferencesResponse> {
-        let block = request.get_ref().block.clone();
-        self.call(&request, move |graph| {
-            Ok(pb::ListBlockReferencesResponse {
-                groups: graph.block_references(convert::id(&block)?).iter().map(convert::backlinks).collect(),
-            })
-        })
-        .await
+        self.read(request, list_block_references).await
     }
 
     async fn list_references(&self, request: Request<pb::ListReferencesRequest>) -> CallResult<pb::ListReferencesResponse> {
-        let block = request.get_ref().block.clone();
-        self.call(&request, move |graph| {
-            Ok(pb::ListReferencesResponse {
-                titles: graph.references(convert::id(&block)?),
-            })
-        })
-        .await
+        self.read(request, list_references).await
     }
 
     async fn read_file(&self, request: Request<pb::ReadFileRequest>) -> CallResult<pb::ReadFileResponse> {
         let hash = request.get_ref().hash.clone();
         kastalia_blobs::check(&hash).map_err(|error| status(error.into()))?;
-        let blobs = self.call(&request, |graph| Ok(graph.blob_store())).await?.into_inner();
+        let blobs = self.run(principal(&request)?, Access::Read, |graph| Ok(graph.blob_store())).await?;
         // Read off the Graph's Thread, Which Is the App's Own When the App Serves It.
         let data = blocking(move || Ok(blobs.get(&hash)?)).await?;
         Ok(Response::new(pb::ReadFileResponse { data }))
@@ -323,11 +232,12 @@ impl GraphService for GraphServer {
     }
 
     async fn list_changes(&self, request: Request<pb::ListChangesRequest>) -> CallResult<pb::ListChangesResponse> {
+        let principal = principal(&request)?;
         let mut after = request.get_ref().after;
         let mut changes = Vec::new();
         // A Page a Call, So a Long Log Does Not Hold Up the Graph's Owner.
         loop {
-            let (page, last) = self.call(&request, move |graph| graph.changes_page(after, CHANGES_PAGE)).await?.into_inner();
+            let (page, last) = self.run(principal.clone(), Access::Read, move |graph| graph.changes_page(after, CHANGES_PAGE)).await?;
             changes.extend(page.iter().map(convert::change));
             if last == after {
                 return Ok(Response::new(pb::ListChangesResponse { changes }));
@@ -386,176 +296,71 @@ impl GraphService for GraphServer {
     }
 
     async fn create_page(&self, request: Request<pb::CreatePageRequest>) -> CallResult<pb::CreatePageResponse> {
-        let pb::CreatePageRequest { title, blocks } = request.get_ref().clone();
-        self.edit(&request, move |graph| {
-            let blocks = convert::outline(&blocks)?;
-            Ok(pb::CreatePageResponse {
-                page: graph.create_page(&title, &blocks)?.to_string(),
-            })
-        })
-        .await
+        self.edit(request, create_page).await
     }
 
     async fn ensure_page(&self, request: Request<pb::EnsurePageRequest>) -> CallResult<pb::EnsurePageResponse> {
-        let title = request.get_ref().title.clone();
-        self.edit(&request, move |graph| {
-            Ok(pb::EnsurePageResponse {
-                page: graph.ensure_page(&title)?.to_string(),
-            })
-        })
-        .await
+        self.edit(request, ensure_page).await
     }
 
     async fn rename_page(&self, request: Request<pb::RenamePageRequest>) -> CallResult<pb::RenamePageResponse> {
-        let pb::RenamePageRequest { page, title } = request.get_ref().clone();
-        self.edit(&request, move |graph| {
-            graph.rename_page(convert::id(&page)?, &title)?;
-            Ok(pb::RenamePageResponse {})
-        })
-        .await
+        self.edit(request, rename_page).await
     }
 
     async fn delete_page(&self, request: Request<pb::DeletePageRequest>) -> CallResult<pb::DeletePageResponse> {
-        let page = request.get_ref().page.clone();
-        self.edit(&request, move |graph| {
-            graph.delete_page(convert::id(&page)?)?;
-            Ok(pb::DeletePageResponse {})
-        })
-        .await
+        self.edit(request, delete_page).await
     }
 
     async fn ensure_journal(&self, request: Request<pb::EnsureJournalRequest>) -> CallResult<pb::EnsureJournalResponse> {
-        let date = request.get_ref().date;
-        self.edit(&request, move |graph| {
-            let page = match date {
-                Some(date) => graph.journal(convert::date_from(&date)?)?,
-                None => graph.today()?,
-            };
-            Ok(pb::EnsureJournalResponse { page: page.to_string() })
-        })
-        .await
+        self.edit(request, ensure_journal).await
     }
 
     async fn append_outline(&self, request: Request<pb::AppendOutlineRequest>) -> CallResult<pb::AppendOutlineResponse> {
-        let pb::AppendOutlineRequest { page, blocks } = request.get_ref().clone();
-        self.edit(&request, move |graph| {
-            let blocks = convert::outline(&blocks)?;
-            let ids = graph.append_outline(convert::id(&page)?, &blocks)?;
-            Ok(pb::AppendOutlineResponse {
-                blocks: ids.iter().map(ToString::to_string).collect(),
-            })
-        })
-        .await
+        self.edit(request, append_outline).await
     }
 
     async fn insert_outline(&self, request: Request<pb::InsertOutlineRequest>) -> CallResult<pb::InsertOutlineResponse> {
-        let pb::InsertOutlineRequest { parent, position, blocks } = request.get_ref().clone();
-        self.edit(&request, move |graph| {
-            let position = convert::position(position.as_ref())?;
-            let ids = graph.insert_outline(convert::id(&parent)?, position, &convert::outline(&blocks)?)?;
-            Ok(pb::InsertOutlineResponse {
-                blocks: ids.iter().map(ToString::to_string).collect(),
-            })
-        })
-        .await
+        self.edit(request, insert_outline).await
     }
 
     async fn insert_block(&self, request: Request<pb::InsertBlockRequest>) -> CallResult<pb::InsertBlockResponse> {
-        let pb::InsertBlockRequest { parent, position, content } = request.get_ref().clone();
-        self.edit(&request, move |graph| {
-            let position = convert::position(position.as_ref())?;
-            Ok(pb::InsertBlockResponse {
-                block: graph.insert_block(convert::id(&parent)?, position, &content)?.to_string(),
-            })
-        })
-        .await
+        self.edit(request, insert_block).await
     }
 
     async fn set_content(&self, request: Request<pb::SetContentRequest>) -> CallResult<pb::SetContentResponse> {
-        let input = request.get_ref().clone();
-        self.edit(&request, move |graph| set_content(graph, input)).await
+        self.edit(request, set_content).await
     }
 
     async fn move_block(&self, request: Request<pb::MoveBlockRequest>) -> CallResult<pb::MoveBlockResponse> {
-        let pb::MoveBlockRequest { block, parent, position } = request.get_ref().clone();
-        self.edit(&request, move |graph| {
-            let position = convert::position(position.as_ref())?;
-            graph.move_block(convert::id(&block)?, convert::id(&parent)?, position)?;
-            Ok(pb::MoveBlockResponse {})
-        })
-        .await
+        self.edit(request, move_block).await
     }
 
     async fn delete_block(&self, request: Request<pb::DeleteBlockRequest>) -> CallResult<pb::DeleteBlockResponse> {
-        let block = request.get_ref().block.clone();
-        self.edit(&request, move |graph| {
-            graph.delete_block(convert::id(&block)?)?;
-            Ok(pb::DeleteBlockResponse {})
-        })
-        .await
+        self.edit(request, delete_block).await
     }
 
     async fn set_collapsed(&self, request: Request<pb::SetCollapsedRequest>) -> CallResult<pb::SetCollapsedResponse> {
-        let pb::SetCollapsedRequest { block, collapsed } = request.get_ref().clone();
-        self.edit(&request, move |graph| {
-            graph.set_collapsed(convert::id(&block)?, collapsed)?;
-            Ok(pb::SetCollapsedResponse {})
-        })
-        .await
+        self.edit(request, set_collapsed).await
     }
 
     async fn set_property(&self, request: Request<pb::SetPropertyRequest>) -> CallResult<pb::SetPropertyResponse> {
-        let pb::SetPropertyRequest { node, key, value } = request.get_ref().clone();
-        self.edit(&request, move |graph| {
-            let node = convert::id(&node)?;
-            match value {
-                Some(value) => graph.set_property(node, &key, convert::value_from(&value)?)?,
-                None => graph.remove_property(node, &key)?,
-            }
-            Ok(pb::SetPropertyResponse {})
-        })
-        .await
+        self.edit(request, set_property).await
     }
 
     async fn set_task_status(&self, request: Request<pb::SetTaskStatusRequest>) -> CallResult<pb::SetTaskStatusResponse> {
-        let block = request.get_ref().block.clone();
-        let status = convert::status_from(request.get_ref().status());
-        let state = request.get_ref().state.clone();
-        self.edit(&request, move |graph| {
-            match state {
-                Some(state) => graph.set_task_state(convert::id(&block)?, &state)?,
-                None => graph.set_task_status(convert::id(&block)?, status)?,
-            }
-            Ok(pb::SetTaskStatusResponse {})
-        })
-        .await
+        self.edit(request, set_task_status).await
     }
 
     async fn set_favorite(&self, request: Request<pb::SetFavoriteRequest>) -> CallResult<pb::SetFavoriteResponse> {
-        let pb::SetFavoriteRequest { page, favorite } = request.get_ref().clone();
-        self.edit(&request, move |graph| {
-            graph.set_favorite(convert::id(&page)?, favorite)?;
-            Ok(pb::SetFavoriteResponse {})
-        })
-        .await
+        self.edit(request, set_favorite).await
     }
 
     async fn set_description(&self, request: Request<pb::SetDescriptionRequest>) -> CallResult<pb::SetDescriptionResponse> {
-        let pb::SetDescriptionRequest { page, description } = request.get_ref().clone();
-        self.edit(&request, move |graph| {
-            graph.set_description(convert::id(&page)?, &description)?;
-            Ok(pb::SetDescriptionResponse {})
-        })
-        .await
+        self.edit(request, set_description).await
     }
 
     async fn set_tags(&self, request: Request<pb::SetTagsRequest>) -> CallResult<pb::SetTagsResponse> {
-        let pb::SetTagsRequest { node, tags } = request.get_ref().clone();
-        self.edit(&request, move |graph| {
-            graph.set_tags(convert::id(&node)?, &tags)?;
-            Ok(pb::SetTagsResponse {})
-        })
-        .await
+        self.edit(request, set_tags).await
     }
 
     async fn attach_file(&self, request: Request<pb::AttachFileRequest>) -> CallResult<pb::AttachFileResponse> {
@@ -582,26 +387,21 @@ impl GraphService for GraphServer {
     }
 
     async fn detach_file(&self, request: Request<pb::DetachFileRequest>) -> CallResult<pb::DetachFileResponse> {
-        let pb::DetachFileRequest { node, file } = request.get_ref().clone();
-        self.edit(&request, move |graph| {
-            graph.detach(convert::id(&node)?, kastalia_domain::FileId(convert::id(&file)?.0))?;
-            Ok(pb::DetachFileResponse {})
-        })
-        .await
+        self.edit(request, detach_file).await
     }
 
     async fn undo(&self, request: Request<pb::UndoRequest>) -> CallResult<pb::UndoResponse> {
-        self.edit(&request, |graph| Ok(pb::UndoResponse { undone: graph.undo()? })).await
+        self.edit(request, undo).await
     }
 
     async fn redo(&self, request: Request<pb::RedoRequest>) -> CallResult<pb::RedoResponse> {
-        self.edit(&request, |graph| Ok(pb::RedoResponse { redone: graph.redo()? })).await
+        self.edit(request, redo).await
     }
 }
 
 /* === Public Functions === */
 
-// Unary implementations shared by gRPC and authenticated plugin callbacks.
+// What each call does, shared by the gRPC service and plugins.
 pub fn get_page(graph: &mut Graph<'_>, request: pb::GetPageRequest) -> crate::Result<pb::GetPageResponse> {
     use pb::get_page_request::Page;
     let page = request.page;
@@ -661,6 +461,230 @@ pub fn set_content(graph: &mut Graph<'_>, request: pb::SetContentRequest) -> cra
         None => graph.set_content(block, &content)?,
     }
     Ok(pb::SetContentResponse {})
+}
+
+pub fn get_graph(graph: &mut Graph<'_>, _: pb::GetGraphRequest) -> crate::Result<pb::GetGraphResponse> {
+    Ok(pb::GetGraphResponse {
+        graph: Some(pb::GraphInfo {
+            id: graph.id().to_string(),
+            path: graph.path().map(|path| path.display().to_string()).unwrap_or_default(),
+            read_only: graph.is_read_only(),
+            principal: graph.principal().unwrap_or_default().to_owned(),
+            last_change: graph.last_change()?,
+        }),
+    })
+}
+
+pub fn list_pages(graph: &mut Graph<'_>, _: pb::ListPagesRequest) -> crate::Result<pb::ListPagesResponse> {
+    Ok(pb::ListPagesResponse {
+        pages: graph.pages().iter().map(convert::page_info).collect(),
+    })
+}
+
+pub fn query_pages(graph: &mut Graph<'_>, request: pb::QueryPagesRequest) -> crate::Result<pb::QueryPagesResponse> {
+    let query = convert::query(request.query.as_ref())?;
+    Ok(pb::QueryPagesResponse {
+        pages: graph.query_pages(&query).iter().map(convert::page_info).collect(),
+    })
+}
+
+pub fn run_query(graph: &mut Graph<'_>, request: pb::RunQueryRequest) -> crate::Result<pb::RunQueryResponse> {
+    let pb::RunQueryRequest { text, today, limit } = request;
+    let today = today.as_ref().map(convert::date_from).transpose()?;
+    let rows = match limit {
+        0 => kastalia_storage::query::MAX_ROWS,
+        limit => limit as usize,
+    };
+    Ok(convert::query_results(&graph.run_query(&text, today, rows)?))
+}
+
+pub fn list_journals(graph: &mut Graph<'_>, _: pb::ListJournalsRequest) -> crate::Result<pb::ListJournalsResponse> {
+    Ok(pb::ListJournalsResponse {
+        pages: graph.journals().iter().map(convert::page_info).collect(),
+    })
+}
+
+pub fn list_favorites(graph: &mut Graph<'_>, _: pb::ListFavoritesRequest) -> crate::Result<pb::ListFavoritesResponse> {
+    Ok(pb::ListFavoritesResponse {
+        pages: graph.favorites().iter().map(convert::page_info).collect(),
+    })
+}
+
+pub fn list_tags(graph: &mut Graph<'_>, _: pb::ListTagsRequest) -> crate::Result<pb::ListTagsResponse> {
+    Ok(pb::ListTagsResponse {
+        tags: graph.tags().iter().map(convert::tag).collect(),
+    })
+}
+
+pub fn list_tagged(graph: &mut Graph<'_>, request: pb::ListTaggedRequest) -> crate::Result<pb::ListTaggedResponse> {
+    Ok(pb::ListTaggedResponse {
+        blocks: graph.tagged(&request.tag).iter().map(convert::block_info).collect(),
+        pages: graph.tagged_pages(&request.tag).iter().map(convert::page_info).collect(),
+    })
+}
+
+pub fn list_tasks(graph: &mut Graph<'_>, request: pb::ListTasksRequest) -> crate::Result<pb::ListTasksResponse> {
+    let statuses: Vec<_> = request.statuses().filter_map(convert::status_from).collect();
+    Ok(pb::ListTasksResponse {
+        blocks: graph.tasks_in(&statuses, &request.states).iter().map(convert::block_info).collect(),
+    })
+}
+
+pub fn list_backlinks(graph: &mut Graph<'_>, request: pb::ListBacklinksRequest) -> crate::Result<pb::ListBacklinksResponse> {
+    Ok(pb::ListBacklinksResponse {
+        groups: graph.backlinks(convert::id(&request.page)?).iter().map(convert::backlinks).collect(),
+    })
+}
+
+pub fn list_unlinked_references(
+    graph: &mut Graph<'_>, request: pb::ListUnlinkedReferencesRequest,
+) -> crate::Result<pb::ListUnlinkedReferencesResponse> {
+    Ok(pb::ListUnlinkedReferencesResponse {
+        groups: graph.unlinked_references(convert::id(&request.page)?).iter().map(convert::backlinks).collect(),
+    })
+}
+
+pub fn list_block_references(
+    graph: &mut Graph<'_>, request: pb::ListBlockReferencesRequest,
+) -> crate::Result<pb::ListBlockReferencesResponse> {
+    Ok(pb::ListBlockReferencesResponse {
+        groups: graph.block_references(convert::id(&request.block)?).iter().map(convert::backlinks).collect(),
+    })
+}
+
+pub fn list_references(graph: &mut Graph<'_>, request: pb::ListReferencesRequest) -> crate::Result<pb::ListReferencesResponse> {
+    Ok(pb::ListReferencesResponse {
+        titles: graph.references(convert::id(&request.block)?),
+    })
+}
+
+pub fn create_page(graph: &mut Graph<'_>, request: pb::CreatePageRequest) -> crate::Result<pb::CreatePageResponse> {
+    let pb::CreatePageRequest { title, blocks } = request;
+    let blocks = convert::outline(&blocks)?;
+    Ok(pb::CreatePageResponse {
+        page: graph.create_page(&title, &blocks)?.to_string(),
+    })
+}
+
+pub fn ensure_page(graph: &mut Graph<'_>, request: pb::EnsurePageRequest) -> crate::Result<pb::EnsurePageResponse> {
+    Ok(pb::EnsurePageResponse {
+        page: graph.ensure_page(&request.title)?.to_string(),
+    })
+}
+
+pub fn rename_page(graph: &mut Graph<'_>, request: pb::RenamePageRequest) -> crate::Result<pb::RenamePageResponse> {
+    let pb::RenamePageRequest { page, title } = request;
+    graph.rename_page(convert::id(&page)?, &title)?;
+    Ok(pb::RenamePageResponse {})
+}
+
+pub fn delete_page(graph: &mut Graph<'_>, request: pb::DeletePageRequest) -> crate::Result<pb::DeletePageResponse> {
+    graph.delete_page(convert::id(&request.page)?)?;
+    Ok(pb::DeletePageResponse {})
+}
+
+pub fn ensure_journal(graph: &mut Graph<'_>, request: pb::EnsureJournalRequest) -> crate::Result<pb::EnsureJournalResponse> {
+    let page = match request.date {
+        Some(date) => graph.journal(convert::date_from(&date)?)?,
+        None => graph.today()?,
+    };
+    Ok(pb::EnsureJournalResponse { page: page.to_string() })
+}
+
+pub fn append_outline(graph: &mut Graph<'_>, request: pb::AppendOutlineRequest) -> crate::Result<pb::AppendOutlineResponse> {
+    let pb::AppendOutlineRequest { page, blocks } = request;
+    let blocks = convert::outline(&blocks)?;
+    let ids = graph.append_outline(convert::id(&page)?, &blocks)?;
+    Ok(pb::AppendOutlineResponse {
+        blocks: ids.iter().map(ToString::to_string).collect(),
+    })
+}
+
+pub fn insert_outline(graph: &mut Graph<'_>, request: pb::InsertOutlineRequest) -> crate::Result<pb::InsertOutlineResponse> {
+    let pb::InsertOutlineRequest { parent, position, blocks } = request;
+    let position = convert::position(position.as_ref())?;
+    let ids = graph.insert_outline(convert::id(&parent)?, position, &convert::outline(&blocks)?)?;
+    Ok(pb::InsertOutlineResponse {
+        blocks: ids.iter().map(ToString::to_string).collect(),
+    })
+}
+
+pub fn insert_block(graph: &mut Graph<'_>, request: pb::InsertBlockRequest) -> crate::Result<pb::InsertBlockResponse> {
+    let pb::InsertBlockRequest { parent, position, content } = request;
+    let position = convert::position(position.as_ref())?;
+    Ok(pb::InsertBlockResponse {
+        block: graph.insert_block(convert::id(&parent)?, position, &content)?.to_string(),
+    })
+}
+
+pub fn move_block(graph: &mut Graph<'_>, request: pb::MoveBlockRequest) -> crate::Result<pb::MoveBlockResponse> {
+    let pb::MoveBlockRequest { block, parent, position } = request;
+    let position = convert::position(position.as_ref())?;
+    graph.move_block(convert::id(&block)?, convert::id(&parent)?, position)?;
+    Ok(pb::MoveBlockResponse {})
+}
+
+pub fn delete_block(graph: &mut Graph<'_>, request: pb::DeleteBlockRequest) -> crate::Result<pb::DeleteBlockResponse> {
+    graph.delete_block(convert::id(&request.block)?)?;
+    Ok(pb::DeleteBlockResponse {})
+}
+
+pub fn set_collapsed(graph: &mut Graph<'_>, request: pb::SetCollapsedRequest) -> crate::Result<pb::SetCollapsedResponse> {
+    let pb::SetCollapsedRequest { block, collapsed } = request;
+    graph.set_collapsed(convert::id(&block)?, collapsed)?;
+    Ok(pb::SetCollapsedResponse {})
+}
+
+pub fn set_property(graph: &mut Graph<'_>, request: pb::SetPropertyRequest) -> crate::Result<pb::SetPropertyResponse> {
+    let pb::SetPropertyRequest { node, key, value } = request;
+    let node = convert::id(&node)?;
+    match value {
+        Some(value) => graph.set_property(node, &key, convert::value_from(&value)?)?,
+        None => graph.remove_property(node, &key)?,
+    }
+    Ok(pb::SetPropertyResponse {})
+}
+
+pub fn set_task_status(graph: &mut Graph<'_>, request: pb::SetTaskStatusRequest) -> crate::Result<pb::SetTaskStatusResponse> {
+    let status = convert::status_from(request.status());
+    let block = convert::id(&request.block)?;
+    match &request.state {
+        Some(state) => graph.set_task_state(block, state)?,
+        None => graph.set_task_status(block, status)?,
+    }
+    Ok(pb::SetTaskStatusResponse {})
+}
+
+pub fn set_favorite(graph: &mut Graph<'_>, request: pb::SetFavoriteRequest) -> crate::Result<pb::SetFavoriteResponse> {
+    let pb::SetFavoriteRequest { page, favorite } = request;
+    graph.set_favorite(convert::id(&page)?, favorite)?;
+    Ok(pb::SetFavoriteResponse {})
+}
+
+pub fn set_description(graph: &mut Graph<'_>, request: pb::SetDescriptionRequest) -> crate::Result<pb::SetDescriptionResponse> {
+    let pb::SetDescriptionRequest { page, description } = request;
+    graph.set_description(convert::id(&page)?, &description)?;
+    Ok(pb::SetDescriptionResponse {})
+}
+
+pub fn set_tags(graph: &mut Graph<'_>, request: pb::SetTagsRequest) -> crate::Result<pb::SetTagsResponse> {
+    let pb::SetTagsRequest { node, tags } = request;
+    graph.set_tags(convert::id(&node)?, &tags)?;
+    Ok(pb::SetTagsResponse {})
+}
+
+pub fn detach_file(graph: &mut Graph<'_>, request: pb::DetachFileRequest) -> crate::Result<pb::DetachFileResponse> {
+    let pb::DetachFileRequest { node, file } = request;
+    graph.detach(convert::id(&node)?, kastalia_domain::FileId(convert::id(&file)?.0))?;
+    Ok(pb::DetachFileResponse {})
+}
+
+pub fn undo(graph: &mut Graph<'_>, _: pb::UndoRequest) -> crate::Result<pb::UndoResponse> {
+    Ok(pb::UndoResponse { undone: graph.undo()? })
+}
+
+pub fn redo(graph: &mut Graph<'_>, _: pb::RedoRequest) -> crate::Result<pb::RedoResponse> {
+    Ok(pb::RedoResponse { redone: graph.redo()? })
 }
 
 /// The gRPC status for an engine error.

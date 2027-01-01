@@ -126,7 +126,7 @@ mod tests {
         let descriptor = super::v1::HttpPostJsonRequest::default().descriptor();
         let pool = descriptor.parent_pool();
         assert!(pool.get_service_by_name("kastalia.graph.v1.GraphService").is_none());
-        for (name, count) in [("kastalia.host.v1.HostService", 8), ("kastalia.host.v1.GraphService", 7)] {
+        for (name, count) in [("kastalia.host.v1.HostService", 8), ("kastalia.host.v1.GraphService", 37)] {
             let service = pool.get_service_by_name(name).unwrap();
             assert_eq!(service.methods().len(), count);
             for method in service.methods() {

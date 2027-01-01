@@ -163,7 +163,15 @@ impl Plugins {
         self.commands.iter().filter(|command| command.surfaces.contains(&Surface::Page)).cloned().collect()
     }
 
-    fn name(&self, package: &str) -> String {
+    /// The plugins allowed to edit the open graph, by package id.
+    pub(crate) fn editors(&self) -> impl Iterator<Item = &str> {
+        self.installed
+            .iter()
+            .filter(|plugin| plugin.approved() && plugin.current.manifest.permissions.graph == Some(GraphAccess::Write))
+            .map(|plugin| plugin.current.manifest.id.as_str())
+    }
+
+    pub(crate) fn name(&self, package: &str) -> String {
         self.installed
             .iter()
             .find(|plugin| plugin.current.manifest.id == package)
@@ -460,6 +468,11 @@ impl Outliner {
             Some(release) => self.review_plugin(release.clone(), true, window, cx),
             None => self.change_plugin(id.clone(), window, cx, move |manager| async move { manager.enable(&id).await }),
         }
+    }
+
+    /// Takes back what the person allowed the plugin, which stops it until they allow it again.
+    pub(crate) fn revoke_plugin(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.change_plugin(id.clone(), window, cx, move |manager| async move { manager.revoke(&id).await });
     }
 
     /// Asks whether this device lets the plugin in `release` have the permissions it lists, for the
@@ -903,7 +916,7 @@ fn review_body(manifest: &Manifest, digest: &str, graph: &str, cx: &App) -> AnyE
     let mut lines: Vec<(String, Option<String>)> = Vec::new();
     match permissions.graph {
         Some(GraphAccess::Read) => lines.push(("Read the pages and blocks of this graph".into(), None)),
-        Some(GraphAccess::Write) => lines.push(("Read and edit the pages and blocks of this graph".into(), None)),
+        Some(GraphAccess::Write) => lines.push(("Read, edit and delete the pages and blocks of this graph".into(), None)),
         None => {}
     }
     if permissions.properties == Some(Properties::Own) {
@@ -1146,11 +1159,7 @@ fn plugin_row(entity: &Entity<Outliner>, this: &Outliner, plugin: &Plugin) -> Se
                 }))
                 .item(PopupMenuItem::new("Revoke Permissions").on_click(move |_, window, cx| {
                     let id = revoke_id.clone();
-                    revoke
-                        .update(cx, |this, cx| {
-                            this.change_plugin(id.clone(), window, cx, move |manager| async move { manager.revoke(&id).await })
-                        })
-                        .ok();
+                    revoke.update(cx, |this, cx| this.revoke_plugin(id, window, cx)).ok();
                 }))
                 .separator()
                 .item(PopupMenuItem::new("Uninstall…").icon(Icon::empty().path("icons/trash.svg")).on_click(

@@ -137,7 +137,7 @@ async fn targets(host: &impl BridgeHost, request: InvokeCommandRequest) -> Outco
         return Err("Select a block to send.".into());
     }
     let page = request.page.ok_or("No page to send.")?;
-    // GetTree refuses whole pages above 100 blocks. Walk only non-leaf parents.
+    // A Whole Tree Could Be Too Much to Return, So Walk Only Non-Leaf Parents.
     let mut stack = vec![(page.clone(), true)];
     let mut seen = BTreeSet::new();
     let mut blocks = Vec::new();

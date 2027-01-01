@@ -28,6 +28,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 // Local Imports
+use crate::agents::Identity;
 use crate::app::{Outliner, Route, key};
 use crate::components::{Card, Tab, ToolButton, h_stack, label, v_stack};
 use crate::desktop_agents::DesktopAgent;
@@ -222,7 +223,6 @@ impl Outliner {
             |page: Option<NodeId>| page.and_then(|page| self.workspace.read(|graph| graph.node(page).map(|_| graph.display_title(page))));
         let agents = self.agents.by_agent().into_iter().enumerate().map(|(index, (identity, changes))| {
             let principal = identity.principal.clone();
-            let allowed = self.agents.approved().contains(&principal);
             let header = h_stack()
                 .gap_2()
                 .pt_1()
@@ -232,12 +232,6 @@ impl Outliner {
                     row.child(Button::new(("agent-undo", index)).label("Undo Last").xsmall().ghost().on_click(cx.listener({
                         let principal = principal.clone();
                         move |this, _, _, cx| this.undo_agent(&principal, cx)
-                    })))
-                })
-                .when(allowed, |row| {
-                    row.child(Button::new(("agent-revoke", index)).label("Stop Allowing").xsmall().ghost().on_click(cx.listener({
-                        let principal = principal.clone();
-                        move |this, _, _, cx| this.revoke_agent(&principal, cx)
                     })))
                 });
             let rows = changes.into_iter().take(12).enumerate().map(|(row, change)| {
@@ -268,6 +262,7 @@ impl Outliner {
                 stack.child(div().text_size(ui(13.)).text_color(palette.faint).child("No agent has edited this graph since it opened."))
             })
             .children(agents)
+            .children(self.render_allowed(cx))
             .when(!empty, |stack| {
                 stack.child(
                     Button::new("pair-toggle")
@@ -281,6 +276,33 @@ impl Outliner {
                 )
             })
             .when(open, |stack| stack.child(self.render_pairing(cx)))
+    }
+
+    /// Everyone allowed to edit the open graph besides the person, agents and plugins alike, each with a
+    /// way to stop it. Nothing when there is none.
+    fn render_allowed(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let agents = self.agents.approved().iter().map(|principal| Identity::of(principal));
+        let plugins = self.plugins.editors().map(|package| Identity {
+            name: self.plugins.name(package),
+            ..Identity::of(&format!("plugin:{package}"))
+        });
+        let rows: Vec<_> = agents
+            .chain(plugins)
+            .enumerate()
+            .map(|(index, identity)| {
+                h_stack()
+                    .gap_2()
+                    .child(agent_badge(&identity))
+                    .child(div().flex_1().min_w_0().truncate().child(identity.name.clone()))
+                    .child(Button::new(("agent-revoke", index)).label("Stop Allowing").xsmall().ghost().on_click(cx.listener(
+                        move |this, _, window, cx| match identity.principal.strip_prefix("plugin:") {
+                            Some(package) => this.revoke_plugin(package.to_owned(), window, cx),
+                            None => this.revoke_agent(&identity.principal, cx),
+                        },
+                    )))
+            })
+            .collect();
+        (!rows.is_empty()).then(|| Card::new("allowed", "Allowed to Edit").child(v_stack().gap_1().children(rows)).into_any_element())
     }
 
     /// How to pair an agent with the open graph, with the configuration to copy: a token for the
@@ -306,7 +328,7 @@ impl Outliner {
             Button::new(id).label(title).xsmall().outline().on_click(cx.listener(move |this, _, _, cx| this.pair_agent(principal, cx)))
         };
         let paired_rows = paired.into_iter().enumerate().map(|(index, agent)| {
-            let identity = crate::agents::Identity::of(&agent.principal);
+            let identity = Identity::of(&agent.principal);
             let principal = agent.principal.clone();
             h_stack()
                 .gap_2()
@@ -364,7 +386,7 @@ impl Outliner {
                     )))
                 })
                 .when_some(fresh, |stack, (principal, pairing)| {
-                    let name = crate::agents::Identity::of(&principal).name;
+                    let name = Identity::of(&principal).name;
                     stack
                         .child(snippet("pair-claude-code-http", "Claude Code (Run in a Terminal)", pairing.claude_code, &palette, cx))
                         .child(snippet("pair-json-http", "Cursor and Other Agents That Take a URL", pairing.json, &palette, cx))
